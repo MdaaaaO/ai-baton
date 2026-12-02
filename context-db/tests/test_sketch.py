@@ -420,16 +420,15 @@ class TicketUpdateRedrawRule(unittest.TestCase):
 
 
 class TicketCloseAsBuiltLine(unittest.TestCase):
-    """docs/diagrams.md § The exact lines names `As-built: #<pr> — Sketch: matches` (or `differs (…)`) as
-    the close comment's line, gated on the ticket carrying a sketch marker; `ticket-close`'s own prose
+    """docs/diagrams.md § The exact lines names `As-built: #<pr> — Sketch: differs (…)` as
+    the close comment's line, only on a finding, gated on the ticket carrying a sketch marker; `ticket-close`'s own prose
     must carry that exact shape rather than paraphrase it."""
 
     def setUp(self):
         self.body = (KIT / "skills" / "ticket-close" / "SKILL.md").read_text(encoding="utf-8")
 
     def test_skill_names_the_as_built_line_and_its_two_outcomes(self):
-        self.assertIn("As-built: #<pr> — Sketch: matches", self.body)
-        self.assertIn("differs (+a, −b)", self.body)
+        self.assertIn("As-built: #<pr> — Sketch: differs (+a, −b)", self.body)
         self.assertIn("## Diagrams", self.body)
         self.assertIn("sketch.py check", self.body)
 

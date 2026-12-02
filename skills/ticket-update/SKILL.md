@@ -2,7 +2,7 @@
 name: ticket-update
 description: "How a session posts a progress update on a tracker ticket (Jira or GitHub issues): one lean, dated DELTA comment, label/status sync, an optional pointer to the thread or PR. Invoke whenever a ticket step lands or direction changes."
 metadata:
-  version: "20"
+  version: "21"
   updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "tracker.kind,tracker.mcp_tools.transitions_list,tracker.mcp_tools.remote_link,tracker.write_api,tracker.setting cloud_id"
@@ -23,8 +23,8 @@ and stop.
 
 One dated comment, **delta only**: what changed since the last comment, for a teammate who already has the PR
 and the ticket body. A bold headline (≤1 line, em-dash lead — the scannable TLDR) is the only required part;
-every section below is optional and appears only when it has something new. Never restate a prior comment, the
-PR or the ticket body.
+every section below is optional and appears only when it has something new. The one exception: a Jira PR pointer is the single line
+`**PR** <url>`, with no headline. Never restate a prior comment, the PR or the ticket body.
 
 **Budget: about 80 words, or 5 lines outside tables.** Before posting run
 `python3 $BATON/context-db/bin/length_check.py <file> --surface comment` — it prints `LENGTH: ok` or
@@ -52,14 +52,15 @@ PR or the ticket body.
   (`docs/diagrams.md` § The sketch marker) **and** this Pivot moved WHERE it sits or WHAT its shape
   is → re-stamp the Sketch with the pivot's NEW placements, same shape `ticket-open` uses to stamp it the
   first time: `python3 $BATON/skills/ticket-open/sketch.py stamp --repo-slug <owner/repo> --paths <entry>[,<entry>…]
-  --components <name>[,<name>…]`, and link the new sketch from the Pivot instead of copying a before → after
+  --components <name>[,<name>…]`, post the new marker as part of the Pivot (`sketch.py check` reads the last marker from the ticket text at
+  pickup and close), and link the new sketch from the Pivot instead of copying a before → after
   rendering. No marker on the ticket → nothing changes here.
 - **Verified is for what nothing else shows.** Write it only for a fact that no linked PR, CI run or earlier
-  comment shows, as one line with the result, not the command.
+  comment shows, as one line: the result plus a pointer the checker accepts (a link, `#<n>` or a sha), not the command.
 - **Verified is anchored to the system of record** — label it `(system of record)`: deploy
   imageTag/health, SQL result, CI check — never a proxy signal (`WORKSPACE.md` § Verification).
 - **Every Verified claim carries an evidence item** — one line, `**Verified** — <claim> · <evidence>`.
-  `<evidence>` is a result line, a command with its output line (`` `cmd` → `output` ``), a
+  `<evidence>` is a command with its output line (`` `cmd` → `output` ``), a
   URL, or a PR / commit reference (`#<n>`, `<owner>/<repo>#<n>`, a commit hash, or a PR URL) —
   `context-db/bin/evidence_check.py` checks that shape is there, never that the claim is true.
 - **Links clickable** everywhere — keys rendered from `tracker.url_template`, PRs by full URL; mentions follow the adapter.
@@ -67,7 +68,7 @@ PR or the ticket body.
 
 ## Cadence — post landed changes, not steps
 
-Two overlapping comments an hour apart is noise. Post once when a step lands; a correction in the same step edits that comment. The stream carries one entry per state change a
+Two overlapping comments an hour apart is noise. Post once when a step lands; a correction in the same step edits that comment, under the conditions of § Edit the last comment vs. post a new one. The stream carries one entry per state change a
 *stakeholder reading the ticket* needs — not one per sub-step you finish.
 
 - **Post the landed event, not the "about to."** "Re-approved, merging next" then "merged" 40 min
@@ -131,7 +132,7 @@ The gate is **not the clock** — it's *did notify-worthy state change, and has 
 ## Adapters — Jira and GitHub issues
 
 Follow exactly one, by `tracker.kind`. Comment: Sync — core § 1 in both. **Jira** — status via
-`tracker.mcp_tools.transition` (In Progress → In Review once the PR is up → Done at `ticket-close`); the PR pointer is one line, `**PR** <url>`, and that line is the whole comment (no headline, no sections), optionally mirrored as a remote issue link when
+`tracker.mcp_tools.transition` (In Progress → In Review once the PR is up → Done at `ticket-close`); the PR pointer is one line, `**PR** <url>`, and that line is the whole comment (the grammar's one headline exception), optionally mirrored as a remote issue link when
 `tracker.write_api` is true; @-mentions need an ADF cc, not a markdown mention. **GitHub** — status = labels
 + milestone (no workflow states, `gh issue edit`); the PR pointer is `Closes #<n>` in the PR body, so post **no** comment for a PR link; a thread URL pointer is `#<pr>`/the URL, GitHub cross-links
 itself; edit-the-last-comment is `gh issue comment <n> --edit-last`. Full per-adapter mechanics (mention

@@ -2,7 +2,7 @@
 name: ticket-close
 description: "Checklist for closing a ticket (Jira or GitHub issues): outcome comment with one pointer line per DW id (evidence_check), close reason, delivering PRs linked, context-doc flush. Invoke when a ticket's work is finished, decided against, or abandoned."
 metadata:
-  version: "22"
+  version: "23"
   updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "tracker.kind,tracker.close_reasons,tracker.mcp_tools.edit,tracker.mcp_tools.transitions_list"
@@ -26,7 +26,7 @@ kind X in this environment" and stop.
 
    DW-1, DW-2 · delivered in <PR link>
    DW-3 · not delivered — <why>
-   Operator: <link to the PR's `## For the operator` section>
+   For the operator: <link to the PR's `## For the operator` section>
    **Out of scope / left as is** — anything deliberately not done, so it doesn't read as missed
    ```
    One line per `DW-<n>` id, none skipped; ids delivered by the same PR share a line with that PR's link as the
@@ -48,7 +48,7 @@ kind X in this environment" and stop.
    marker; No marker → nothing). Run `python3 $BATON/skills/ticket-open/sketch.py check <ticket text> --repo-dir
    <repo> --base <merge sha>` and compare the delivering PR's `## Diagrams` `Sketch:` line. Add
    `As-built: #<pr> — Sketch: differs (+a, −b) — <reason>` (or the `MOVED`/`STALE` result) only when it
-   differs; `As-built: #<pr> — Sketch: matches` is never written.
+   differs; a match writes no line.
    **Miss check — before the comment posts.** Fork `docs/miss-check.md` on the drafted comment, the ticket's `## Done when` and the delivering diff; log the run through `ctx_log` (`section: Log`; `--section Log` on the Bash route). Write a `Miss check:` line (`fixed <n>, open <m>`) into the comment only on a finding; a clean run writes none. Put an unfixed `MISSED` into the same turn's carousel. No delivering diff → skip it in one line.
 2. **Post via a file — both adapters run this, not just GitHub's.** Write the comment to a file, then run,
    in order: `python3 $BATON/context-db/bin/evidence_check.py <file>` — exit 0 → continue; exit 3 → fix the

@@ -2,7 +2,7 @@
 name: pr-open
 description: "Checklist for opening a PR: sizing gate, commit and push (sign-queue where signed), body with the diagram set, ## For the operator and ## Verified, text and length checks, labels, reviewers, pr-watch, tracker link, Slack review draft where enabled. Use when writing a PR body and right after `gh pr create`."
 metadata:
-  version: "43"
+  version: "44"
   updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "slack.review-venue,slack.channel,github.review_bot,github.owner_teams,tracker.kind,tracker.url_template"
@@ -60,7 +60,7 @@ environment has Slack (`systems.slack`); everything else holds in every environm
    4. No name for an axis that applies → **create a best-practice label**, never ship unlabelled
       (`reference/labels.md` § Creating one). Dependabot's automatic labels are never added by hand.
 4. **Watch**: arm `/pr-watch` on the head (`PR_WATCH_WORKTREE=<checkout> bash $BATON/skills/pr-watch/pr-watch.sh <o/r> <n> <head>`).
-5. **Tracker**, one pointer rule per kind (`ticket-update` § Pointer). `jira`: the one line `**PR** <url>` is the
+5. **Tracker**, one pointer rule per kind (`ticket-update` § Sync — core, step 3). `jira`: the one line `**PR** <url>` is the
    whole comment; where the PR is the deliverable, move it to *In Review* (`tracker.transitions.in_review`).
    `github`: `Closes #<n>` in the body is the link, so post no comment; add the in-review label if the repo uses one.
 6. **Slack review request — as a DRAFT, never sent — only when `systems.slack` is true.** When it is false,
