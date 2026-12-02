@@ -10,11 +10,17 @@ and the turns and each of those split before and after the session's first compa
 No session id, path, date, project or transcript text is ever printed.
 
     carousel_stats.py [--latest N]     # default 12
+    carousel_stats.py --since YYYY-MM-DD [--until YYYY-MM-DD]
+                                       # only sessions that STARTED in the range (UTC date of the first record's
+                                       # `timestamp`, both ends included); with a range `--latest` has no limit
+
+The dates are filters only: no date is printed.
 
 Stdlib only.
 """
 from __future__ import annotations
 import argparse
+import datetime
 import os
 import sys
 
@@ -53,6 +59,33 @@ def count(path: str) -> dict[str, int] | None:
     return row if row["turns"] else None
 
 
+def started(path: str) -> str:
+    """The UTC date (YYYY-MM-DD) of the session's first record that has a `timestamp`, or ''."""
+    try:
+        for rec in transcripts.records(path):
+            ts = rec.get("timestamp")
+            if isinstance(ts, str) and ts:
+                return ts[:10]
+    except OSError:
+        pass
+    return ""
+
+
+def in_range(path: str, since: str | None, until: str | None) -> bool:
+    """True when the session started on or after `since` and on or before `until` (a bound left None is open)."""
+    day = started(path)
+    if not day:
+        return False
+    return (since is None or day >= since) and (until is None or day <= until)
+
+
+def _date(v: str) -> str:
+    try:
+        return datetime.date.fromisoformat(v).isoformat()
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{v!r} is not a YYYY-MM-DD date") from None
+
+
 def table(rows: list[dict[str, int]]) -> str:
     total = {c: sum(r[c] for r in rows) for c in COLS}
     out = ["| row | " + " | ".join(COLS) + " |", "|---|" + "---|" * len(COLS)]
@@ -65,13 +98,18 @@ def table(rows: list[dict[str, int]]) -> str:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--latest", type=int, default=12, help="how many recent sessions to count (default 12)")
+    p.add_argument("--since", type=_date, metavar="YYYY-MM-DD", help="only sessions that started on or after this date")
+    p.add_argument("--until", type=_date, metavar="YYYY-MM-DD", help="only sessions that started on or before this date")
     a = p.parse_args(argv)
+    ranged = a.since is not None or a.until is not None
     rows: list[dict[str, int]] = []
     for path in main_transcripts():
+        if ranged and not in_range(path, a.since, a.until):
+            continue
         r = count(path)
         if r is not None:
             rows.append(r)
-        if len(rows) >= a.latest:
+        if not ranged and len(rows) >= a.latest:
             break
     if not rows:
         sys.stderr.write("carousel_stats: no session transcript found\n")
