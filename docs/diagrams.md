@@ -59,7 +59,7 @@ Where a script emits a line, the model adds only the text after `—`; it never 
 | `MOVED <path>` | pickup report, one line per entry gone from the default branch (sorted) | `sketch.py check` |
 | `STALE SKETCH <old>→<new>` | pickup report: the drawing was edited after stamping (hash mismatch); restamp | `sketch.py check` |
 | `MALFORMED SKETCH <line>` | pickup report: a `<!-- sketch:`-shaped line that does not parse | `sketch.py check` |
-| `Sketch: matches` | PR body, directly under `## Diagrams`; repeated in the close comment | `diagram-plan.py --sketch` (#386) |
+| `Sketch: matches` | PR body, directly under `## Diagrams` | `diagram-plan.py --sketch` (#386) |
 | `Sketch: differs (+a, −b) — <reason>` | same place; `+` = changed but not sketched, `−` (U+2212) = sketched but not changed | `diagram-plan.py --sketch` |
 | `As-built: #<pr> — Sketch: differs (…)`, only on a finding | the close comment; the PR's `## Diagrams` is the as-built picture | the model, copying the PR's `Sketch:` line |
 | `Architecture unchanged: <reason>` | the epic doc's session log, when a landed PR had WHERE but the map did not move | the model |

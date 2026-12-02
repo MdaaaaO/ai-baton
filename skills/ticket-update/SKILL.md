@@ -56,7 +56,7 @@ every section below is optional and appears only when it has something new. The 
   pickup and close), and link the new sketch from the Pivot instead of copying a before → after
   rendering. No marker on the ticket → nothing changes here.
 - **Verified is for what nothing else shows.** Write it only for a fact that no linked PR, CI run or earlier
-  comment shows, as one line: the result plus a pointer the checker accepts (a link, `#<n>` or a sha), not the command.
+  comment shows, as one line. Any evidence shape below is valid; the short form is the result plus a pointer (a link, `#<n>` or a sha), and `` `cmd` → `output` `` stays where the command is the evidence.
 - **Verified is anchored to the system of record** — label it `(system of record)`: deploy
   imageTag/health, SQL result, CI check — never a proxy signal (`WORKSPACE.md` § Verification).
 - **Every Verified claim carries an evidence item** — one line, `**Verified** — <claim> · <evidence>`.

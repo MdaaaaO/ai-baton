@@ -37,7 +37,7 @@ kind X in this environment" and stop.
    **Verified** block, and no copy of the operator block (a link to its section instead). Write a Verified line
    only for a fact the PR, CI and earlier comments do not show, the one-line form `ticket-update` § Comment grammar
    defines. A `not delivered` id with the ticket closing as `done` also appears under **Out of scope / left as is**.
-   Links rendered from `tracker.url_template`. Several PRs, or no PR → list each PR with its ids, still pointers.
+   Links rendered from `tracker.url_template`. Several PRs, or no PR → list each PR with its ids, still pointers. **Epic close exception:** an epic's close comment carries the four operator lines as `swarm-run` step 8 writes them, and is not posted without them; a single-PR ticket links.
    No delivering PR (decided against, abandoned) → leave the operator line out.
 
    **For the operator** — link, never copy. `python3 $BATON/skills/pr-open/operator_brief.py extract --pr <o>/<r> <n>`
