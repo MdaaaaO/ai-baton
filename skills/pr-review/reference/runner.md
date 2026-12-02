@@ -147,7 +147,12 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
      with `event: "APPROVE"`, an empty `comments` array and a ≤3-line "Checked: …" body, preview, then
      submit with `submit-review.sh submit … --auto-comment --triage $CTX/triage.json --confirm <digest>`.
      The script re-reads the whole definition of **clean** (2a) on the exact `--head` and refuses (exit 8,
-     every reason on one line) otherwise; a refused gate falls back to the `COMMENT` above. Under
+     every reason on one line) otherwise. A refusal only because required checks are still running (nothing red) leaves
+     the ledger status `clean_pending` for this head: the next tick runs the same preview/submit again (`sheet.json` is bound to
+     the head, so no new runner is spawned; a `clean_pending` row is not a skip) until the checks settle. Any other refusal
+     is permanent for this head (dismiss stale reviews off, a red check, an unresolved thread): post the one-line `COMMENT`
+     above (`Checked: …`, no inline comment — the stated exception to the empty-body rule: the body is never empty).
+     Never post a plain APPROVE by hand: that skips the required-check, dismiss-stale and thread checks. Under
      `shadow` the `COMMENT` above is built and submitted as usual, with `--triage $CTX/triage.json` added.
    - **Any STOP** → `on_stop` (config): `hold` (default) — post nothing; append ledger status `held` for
      this head (via `ledger-append.sh`, the same append path `shadow_comment` uses — see its exit codes
@@ -159,7 +164,8 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
      unattended REQUEST_CHANGES post (`scope.md` "APPROVE is never inferred"), so the runner always falls
      back to `hold` when it sees that value — an open owner question, not a guess this skill makes.
 2a. **`approve_on_clean`** (`off` default · `shadow` · `live`, beside `auto_comment.mode`, which must be
-   `live` for any post). **Clean** means all of the following, re-read by `submit-review.sh` on the exact
+   `live` for any post; an object `{"mode": "live"}` reads as its `.mode`; any other value makes `submit-review.sh` exit 2 and name
+   the key, and `kit-health` reports it). The path is `off` → `shadow` (the COMMENT plus the gate's verdict in the ledger) → `live`. **Clean** means all of the following, re-read by `submit-review.sh` on the exact
    head (one missing read = refuse, never assume):
    - **the sheet** — `$CTX/triage.json` is `[]` (no finding of any severity, a NIT included) and the
      sidecar `$CTX/sheet.json` beside it names this repo/pr and **this head** (a sheet written on an

@@ -25,7 +25,7 @@ REPO = "acme/widgets"
 HEADS = {
     601: "a" * 40, 602: "b" * 40, 603: "c" * 40, 604: "d" * 40,
     605: "e" * 40, 606: "f" * 40, 607: "1" * 40, 608: "2" * 40,
-    609: "3" * 40, 610: "4" * 40, 611: "5" * 40,
+    609: "3" * 40, 610: "4" * 40, 611: "5" * 40, 612: "6" * 40, 613: "7" * 40,
 }
 OLD_HEAD_607 = "0" * 40  # the head our prior review on #607 was posted against
 OLD_HEAD_608 = "9" * 40  # ditto for #608
@@ -48,6 +48,8 @@ QUEUE = [
     row(609, kind="done"),                       # reviews fetch degraded: the ledger's APPROVE stands in
     row(610, kind="follow_up", mine={"state": "CHANGES_REQUESTED", "review_id": 100010}),  # verdict + a reply
     row(611, kind="done", mine={"state": "COMMENTED", "review_id": 110011}),  # held, then reviewed on that head
+    row(612, eligible=True),                     # approve_on_clean gate refused: checks still running (#776)
+    row(613, kind="done", mine={"state": "APPROVED", "review_id": 130013}),  # clean_pending, then the retry approved
 ]
 
 LEDGER = [
@@ -69,6 +71,10 @@ LEDGER = [
     {"repo": REPO, "pr": 611, "head": HEADS[611], "status": "held", "ts": "2026-09-01T00:00:00Z"},
     {"repo": REPO, "pr": 611, "head": HEADS[611], "status": "auto_commented", "event": "COMMENT",
      "review_id": 110011, "ts": "2026-09-02T00:00:00Z"},
+    {"repo": REPO, "pr": 612, "head": HEADS[612], "status": "clean_pending", "event": "APPROVE", "ts": "2026-09-01T00:00:00Z"},
+    {"repo": REPO, "pr": 613, "head": HEADS[613], "status": "clean_pending", "event": "APPROVE", "ts": "2026-09-01T00:00:00Z"},
+    {"repo": REPO, "pr": 613, "head": HEADS[613], "status": "auto_approved_clean", "event": "APPROVE",
+     "review_id": 130013, "ts": "2026-09-01T00:05:00Z"},
 ]
 
 EXPECTED = {
@@ -83,6 +89,8 @@ EXPECTED = {
     609: ("watching", "Watching"),
     610: ("needs_you", "Needs you"),          # a reply needs an answer whatever verdict we left
     611: ("handled", "Handled this tick"),    # the review resolved the hold
+    612: ("clean_pending", "New — not started"),  # the next tick runs the gate again on this head
+    613: ("watching", "Watching"),            # the retry approved: clean_pending is history
 }
 
 
@@ -122,6 +130,10 @@ class RowStateSections(unittest.TestCase):
         self.assertEqual(by_pr[604]["state_label"], "watching (you requested changes)")
         self.assertEqual(by_pr[605]["state_label"], "watching (you approved)")
         self.assertEqual(by_pr[610]["state_label"], "needs you (author replied)")
+
+    def test_clean_pending_row_says_it_retries_the_gate(self):
+        by_pr = {r["pr"]: r for r in self.run_row_state()}
+        self.assertEqual(by_pr[612]["state_label"], "approve pending checks (retry gate)")
 
     def test_missing_ledger_file_leaves_only_what_the_rows_carry(self):
         missing = self.tmp / "no-such-ledger.jsonl"

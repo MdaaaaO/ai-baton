@@ -324,7 +324,74 @@ class ApproveOnClean(unittest.TestCase):
             with self.subTest(conclusion=conclusion, status=status):
                 checks = {"check_runs": [{"name": "lint", "status": "completed", "conclusion": "success"},
                                          {"name": "tests", "status": status, "conclusion": conclusion}]}
-                self.assertRefused(self.run_cmd("preview", self.env(checks=checks)), "checks not green: tests")
+                r = self.run_cmd("preview", self.env(checks=checks))
+                self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+                self.assertIn("checks not green: tests", r.stderr)
+                self.assertFalse(self.post.exists(), "a refused review must never be POSTed")
+                self.ledger_path().unlink(missing_ok=True)
+
+    def ledger_path(self) -> Path:
+        return self.state_dir / "ledger.jsonl"
+
+    # --- #776: the value's shape, and clean_pending ---
+
+    def test_a_bogus_approve_on_clean_exits_2_and_names_the_key(self):
+        for value in ("bogus", 7, ["live"], {"mode": "bogus"}, {"enabled": True, "mode": 3}):
+            with self.subTest(value=value):
+                self.config(value)
+                r = self.run_cmd("preview", self.env())
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("auto_comment.approve_on_clean", r.stderr)
+                self.assertFalse(self.post.exists())
+
+    def test_an_object_with_mode_live_behaves_as_live(self):
+        self.config({"mode": "live", "note": "post by hand"})
+        r = self.submit(self.env())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(self.post.read_text())["event"], "APPROVE")
+        self.assertEqual([x["status"] for x in self.ledger()], ["auto_approved_clean"])
+
+    def test_an_object_with_mode_off_or_no_mode_stays_off(self):
+        for value in ({"mode": "off"}, {}):
+            with self.subTest(value=value):
+                self.config(value)
+                self.assertRefused(self.run_cmd("preview", self.env()), "approve_on_clean", "'off'")
+
+    def test_pending_checks_ledger_clean_pending_and_the_next_tick_approves(self):
+        self.config("live")
+        pending = {"check_runs": [{"name": "lint", "status": "completed", "conclusion": "success"},
+                                  {"name": "tests", "status": "in_progress", "conclusion": None}]}
+        for _ in range(2):  # a second refusal on the same head adds no second row
+            r = self.run_cmd("preview", self.env(checks=pending))
+            self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+            self.assertIn("clean_pending", r.stderr)
+        rows = self.ledger()
+        self.assertEqual([(x["status"], x["head"]) for x in rows], [("clean_pending", HEAD)])
+        self.assertFalse(self.post.exists())
+        r = self.submit(self.env())  # next tick: the checks settled, same head, no new runner
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([x["status"] for x in self.ledger()], ["clean_pending", "auto_approved_clean"])
+
+    def test_a_required_check_not_reported_yet_is_pending_too(self):
+        self.config("live")
+        checks = {"check_runs": [{"name": "tests", "status": "completed", "conclusion": "success"}]}
+        self.assertEqual(self.run_cmd("preview", self.env(checks=checks)).returncode, 8)
+        self.assertEqual([x["status"] for x in self.ledger()], ["clean_pending"])
+
+    def test_a_red_check_or_a_second_reason_is_a_permanent_refusal(self):
+        self.config("live")
+        red = {"check_runs": [{"name": "lint", "status": "completed", "conclusion": "failure"},
+                              {"name": "tests", "status": "in_progress", "conclusion": None}]}
+        pending = {"check_runs": [{"name": "lint", "status": "completed", "conclusion": "success"},
+                                  {"name": "tests", "status": "in_progress", "conclusion": None}]}
+        no_dismiss = {"required_status_checks": PROTECTION["required_status_checks"],
+                      "required_pull_request_reviews": {"dismiss_stale_reviews": False}}
+        for label, kw in (("red", {"checks": red}), ("dismiss off", {"checks": pending, "protection": no_dismiss})):
+            with self.subTest(label):
+                r = self.run_cmd("preview", self.env(**kw))
+                self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+                self.assertNotIn("clean_pending", r.stderr)
+                self.assertEqual(self.ledger(), [])
 
     def test_a_skipped_or_neutral_required_check_is_not_green(self):
         self.config("live")
@@ -337,7 +404,11 @@ class ApproveOnClean(unittest.TestCase):
     def test_refuses_a_required_check_not_reported_yet(self):
         self.config("live")
         prot = {**PROTECTION, "required_status_checks": {"contexts": ["lint", "e2e"], "checks": []}}
-        self.assertRefused(self.run_cmd("preview", self.env(protection=prot)), "e2e not reported yet")
+        r = self.run_cmd("preview", self.env(protection=prot))
+        self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+        self.assertIn("e2e not reported yet", r.stderr)
+        self.assertFalse(self.post.exists())
+        self.assertEqual([x["status"] for x in self.ledger()], ["clean_pending"])  # not reported yet = still pending
 
     def test_refuses_when_the_head_has_no_check_runs(self):
         self.config("live")

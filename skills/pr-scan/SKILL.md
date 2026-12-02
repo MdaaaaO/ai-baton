@@ -2,7 +2,7 @@
 name: pr-scan
 description: "Forked sweep for the review queue: direct and CODEOWNERS team requests, then open PRs minus bots, drafts and seen heads. Returns a <=8-row brief or NO-OP; hand a row to `pr-review`. Use when sweeping the review queue, often armed with `/loop 2h /pr-scan`."
 metadata:
-  version: "28"
+  version: "29"
   updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "github.display_names"
@@ -56,6 +56,8 @@ main session directly (`context: fork` means only this fork ever reads anything 
    this head (`🟢`/`🟡`/`🔴`, `-` if none or no bot configured). `STATE` = `.state_label` from `queue.json`
    (`row-state.py`, no `gh` call) — the row's state from its kind, the user's own review on this head and the
    ledger, and the section it renders in below.
+   A ledger `clean_pending` on the head (the `approve_on_clean` gate refused only for checks still running) shows as
+   `approve pending checks (retry gate)` in New: the session runs the gate again, no new runner (`pr-review/reference/runner.md` 2a).
 3. Decide **NO-OP vs brief**: if the summary says `new=0` **and** `pending_auto=0`, answer with the single word `NO-OP` — nothing
    else. `new` counts the **shown** rows that were not surfaced before on this head with this kind
    (`--mark-only` records exactly those), so a follow-up or an `A` row that was already reported is not new

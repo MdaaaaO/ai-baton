@@ -12,6 +12,9 @@ Precedence (first match wins), per row:
   3. kind == done, our REQUEST_CHANGES stands on it       -> watching (you requested changes)
   4. kind == done otherwise (a review the kit posted)     -> handled this tick
   5. a `held` ledger entry on this exact head             -> needs_you (STOP)
+  5b. a `clean_pending` ledger entry on this head, nothing posted on it -> new (approve pending checks): the
+      approve_on_clean gate refused only because required checks were still running; the next tick runs
+      the gate again on the same head (sheet.json is bound to it), no new runner
   6. an older-head review, or kind == re_review           -> follow-up (auto|manual policy)
   7. otherwise                                            -> new (auto|manual policy)
 
@@ -94,6 +97,8 @@ def derive_state(row, ledger_rows):
         return "handled", SECTION_HANDLED, label
     if any(e.get("status") == "held" for e in cur):
         return "needs_you", SECTION_NEEDS_YOU, "needs you (STOP)"
+    if any(e.get("status") == "clean_pending" for e in cur) and not posted_cur:
+        return "clean_pending", SECTION_NEW, "approve pending checks (retry gate)"
 
     older_posted = any(e.get("status") in POSTED and e.get("head") != head for e in mine)
     policy = "auto" if (row.get("auto_comment") or {}).get("eligible") else "manual"

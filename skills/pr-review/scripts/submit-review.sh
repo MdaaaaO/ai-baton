@@ -38,7 +38,10 @@ ME=$(python3 "$KIT/context-db/bin/kit_profile.py" review-facts --need login | jq
 FOOTER=$(jq -r '.footer // ""' "$ROOT/config.json"); LEDGER=$ROOT/ledger.jsonl
 AUTO_MODE=$(jq -r '.auto_approve.mode // "off"' "$ROOT/config.json"); RET=$(jq -r '.submitted_retention_days // 14' "$ROOT/config.json")
 AUTOC_MODE=$(jq -r '.auto_comment.mode // "off"' "$ROOT/config.json")
-APPROVE_CLEAN=$(jq -r '.auto_comment.approve_on_clean // "off"' "$ROOT/config.json")
+# approve_on_clean is `off | shadow | live`; an install that wrote an object reads its `.mode`. Any other shape is
+# refused, never read as off — a gate that silently stays off sends the session to approve by hand (#776)
+APPROVE_CLEAN=$(jq -r '.auto_comment.approve_on_clean // "off" | if type=="object" then (.mode // "off") else . end | if type=="string" then . else tojson end' "$ROOT/config.json")
+case "$APPROVE_CLEAN" in off|shadow|live) ;; *) echo "error: auto_comment.approve_on_clean is '$APPROVE_CLEAN' (in $ROOT/config.json) — must be off, shadow or live (a string, or an object with .mode)" >&2; exit 2;; esac
 TRIVIAL=$(dirname "$0")/trivial-check.py
 mkdir -p "$ROOT/.submitted"; find "$ROOT/.submitted" -mindepth 1 -maxdepth 1 -type d -mtime +"$RET" -exec rm -rf {} + 2>/dev/null
 usage(){ echo "usage: submit-review.sh preview|submit --repo O/R --pr N --head SHA --request FILE [--confirm DIGEST] [--auto] [--auto-comment [--triage FILE]]" >&2; exit 2; }
@@ -207,6 +210,14 @@ clean_gate(){ # fills why[] (refusals) and snote[] (shadow-only notes) for the c
   badcr=$(jq -r --argjson req "$required" '[.[] | select((.name as $n | $req | index($n)) | not)
     | select(.status != "completed" or ((.conclusion // "") | IN("success","skipped","neutral") | not)) | .name] | join(", ")' <<<"$crs")
   [ -z "$badcr" ] || why+=("checks not green: $badcr")
+  # which of the check refusals are only "still running" (nothing red): the gate retries those next tick
+  cfail=$(jq -r --argjson req "$required" '[.[] | select(.status=="completed" and ((.conclusion // "") | IN("success","skipped","neutral") | not))
+    | select((.name as $n | $req | index($n)) | not) | .name] | length' <<<"$crs" 2>/dev/null) || cfail=1
+  rfail=$(jq -rn --argjson req "$required" --argjson cr "$crs" --argjson st "$sts" '[$req[] as $c
+    | [$cr[] | select(.name==$c)] as $runs | [$st[] | select(.context==$c)] as $ss
+    | select((any($runs[]; .status=="completed" and .conclusion=="success") or any($ss[]; .state=="success")) | not)
+    | select(any($runs[]; .status=="completed") or any($ss[]; .state != "pending"))] | length' 2>/dev/null) || rfail=1
+  { [ "$cfail" = 0 ] && [ "$rfail" = 0 ]; } || chk_red=1
   reqbad=$(jq -rn --argjson req "$required" --argjson cr "$crs" --argjson st "$sts" '[$req[] as $c
     | [$cr[] | select(.name==$c)] as $runs | [$st[] | select(.context==$c)] as $ss
     | if any($runs[]; .status=="completed" and .conclusion=="success") or any($ss[]; .state=="success") then empty
@@ -215,7 +226,7 @@ clean_gate(){ # fills why[] (refusals) and snote[] (shadow-only notes) for the c
   [ -z "$reqbad" ] || why+=("required checks not green: $reqbad")
   if [ -n "$st_raw" ]; then
     stbad=$(jq -r 'if (.total_count // 0) > 0 and .state != "success" then .state else "" end' <<<"$st_raw" 2>/dev/null) || stbad="unparseable"
-    [ -z "$stbad" ] || why+=("combined status $stbad")
+    [ -z "$stbad" ] || { why+=("combined status $stbad"); [ "$stbad" = pending ] || chk_red=1; }
   fi
   # (e) reviews: no standing CHANGES_REQUESTED; the approvals count tells a `blocked` state apart
   approvals=0
@@ -240,13 +251,28 @@ clean_gate(){ # fills why[] (refusals) and snote[] (shadow-only notes) for the c
     if [ "$approve_clean" = 1 ]; then why+=("$v"); else snote+=("live would also refuse: $v"); fi
   fi
 }
-shadow_verdict=""; shadow_pass=0
+# clean_pending: the gate refused only because required/other checks are still running — never a red check, never any
+# other reason. The ledger row lets the next tick run the gate again on the same head (sheet.json is bound to the head,
+# so no new runner is needed); a permanent refusal falls back to a one-line COMMENT instead (runner.md 2a).
+only_pending(){
+  [ ${#why[@]} -gt 0 ] && [ "${chk_red:-0}" = 0 ] || return 1
+  local w; for w in "${why[@]}"; do case "$w" in "checks not green: "*|"required checks not green: "*|"combined status pending") ;; *) return 1;; esac; done
+}
+ledger_clean_pending(){
+  [ -f "$LEDGER" ] && [ "$(jq -sr --arg r "$repo" --argjson p "$pr" --arg h "$head" '[.[] | select(.repo==$r and .pr==$p and .head==$h)] | last | .status // ""' "$LEDGER" 2>/dev/null)" = clean_pending ] && return 0
+  ( flock 9; jq -nc --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg why "$reasons" \
+    '{repo:$repo, pr:$pr, head:$head, status:"clean_pending", ts:$ts, event:"APPROVE", reason:$why}' >> "$LEDGER" ) 9>"$ROOT/.ledger.lock"
+}
+shadow_verdict=""; shadow_pass=0; chk_red=0
 if [ "$approve_clean" = 1 ] || [ "$shadow_eval" = 1 ]; then
   # clean-sheet gate, re-read at call time on the exact head — the main session's decision is never trusted alone
-  why=(); snote=(); clean_gate
+  why=(); snote=(); chk_red=0; clean_gate
   reasons=""; [ ${#why[@]} -gt 0 ] && { reasons=$(printf '%s; ' "${why[@]}"); reasons=${reasons%; }; }
   if [ "$approve_clean" = 1 ]; then
-    [ -z "$reasons" ] || { echo "error: approve_on_clean gate refused on ${head:0:9}: $reasons" >&2; exit 8; }
+    if [ -n "$reasons" ]; then
+      if only_pending; then ledger_clean_pending; echo "error: approve_on_clean gate refused on ${head:0:9} (clean_pending — checks still running, the next tick runs the gate again): $reasons" >&2; exit 8; fi
+      echo "error: approve_on_clean gate refused on ${head:0:9}: $reasons" >&2; exit 8
+    fi
     echo "note: approve_on_clean gate passed on ${head:0:9} (clean sheet on this head, required checks green, dismiss stale reviews on, nothing unresolved, author is not the user)" >&2
   else
     if [ -z "$reasons" ]; then shadow_pass=1; shadow_verdict="would approve (clean)"; else shadow_verdict="would refuse: $reasons"; fi
