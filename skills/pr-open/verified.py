@@ -11,12 +11,15 @@ Usage:
       width), the exit code (or `timeout` when <s> ran out), then the last 15 lines of combined
       stdout+stderr — ANSI colour codes stripped, capped at 1200 bytes — in a fenced block.
 
-  verified.py check <body-file | -> [--pr <owner/repo> <n>]
-      Reads the body's `## Verified` section. A declared-command block (`Command:`/`Exit:` with a
-      non-empty fenced tail), a cited-commands list (one `` `cmd` → `output` `` line per command —
-      evidence_check.py's own CMD_OUTPUT shape), or an explicit `Not verified locally: <reason>` line
-      all pass; bare prose ("tests pass", no output) is refused, one line per bare claim on stderr, in
-      the same style as evidence_check.py. No `## Verified` heading at all passes too (same as
+  verified.py check <body-file | -> [--allow-failed] [--pr <owner/repo> <n>]
+      Reads the body's `## Verified` section and judges each line alone: a `` `cmd` → `output` `` line
+      (evidence_check.py's own CMD_OUTPUT shape) or a `claim · <evidence>` line passes; the lines of a
+      declared-command block (`Command:`/`Exit:` with a non-empty fenced tail) and a `Not verified
+      locally: <reason>` line exempt only themselves. Any other line is refused, one per bare claim on
+      stderr, in the same style as evidence_check.py. A non-zero or `timeout` `Exit:` prints `FAILED EXIT
+      <value>` and exits 3 unless --allow-failed (pr-open passes it only when its own verify command
+      failed — the draft case). A heading that starts with `## Verified` but is not exactly that exits 3
+      and is named. No `## Verified` heading at all passes too (same as
       evidence_check.py on a body with no `**Verified**` section — this tool checks claim shape, never
       whether the section exists). With --pr, also reads the section's recorded `Head:` sha and compares
       it with the PR's current head, printing `STALE <old> → <new>` when they differ — the diagram
@@ -54,6 +57,8 @@ NOT_VERIFIED_RE = re.compile(r"^Not verified locally:\s*\S")
 HEAD_LINE_RE = re.compile(r"^Head:\s*`([0-9A-Fa-f]{7,40})`", re.MULTILINE)
 FENCE_RE = re.compile(r"^(`{3,})[^\n]*\n(.*?)\n\1[ \t]*$", re.DOTALL | re.MULTILINE)
 FENCE_OPEN_RE = re.compile(r"^(`{3,})")
+BLOCK_LINE_RE = re.compile(r"^(Command|Head|Exit):")
+EXIT_RE = re.compile(r"^Exit:\s*`?([^`\s]+)`?\s*$")
 FOOTER_RE = re.compile(r"^session `")  # the body's mandatory last line (SKILL.md step 1)
 
 
@@ -162,30 +167,66 @@ def verified_section(body: str) -> tuple[int, str] | None:
     return start + 1, "\n".join(lines[start:end])
 
 
-def bare_claims(section_start: int, section: str) -> list[tuple[int, str]]:
-    """Lines in a `## Verified` section with no evidence. A structured run block (`Command:`/`Exit:` with a
-    non-empty fenced tail) and an explicit `Not verified locally: <reason>` line always pass; otherwise
-    every non-blank line is a cited command (checked against evidence_check.py's own shapes, fed as a fake
-    `cited · <line>` claim so the shape rules live in exactly one place) or it is bare."""
-    stripped = section.strip()
-    if not stripped:
-        return [(section_start, "(empty ## Verified section)")]
-    if NOT_VERIFIED_RE.match(stripped):
-        return []
-    if "Command:" in section and "Exit:" in section:
-        m = FENCE_RE.search(section)
-        if m and m.group(2).strip():
-            return []
-        return [(section_start, "declared-command block has no pasted output")]
-    out: list[tuple[int, str]] = []
-    for offset, raw in enumerate(section.splitlines()):
+def has_line_evidence(claim: str) -> bool:
+    """One line's evidence, judged alone and by evidence_check.py's own rule: a `cmd` → `output` shape, or an
+    evidence item in the tail after ` · `. A number, URL or word inside the claim itself never counts."""
+    return bool(ec.CMD_OUTPUT.search(claim)) or ec.has_evidence(claim)
+
+
+def unfenced_lines(text: str):
+    """(1-based index, stripped line) for every line outside a fenced block (and not a fence line itself)."""
+    in_fence = False
+    fence_len = 0
+    for i, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
+        if in_fence:
+            if re.fullmatch(rf"`{{{fence_len},}}", line):
+                in_fence = False
+            continue
+        fm = FENCE_OPEN_RE.match(line)
+        if fm:
+            in_fence = True
+            fence_len = len(fm.group(1))
+            continue
+        yield i, line
+
+
+def bare_claims(section_start: int, section: str) -> list[tuple[int, str]]:
+    """Lines in a `## Verified` section with no evidence, each judged alone. A `Not verified locally: <reason>`
+    line and the lines of a declared-command block (`Command:`/`Head:`/`Exit:` plus a non-empty fenced tail)
+    exempt only themselves; every other non-blank line needs a `claim · <evidence>` tail or a `cmd` → `output`
+    shape, else it is bare."""
+    if not section.strip():
+        return [(section_start, "(empty ## Verified section)")]
+    out: list[tuple[int, str]] = []
+    is_block = "Command:" in section and "Exit:" in section
+    if is_block:
+        m = FENCE_RE.search(section)
+        if not (m and m.group(2).strip()):
+            out.append((section_start, "declared-command block has no pasted output"))
+        lines = list(unfenced_lines(section))
+    else:
+        lines = list(enumerate((r.strip() for r in section.splitlines()), 1))
+    for idx, line in lines:
         if not line:
             continue
+        if NOT_VERIFIED_RE.match(line) or (is_block and BLOCK_LINE_RE.match(line)):
+            continue
         claim = line[2:].strip() if line.startswith("- ") else line
-        if not ec.has_evidence(f"cited{ec.CLAIM_SEP}{claim}"):
-            out.append((section_start + offset, claim))
+        if not has_line_evidence(claim):
+            out.append((section_start + idx - 1, claim))
     return out
+
+
+def exit_values(section: str) -> list[str]:
+    """The `Exit:` value of each declared-command block (outside any fence): `0`, `1`, `timeout`, …"""
+    return [m.group(1) for _, line in unfenced_lines(section) if (m := EXIT_RE.match(line))]
+
+
+def near_miss_headings(body: str) -> list[tuple[int, str]]:
+    """Lines (outside fences) that start with `## Verified` but are not exactly that heading."""
+    return [(i, line) for i, line in unfenced_lines(body)
+            if line.startswith(VERIFIED_HEAD) and line != VERIFIED_HEAD]
 
 
 def sh(cmd: list[str], env: dict | None = None, timeout: int = 60) -> str:
@@ -227,15 +268,24 @@ def cmd_check(a: argparse.Namespace) -> int:
     except OSError as e:
         print(f"verified: {e}", file=sys.stderr)
         return 2
-    sec = verified_section(text)
     rc = 0
+    for lineno, head in near_miss_headings(text):
+        print(f"verified: {lineno}: heading {head!r} is not exactly {VERIFIED_HEAD!r}", file=sys.stderr)
+        rc = 3
+    sec = verified_section(text)
     if sec is None:
-        print("verified: ok — no ## Verified section")
-        return 0
+        if rc == 0:
+            print("verified: ok — no ## Verified section")
+        return rc
     start, section = sec
     for lineno, claim in bare_claims(start, section):
         print(f"verified: {lineno}: {claim}", file=sys.stderr)
         rc = 3
+    if not a.allow_failed:
+        for val in exit_values(section):
+            if val != "0":
+                print(f"FAILED EXIT {val}")
+                rc = 3
     if a.pr:
         repo, n = a.pr[0], int(a.pr[1])
         m = HEAD_LINE_RE.search(section)
@@ -261,6 +311,8 @@ def main(argv: list[str]) -> int:
 
     c = sub.add_parser("check", help="check a drafted body's ## Verified section")
     c.add_argument("file", help="the PR body file, or - for stdin")
+    c.add_argument("--allow-failed", action="store_true",
+                   help="let a non-zero or timeout `Exit:` pass (pr-open's draft case: its own verify command failed)")
     c.add_argument("--pr", nargs=2, metavar=("OWNER/REPO", "N"), help="also compare the recorded head with the PR's current one")
 
     a = ap.parse_args(argv[1:])
