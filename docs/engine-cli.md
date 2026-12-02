@@ -323,6 +323,37 @@ options:
   --kit KIT      the kit root (default: this checkout)
 ```
 
+## `tracker_post.py`
+
+```text
+usage: tracker_post.py [-h] {check,guard,post,edit} ...
+
+tracker_post.py — the one checked path for a tracker write (#795): check the text, read the ticket first,
+skip a repeat, read an edit back.
+
+  check <file> --repo <o/r> --surface ticket|comment
+        runs evidence_check.py, `kit_profile.py public-text-check` and length_check.py; one exit contract:
+        0 post · 1 rewrite the named lines (a bare claim, a public-text hit) · 2 a bad call or an unreadable file ·
+        3 not checked (the env store could not be loaded). The length line is printed, never changes the exit.
+  guard <key> --repo <o/r> --for comment|close|claim [--title-has <text>]
+        reads state, assignees and title; refuses (exit 1) a closed ticket for a comment or a claim, a ticket
+        assigned to another login for a claim, a title without the text. A close of a closed ticket prints
+        `ALREADY CLOSED` and exits 0.
+  post <key> --repo <o/r> --body-file <file>
+        guard + check, then `SKIP duplicate <url>` when the login's last comment has the same body, else posts
+        and prints the URL.
+  edit <key> --repo <o/r> [--add-label L …] [--add-assignee A …] [--title T] [--body-file F]
+        writes, reads back, exits 1 on a difference.
+
+guard, post and edit serve `tracker.kind` github; on another kind they exit 4 with `not applicable: <kind>`.
+
+positional arguments:
+  {check,guard,post,edit}
+
+options:
+  -h, --help            show this help message and exit
+```
+
 ## `personal.py`
 
 ```text

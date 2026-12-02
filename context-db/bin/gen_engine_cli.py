@@ -40,6 +40,7 @@ TOOLS = (
     "review_gate.py",
     "review_evidence.py",
     "eval_check.py",
+    "tracker_post.py",
     "personal.py",
     "session.py",
     "ctx_adapter.py",

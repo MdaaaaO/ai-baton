@@ -184,6 +184,15 @@ class Post(Base):
             {"author": {"login": "other"}, "body": "Next step: ship it", "url": "u"}]})
         self.assertIn("example.test/c/new", self.post()[1])
 
+    def test_post_passes_title_has_to_the_guard(self):
+        ok = checker(0)
+        with patch.object(tp, "EVIDENCE", ok), patch.object(tp, "PUBLIC_TEXT", ok), patch.object(tp, "LENGTH", ok):
+            rc, _, err = self.run_main("post", "9", "--repo", REPO, "--body-file", str(self.file),
+                                       "--title-has", "other thing")
+        self.assertEqual(rc, 1)
+        self.assertIn("lacks", err)
+        self.assertFalse([c for c in self.calls() if c[:2] == ["issue", "comment"]])
+
     def test_closed_ticket_posts_nothing(self):
         self.set_state(issue={"state": "CLOSED"})
         self.assertEqual(self.post()[0], 1)
@@ -196,11 +205,30 @@ class Edit(Base):
         self.assertNotEqual(rc, 0)
         self.assertIn("label bug", err)
 
+    def test_edit_with_no_change_is_a_bad_call_and_calls_no_gh(self):
+        rc, _, err = self.run_main("edit", "9", "--repo", REPO)
+        self.assertEqual(rc, 2)
+        self.assertEqual(self.calls(), [])
+
     def test_applied_edit_reads_back_ok(self):
         self.set_state(apply_edit=True)
         rc, out, _ = self.run_main("edit", "9", "--repo", REPO, "--add-label", "bug", "--title", "new title")
         self.assertEqual(rc, 0)
         self.assertIn("read back ok", out)
+
+
+class Help(Base):
+    def test_help_exits_0_and_shows_the_contract(self):
+        rc, out, _ = self.run_main("--help")
+        self.assertEqual(rc, 0)
+        self.assertIn("0 post", out)
+        for cmd in ("check", "guard", "post", "edit"):
+            rc, out, _ = self.run_main(cmd, "--help")
+            self.assertEqual(rc, 0, cmd)
+            self.assertIn("exit", out, cmd)
+
+    def test_a_bad_call_still_exits_2(self):
+        self.assertEqual(self.run_main("guard")[0], 2)
 
 
 class SkillsCiteTheScript(unittest.TestCase):

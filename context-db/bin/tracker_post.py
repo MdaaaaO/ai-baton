@@ -125,7 +125,7 @@ def cmd_post(a) -> int:
     if not Path(a.body_file).is_file():
         print(f"tracker_post: cannot read {a.body_file}", file=sys.stderr)
         return 2
-    rc = _guard(a.key, a.repo, "comment")
+    rc = _guard(a.key, a.repo, "comment", a.title_has)
     if rc:
         return rc
     rc = cmd_check(argparse.Namespace(file=a.body_file, repo=a.repo, surface="comment"))
@@ -150,6 +150,9 @@ def cmd_post(a) -> int:
 
 
 def cmd_edit(a) -> int:
+    if not (a.add_label or a.add_assignee or a.title is not None or a.body_file):
+        print("tracker_post: edit needs at least one change", file=sys.stderr)
+        return 2
     args = ["issue", "edit", a.key, "-R", a.repo]
     want_body = None
     for lb in a.add_label:
@@ -164,9 +167,6 @@ def cmd_edit(a) -> int:
             return 2
         want_body = Path(a.body_file).read_text(encoding="utf-8").strip()
         args += ["--body-file", a.body_file]
-    if len(args) == 4:
-        print("tracker_post: edit needs at least one change", file=sys.stderr)
-        return 2
     p = _gh(args)
     if p.returncode != 0:
         print(f"tracker_post: edit failed: {p.stderr.strip()}", file=sys.stderr)
@@ -194,22 +194,24 @@ def cmd_edit(a) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    c = sub.add_parser("check")
+    fmt = argparse.RawDescriptionHelpFormatter
+    c = sub.add_parser("check", formatter_class=fmt, description="check <file>: exit 0 post · 1 rewrite the named lines (a bare claim, a public-text hit) · 2 a bad call or an unreadable file · 3 not checked (the env store could not be loaded). The length line is printed, never changes the exit.")
     c.add_argument("file")
     c.add_argument("--repo", required=True)
     c.add_argument("--surface", required=True, choices=("ticket", "comment"))
-    g = sub.add_parser("guard")
+    g = sub.add_parser("guard", formatter_class=fmt, description="guard <key>: exit 1 for a closed ticket (comment, claim), a ticket assigned to another login (claim), a title without --title-has; a close of a closed ticket prints ALREADY CLOSED, exit 0; exit 4 on a tracker kind other than github.")
     g.add_argument("key")
     g.add_argument("--repo", required=True)
     g.add_argument("--for", dest="purpose", required=True, choices=("comment", "close", "claim"))
     g.add_argument("--title-has", default="")
-    p = sub.add_parser("post")
+    p = sub.add_parser("post", formatter_class=fmt, description="post <key>: guard (open; title has --title-has when given) then check, then SKIP duplicate <url> when the login's last comment has the same body, else posts and prints the URL. Exit 4 on a tracker kind other than github.")
     p.add_argument("key")
     p.add_argument("--repo", required=True)
     p.add_argument("--body-file", required=True)
-    e = sub.add_parser("edit")
+    p.add_argument("--title-has", default="")
+    e = sub.add_parser("edit", formatter_class=fmt, description="edit <key>: writes, reads back, exit 1 on a difference (the write may have applied: read the ticket before retrying); exit 2 with no change asked; exit 4 on a tracker kind other than github.")
     e.add_argument("key")
     e.add_argument("--repo", required=True)
     e.add_argument("--add-label", action="append", default=[])
@@ -218,8 +220,8 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--body-file")
     try:
         a = ap.parse_args(argv)
-    except SystemExit:
-        return 2
+    except SystemExit as e:
+        return e.code if isinstance(e.code, int) else 2
     if a.cmd == "check":
         return cmd_check(a)
     kind = _kind()

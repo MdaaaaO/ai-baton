@@ -54,9 +54,7 @@ kind X in this environment" and stop.
    `python3 $BATON/context-db/bin/tracker_post.py guard <n> --repo <repo> --for close` (`ALREADY CLOSED` → stop, no
    comment) and `tracker_post.py post <n> --repo <repo> --body-file <file>`: it runs `check` (evidence, public text
    and `length_check.py <file> --surface comment`, a warning, never a block), skips a repeat and posts. Exit 0 →
-   continue; exit 1 → rewrite the lines it names and re-run; any other exit → do not post. Jira — run
-   `python3 $BATON/context-db/bin/evidence_check.py <file>` and `length_check.py <file> --surface comment`, then the
-   file's text as the body of `tracker.mcp_tools.comment`.
+   continue; exit 1 → rewrite the lines it names and re-run; any other exit → do not post. Jira — run `python3 $BATON/context-db/bin/tracker_post.py check <file> --surface comment --repo <repo>` (it serves every tracker kind; exit 0 post · 1 rewrite the lines it names, never post as is · 2 bad call or unreadable file, fix it · 3 not checked, fix the store), then the file's text as the body of `tracker.mcp_tools.comment`.
 3. **Confirm delivering PRs are linked** and merged; don't resolve a PR review thread that's waiting
    on a third party (`WORKSPACE.md` § Rules — the open thread is the gate).
 4. **Close with the right outcome** — one of three, each a key under the adapter's config:
@@ -87,9 +85,8 @@ kind X in this environment" and stop.
   then pass it **quoted**: `gh issue close <n> -R <repo> --reason "$reason"`. GitHub knows only two reasons, so
   `done` → `completed` and both `wont_do` and `cancelled` → `not planned` (the value has a space; `not_planned` is
   rejected by `gh`, and a store still carrying it is fixed by `kb.py migrate`). For `wont_do`, also retitle
-  `(won't do — reason)` (`gh issue edit --title`) so it doesn't read as cancelled.
-- **Parent:** tick this issue's `- [ ] #<n>` line on the parent/tracking issue (`gh issue edit` with
-  the re-read body); close the parent too if this was its last open child.
+  `(won't do — reason)` (`tracker_post.py edit <n> --repo <repo> --title …`) so it doesn't read as cancelled.
+- **Parent:** tick this issue's `- [ ] #<n>` line on the parent/tracking issue (`tracker_post.py check` then `tracker_post.py edit <parent> --repo <repo> --body-file …`, from the re-read body); close the parent too if this was its last open child.
 - A PR body carrying `Closes #<n>` closes it on merge as `completed` — still post the final comment (the single-PR template above).
 
 ## Not in scope

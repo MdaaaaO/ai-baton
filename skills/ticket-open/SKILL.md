@@ -126,11 +126,11 @@ in terminal replies, bare `#162` (auto-linked) inside GitHub.
    labels, spelled like the PR labels; don't invent new ones. Milestone = the open one covering today
    if the repo uses milestones (`gh api repos/<repo>/milestones`), else none.
 2. **Parent instead of epic link.** Put `Parent: #<n>` in the body **and** add a task-list line
-   `- [ ] #<new>` to the parent/tracking issue (`gh issue edit <n> -R <repo> --body-file …`, after
-   reading its current body — same `public-text-check` step before posting). Related issues: a
+   `- [ ] #<new>` to the parent/tracking issue (`tracker_post.py check <file> --repo <repo> --surface ticket`, then `tracker_post.py edit <n> --repo <repo> --body-file …`, after
+   reading its current body). Related issues: a
    `Related: #a, #b` line.
 3. **Opening block goes in the body** — the Core step 3 block is the issue body itself (the
-   body is the opening comment on GitHub); `gh issue comment` only when the body was written by someone
+   body is the opening comment on GitHub); `tracker_post.py post` only when the body was written by someone
    else. Mention whoever must act with `@login` on one line.
 
 ## Not in scope
