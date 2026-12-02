@@ -116,11 +116,9 @@ cold-reader gate on the four lines alone (`docs/cold-reader.md` § The operator 
 1. Read `verify.repos.<owner/repo>.cmd` / `.timeout` (default 300). Declared → in the worktree, on the
    pushed head, `python3 $BATON/skills/pr-open/verified.py run --repo-dir <worktree> --cmd "<cmd>" --timeout
    <s>` prints the block to paste under `## Verified` as-is. A non-zero exit (or a timeout) → `gh pr create
-   --draft`, keep the failing tail, say so in your one-line report — never hide or retry it, and pass `check`
-   `--allow-failed` only then (else a non-zero `Exit:` is `FAILED EXIT <value>`, exit 3).
+   --draft`, keep the failing tail, say so in your one-line report — never hide or retry it; only then `check --allow-failed`.
 2. No declared command → cite the commands you actually ran, one `` `cmd` → `output` `` line each; ran none →
-   `Not verified locally: <reason>`. A section that only claims ("tests pass") is refused, each line judged alone
-   (`claim · <evidence>`; a `#n` inside the claim is not); a near-miss heading (`## Verified how`) exits 3.
+   `Not verified locally: <reason>`. A claim alone ("tests pass") is refused, each line judged alone: `claim · <evidence>`, a `#n` in the claim is not; `## Verified how` exits 3.
 3. `## Not in this PR` and `## One honest limit` are optional, ≤ 3 lines each — `## One honest limit` also carries every due `Assumed:` line still open on the session whose tag is `(revisit: pr-open)` (`docs/assumptions.md` § Checkpoints — `ticket-update` and `session-end` lines stay where they are), each verbatim in that doc's grammar, `Assumed: <one line> (revisit: pr-open)` — the tag is part of the line, not commentary — outside those three lines (at most 4), asked in the carousel before `gh pr create`.
 4. Before `gh pr create`, and on every later push: `python3 $BATON/skills/pr-open/verified.py check <file>
    [--allow-failed] [--pr <o>/<r> <n>]` — refuses a bare claim; with `--pr` prints `STALE <old> → <new>` (exit 3) when the
