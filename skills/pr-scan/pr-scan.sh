@@ -317,7 +317,8 @@ done < "$OUT/union.jsonl"
 # runner must get it, whatever auto_comment.prios holds), then the rest in rank order up to max_rows. queue.json is that
 # shown set in prio order (the printed table), followed by the rows cut off, so every `.[:$m]` reader stays right.
 # If more eligible rows than max_rows exist (max_per_tick > max_rows) the first max_rows of them in slot order (candidates
-# order: oldest first-surfaced, then oldest `updatedAt`, the order the slots were handed out) are shown and the
+# order, the order the slots were handed out: direct and team rows oldest first-surfaced then oldest `updatedAt`; sweep rows
+# newest-updated first) are shown and the
 # others are cut; pending_auto below still counts them, so the tick never reads NO-OP while they wait.
 jq -s --argjson m "$MAXROWS" 'def rk: sort_by([.prio, (if (.auto_comment.eligible // false) then 0 else 1 end), (.updated|explode|map(-.))]);
   . as $in | rk as $all

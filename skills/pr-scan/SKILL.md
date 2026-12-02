@@ -42,7 +42,7 @@ main session directly (`context: fork` means only this fork ever reads anything 
    Exit 3 = another sweep holds the lock; answer `NO-OP` and say so in one line.
    `--limit N` caps how many candidates get *enriched* (the 3 per-candidate `gh` calls) — it is not a cap
    on rows shown or counted as new; `max_rows` in `config.json` is what trims the table (`.[:$m]` in
-   `queue.json`: the shown rows in prio order, then the rows cut off; a `C`-eligible row that holds a `max_per_tick` slot is always among the shown rows, whatever `auto_comment.prios` holds).
+   `queue.json`: the shown rows in prio order, then the rows cut off; a `C`-eligible row that holds a `max_per_tick` slot is among the shown rows whatever `auto_comment.prios` holds, unless more slot holders than `max_rows` exist — the cut ones still count in `pending_auto`).
 2. Read the table. Column meanings: `PRIO` 1 = direct request to the user, 2 = follow-up on a PR they
    already reviewed (new head or author replied), 3 = team request with no human review yet,
    4 = swept PR with no human review, 5 = the rest, 6 = the user's own review already sits on this head and
@@ -90,7 +90,7 @@ Five sections, always in this order — **Needs you** · **New — not started**
 recompute the grouping here). Each section is its own table, same columns as before plus a trailing
 `State` column; an empty section prints `none` instead of an empty table. The ≤8-row cap (`max_rows`) is
 on the **total** rows shown across all five sections, `.[:$m]` in `queue.json` (the shown rows in prio order, a `C`-eligible
-slot holder always among them) — section order groups what's shown, it never re-ranks which rows make the cut.
+slot holder is among them unless more slot holders than `max_rows` exist; the cut ones still count in `pending_auto`) — section order groups what's shown, it never re-ranks which rows make the cut.
 
 What each section holds: **Needs you** — a STOP hold, or the author replied in a thread the user opened
 (whatever verdict they left). **New — not started** — never reviewed, plus re-requests the auto path covers.
