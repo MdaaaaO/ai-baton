@@ -270,11 +270,11 @@ only_pending(){
   [ ${#why[@]} -gt 0 ] && [ "${chk_red:-0}" = 0 ] || return 1
   local w; for w in "${why[@]}"; do case "$w" in "checks not green: "*|"required checks not green: "*|"combined status pending"|"mergeable_state unstable while checks run"|"mergeable_state blocked while checks run") ;; *) return 1;; esac; done
 }
-EXP_WHY=""
+exp_why=""
 pending_expired(){ # true when the head's FIRST clean_pending row is older than PEND_H hours
   [ -f "$LEDGER" ] || return 1
   local first now; now=$(date +%s)
-  first=$(jq -sr --arg r "$repo" --argjson p "$pr" --arg h "$head" '[.[] | select(.repo==$r and .pr==$p and .head==$h and .status=="clean_pending")] | first | .ts // "" | if .=="" then "" else (fromdateiso8601 | tostring) end' "$LEDGER" 2>/dev/null) || { EXP_WHY="the ledger is unreadable, so the retry bound cannot be checked"; return 0; }  # fail toward the bound
+  first=$(jq -sr --arg r "$repo" --argjson p "$pr" --arg h "$head" '[.[] | select(.repo==$r and .pr==$p and .head==$h and .status=="clean_pending")] | first | .ts // "" | if .=="" then "" else (fromdateiso8601 | tostring) end' "$LEDGER" 2>/dev/null) || { exp_why="the ledger is unreadable, so the retry bound cannot be checked"; return 0; }  # fail toward the bound
   [ -n "$first" ] && [ $((now - first)) -gt "$(jq -nr --argjson h "$PEND_H" '$h * 3600 | floor')" ]
 }
 ledger_clean_pending(){ # once per head: the last-row check and the append share one lock
@@ -294,7 +294,7 @@ if [ "$approve_clean" = 1 ] || [ "$shadow_eval" = 1 ]; then
   if [ "$approve_clean" = 1 ]; then
     if [ -n "$reasons" ]; then
       if only_pending; then
-        if pending_expired; then reasons="${EXP_WHY:-checks still pending after ${PEND_H}h}; $reasons"   # permanent: the one-line COMMENT
+        if pending_expired; then reasons="${exp_why:-checks still pending after ${PEND_H}h}; $reasons"   # permanent: the one-line COMMENT
         else
           # preview writes nothing; the submit line records the row (it refuses at this same gate before the --confirm check)
           [ "$cmd" = submit ] && ledger_clean_pending
