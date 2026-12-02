@@ -2,8 +2,8 @@
 name: review-runner
 description: "Opus worker for pr-review steps 1-4 plus the modelling-PR checks: writes $CTX/triage.json, returns only the overview block. Use when pr-review spawns a per-PR runner; never posts. Trivial-PR --auto goes to auto-runner."
 metadata:
-  version: "21"
-  updated: "2026-11-04"
+  version: "22"
+  updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "tracker.mcp_tools.search"
 model: opus
@@ -141,7 +141,7 @@ lookup (step 2) is tracker enrichment, not a repo read.
    review-writing.md` if you need the voice). `path`/`line` must be a line present in `diffs/<path>.patch`.
    Also `$CTX/traps.json` (`[{trap, result: hit|n/a|unverified}]`), `$CTX/ff.json` if any, and `$CTX/sheet.json`
    `{repo, pr, head, recommend, needs, unverified_traps, demoted}` — repo/pr/head copied from `manifest.json`,
-   `demoted` = lens claims you made body questions; the unattended approve gate refuses a stale or missing one.
+   `unverified_traps` = the list of trap names with result `unverified`; `demoted` = the list of lens claims you made body questions (the gate counts each list, a bare number also reads; both must be empty); the unattended approve gate refuses a stale or missing sheet.
    **Explainability** (`scope.md`): compare step 1's plan against `manifest.json.pr_meta.body` — every
    question the plan raises answered by a picture or table, the plan itself SKIP, or no body diagram
    contradicts the diff → `covered`; else `gap <question>[, <question>]`, one short question per missing
