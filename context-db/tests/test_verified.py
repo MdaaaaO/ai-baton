@@ -274,6 +274,39 @@ class CheckCli(unittest.TestCase):
                   "Head: 35c30b2\nHead: `35c30b2de1`.\n", None, rc=0)
         self._bad("## Verified\nHead `35c30b2`.\n", "Head `35c30b2`.")
 
+    def _stub_gh(self, sha):
+        fake_bin = tempfile.mkdtemp()
+        gh_path = Path(fake_bin) / "gh"
+        gh_path.write_text(f"#!/bin/sh\necho {sha}\n")
+        gh_path.chmod(0o755)
+        env = dict(os.environ)
+        env["PATH"] = f"{fake_bin}{os.pathsep}{env.get('PATH', '')}"
+        return env
+
+    def test_794_bare_head_line_is_compared_with_the_pr_head(self):
+        for spelling in ("Head: 1234567abc", "Head: `1234567abc`.", "Head: 1234567abc."):
+            path = self._write("## Verified\n" + spelling + "\n- `pytest -q` → `ok`\n")
+            r = subprocess.run([sys.executable, str(SKILL / "verified.py"), "check", path, "--pr", "a/b", "1"],
+                               capture_output=True, text=True, env=self._stub_gh("deadbeef99" * 4))
+            self.assertEqual(r.returncode, 3, spelling)
+            self.assertIn("STALE 1234567ab → deadbeef9", r.stdout)
+            r = subprocess.run([sys.executable, str(SKILL / "verified.py"), "check", path, "--pr", "a/b", "1"],
+                               capture_output=True, text=True, env=self._stub_gh("1234567abc" * 4))
+            self.assertEqual(r.returncode, 0, spelling)
+
+    def test_794_unreadable_head_line_with_pr_is_named(self):
+        path = self._write("## Verified\nHead: `1234567abc` (the worktree)\n- `pytest -q` → `ok`\n")
+        r = subprocess.run([sys.executable, str(SKILL / "verified.py"), "check", path, "--pr", "a/b", "1"],
+                           capture_output=True, text=True, env=self._stub_gh("1234567abc" * 4))
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("unreadable Head line", r.stderr)
+
+    def test_794_run_block_for_a_command_with_a_backtick_passes_check(self):
+        r = v.run_cmd(str(KIT), "echo `echo hi`", timeout=5)
+        body = "## Verified\n" + v.render_block(r, 5) + "\n"
+        rc, out, err = self._run(self._write(body))
+        self.assertEqual((rc, err), (0, ""), out)
+
     def test_stale_head_via_a_stubbed_gh_on_path(self):
         path = self._write("## Verified\nCommand: `make test`\nHead: `abc1234de`\nExit: `0`\n\n```\nok\n```\n")
         fake_bin = tempfile.mkdtemp()

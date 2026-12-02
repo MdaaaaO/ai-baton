@@ -55,7 +55,6 @@ HEAD_DISPLAY_LEN = 9  # pr-merge.sh's `head_of` convention — a short sha, neve
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 VERIFIED_HEAD = "## Verified"
 NOT_VERIFIED_RE = re.compile(r"^Not verified locally:\s*\S")
-HEAD_LINE_RE = re.compile(r"^Head:\s*`([0-9A-Fa-f]{7,40})`", re.MULTILINE)
 FENCE_RE = re.compile(r"^(`{3,})[^\n]*\n(.*?)\n\1[ \t]*$", re.DOTALL | re.MULTILINE)
 FENCE_OPEN_RE = re.compile(r"^(`{3,})")
 # The lines `run` prints, by shape: a line only starts like one when its value has the block's shape.
@@ -63,10 +62,11 @@ CMD_PAREN_OUTPUT = re.compile(  # `cmd` (on <sha>) → output; ``cmd with a ` in
     r"(?:`[^`\n]+`|``[^\n]+?``)\s*(?:\([^()\n]*\)\s*)?→\s*\S")
 BLOCK_KIND_RE = re.compile(r"^(Command|Exit):")
 BLOCK_SHAPE = {
-    "Command": re.compile(r"^Command:\s*`[^`\n]+`(?:\s*\(timeout \d+s\))?\s*$"),
+    # what render_block prints: the command may itself hold backticks, so anything between the outer two
+    "Command": re.compile(r"^Command:\s*`[^\n]*[^`\s\n][^\n]*`(?:\s*\(timeout \d+s\))?\s*$"),
     "Exit": re.compile(r"^Exit:\s*`?(?:\d+|timeout)`?\s*$"),
 }
-HEAD_ONLY_RE = re.compile(r"^Head:\s*`?[0-9A-Fa-f]{7,40}`?\.?$")  # the one provenance spelling
+HEAD_ONLY_RE = re.compile(r"^Head:\s*`?([0-9A-Fa-f]{7,40})`?\.?$")  # the one provenance spelling
 EXIT_ANY_RE = re.compile(r"^Exit:(.*)$")
 FOOTER_RE = re.compile(r"^session `")  # the body's mandatory last line (SKILL.md step 1)
 
@@ -350,9 +350,16 @@ def cmd_check(a: argparse.Namespace) -> int:
                 rc = 3
     if a.pr:
         repo, n = a.pr[0], int(a.pr[1])
-        m = HEAD_LINE_RE.search(section)
-        if m is not None:
-            old = m.group(1)[:HEAD_DISPLAY_LEN]
+        recorded = None
+        for _, line in unfenced_lines(section):
+            hm = HEAD_ONLY_RE.match(line)
+            if hm and recorded is None:
+                recorded = hm.group(1)
+            elif not hm and line.startswith("Head:"):
+                print(f"verified: unreadable Head line, no stale-head comparison: {line}", file=sys.stderr)
+                rc = 3
+        if recorded is not None:
+            old = recorded[:HEAD_DISPLAY_LEN]
             new = pr_head(repo, n)
             if old != new:
                 print(f"STALE {old} → {new}")

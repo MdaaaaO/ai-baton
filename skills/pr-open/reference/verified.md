@@ -70,14 +70,14 @@ verified.py check <body-file | -> [--allow-failed] [--pr <owner/repo> <n>]
    is exempt for its own sake: the `Not verified locally:` line, a `Head: <sha>` line, or a declared-command
    block (shape 1: its `Command:`/`Exit:` lines and its closed, non-empty fenced tail, each block with its own
    tail). A block line is exempt only when its value has the block's shape (`Head:` a 7-40 hex sha,
-   `Exit:` a number or `timeout`, `Command:` a backticked command); any other line with such a prefix
+   `Exit:` a number or `timeout`, `Command:` a command in backticks, which may itself hold backticks, as `run` prints it); any other line with such a prefix
    (`Head: all other suites pass`) is a claim, and a fence that is no block's tail exempts nothing. A body with no `## Verified` heading at all passes too — this tool checks claim shape,
    never whether the section exists. The section ends at the next `## ` heading, the body's mandatory
    footer line (`` session `<name>` ``), an HTML comment line (the `<!-- diagram-plan: … -->` marker can
    also follow the footer), or end of text — whichever comes first, blank lines ignored — so a `##
    Verified` section that happens to be the body's last heading never swallows the footer into its claim
    shape.
-2. **Stale head** (only with `--pr`, only when the section carries a `Head:` line — shape 1). Compares the
+2. **Stale head** (only with `--pr`, only when the section carries a `Head:` line — shape 1, or the provenance spelling, bare or backticked, with or without the final period; the first such line is the recorded head, and a `Head:` line `check` cannot read is named on stderr, exit 3, never skipped silently). Compares the
    recorded sha's first 9 characters against `gh api repos/<owner/repo>/pulls/<n> --jq .head.sha`'s own first
    9 — `pr-merge.sh`'s `head_of` display width. A mismatch prints `STALE <old> → <new>`, exit 3: the worktree
    moved since the command ran, so the pasted output no longer speaks for the pushed head. Re-run `verified.py
