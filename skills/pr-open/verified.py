@@ -2,7 +2,7 @@
 """verified.py — the mechanical half of pr-open's `## Verified` section: run the repo's declared verify
 command in the pushed worktree and print the block the body pastes, or check a drafted body's `## Verified`
 section for a bare claim and (with --pr) a stale recorded head. Stdlib only; reuses evidence_check.py's
-evidence-shape checks (`CLAIM_SEP`, `has_evidence`) rather than writing a second checker.
+evidence-shape checks (`CLAIM_SEP`, `has_evidence`, `CMD_OUTPUT`) rather than writing a second checker.
 
 Usage:
   verified.py run --repo-dir <dir> --cmd "<cmd>" [--timeout <s>]
@@ -18,7 +18,8 @@ Usage:
       locally: <reason>` line exempt only themselves. Any other line is refused, one per bare claim on
       stderr, in the same style as evidence_check.py. A non-zero or `timeout` `Exit:` prints `FAILED EXIT
       <value>` and exits 3 unless --allow-failed (pr-open passes it only when its own verify command
-      failed — the draft case). A heading that starts with `## Verified` but is not exactly that exits 3
+      failed — the draft case). A `Head: <sha>` line is provenance and passes; a prose sentence about the head
+      does not. A heading that starts with `## Verified` but is not exactly that exits 3
       and is named. No `## Verified` heading at all passes too (same as
       evidence_check.py on a body with no `**Verified**` section — this tool checks claim shape, never
       whether the section exists). With --pr, also reads the section's recorded `Head:` sha and compares
@@ -57,8 +58,16 @@ NOT_VERIFIED_RE = re.compile(r"^Not verified locally:\s*\S")
 HEAD_LINE_RE = re.compile(r"^Head:\s*`([0-9A-Fa-f]{7,40})`", re.MULTILINE)
 FENCE_RE = re.compile(r"^(`{3,})[^\n]*\n(.*?)\n\1[ \t]*$", re.DOTALL | re.MULTILINE)
 FENCE_OPEN_RE = re.compile(r"^(`{3,})")
-BLOCK_LINE_RE = re.compile(r"^(Command|Head|Exit):")
-EXIT_RE = re.compile(r"^Exit:\s*`?([^`\s]+)`?\s*$")
+# The lines `run` prints, by shape: a line only starts like one when its value has the block's shape.
+CMD_PAREN_OUTPUT = re.compile(  # `cmd` (on <sha>) → output; ``cmd with a ` inside`` too
+    r"(?:`[^`\n]+`|``[^\n]+?``)\s*(?:\([^()\n]*\)\s*)?→\s*\S")
+BLOCK_KIND_RE = re.compile(r"^(Command|Exit):")
+BLOCK_SHAPE = {
+    "Command": re.compile(r"^Command:\s*`[^`\n]+`(?:\s*\(timeout \d+s\))?\s*$"),
+    "Exit": re.compile(r"^Exit:\s*`?(?:\d+|timeout)`?\s*$"),
+}
+HEAD_ONLY_RE = re.compile(r"^Head:\s*`?[0-9A-Fa-f]{7,40}`?\.?$")  # the one provenance spelling
+EXIT_ANY_RE = re.compile(r"^Exit:(.*)$")
 FOOTER_RE = re.compile(r"^session `")  # the body's mandatory last line (SKILL.md step 1)
 
 
@@ -168,9 +177,10 @@ def verified_section(body: str) -> tuple[int, str] | None:
 
 
 def has_line_evidence(claim: str) -> bool:
-    """One line's evidence, judged alone and by evidence_check.py's own rule: a `cmd` → `output` shape, or an
-    evidence item in the tail after ` · `. A number, URL or word inside the claim itself never counts."""
-    return bool(ec.CMD_OUTPUT.search(claim)) or ec.has_evidence(claim)
+    """One line's evidence, judged alone and by evidence_check.py's rule: a `cmd` → `output` shape (a
+    parenthesis may stand between the command and the arrow), or an evidence item in the tail after ` · `.
+    A number, URL or word inside the claim itself never counts."""
+    return bool(CMD_PAREN_OUTPUT.search(claim)) or ec.has_evidence(claim)
 
 
 def unfenced_lines(text: str):
@@ -192,35 +202,87 @@ def unfenced_lines(text: str):
 
 
 def bare_claims(section_start: int, section: str) -> list[tuple[int, str]]:
-    """Lines in a `## Verified` section with no evidence, each judged alone. A `Not verified locally: <reason>`
-    line and the lines of a declared-command block (`Command:`/`Head:`/`Exit:` plus a non-empty fenced tail)
-    exempt only themselves; every other non-blank line needs a `claim · <evidence>` tail or a `cmd` → `output`
-    shape, else it is bare."""
+    """Lines in a `## Verified` section with no evidence, each judged alone. Exempt, and only themselves: a
+    `Not verified locally: <reason>` line, a `Head: <sha>` provenance line, and the `Command:`/`Exit:` lines
+    plus the closed, non-empty fenced tail of one declared-command block (each block needs its own tail).
+    A line that only starts like one of those is judged as a claim; every other non-blank line needs a
+    `claim · <evidence>` tail or a `cmd` → `output` shape, else it is bare."""
+    lines = section.splitlines()
     if not section.strip():
         return [(section_start, "(empty ## Verified section)")]
     out: list[tuple[int, str]] = []
-    is_block = "Command:" in section and "Exit:" in section
-    if is_block:
-        m = FENCE_RE.search(section)
-        if not (m and m.group(2).strip()):
-            out.append((section_start, "declared-command block has no pasted output"))
-        lines = list(unfenced_lines(section))
-    else:
-        lines = list(enumerate((r.strip() for r in section.splitlines()), 1))
-    for idx, line in lines:
-        if not line:
-            continue
-        if NOT_VERIFIED_RE.match(line) or (is_block and BLOCK_LINE_RE.match(line)):
-            continue
+
+    def judge(idx: int) -> None:
+        line = lines[idx].strip()
+        if not line or NOT_VERIFIED_RE.match(line) or HEAD_ONLY_RE.match(line):
+            return
         claim = line[2:].strip() if line.startswith("- ") else line
         if not has_line_evidence(claim):
-            out.append((section_start + idx - 1, claim))
+            out.append((section_start + idx, claim))
+
+    run: list[int] = []  # Command:/Exit: lines of the block being read
+    kinds: set[str] = set()
+
+    def flush(has_tail: bool) -> None:
+        if "Command" in kinds and "Exit" in kinds:
+            if not has_tail:
+                out.append((section_start + run[0], "declared-command block has no pasted output"))
+        else:
+            for k in run:
+                judge(k)
+        run.clear()
+        kinds.clear()
+
+    i = 0
+    while i < len(lines):
+        line = lines[i].strip()
+        if not line:
+            i += 1
+            continue
+        fm = FENCE_OPEN_RE.match(line)
+        if fm:
+            close = next((j for j in range(i + 1, len(lines))
+                          if re.fullmatch(rf"`{{{len(fm.group(1))},}}", lines[j].strip())), None)
+            is_tail = bool(run) and "Command" in kinds and "Exit" in kinds and close is not None
+            if is_tail:
+                flush(any(x.strip() for x in lines[i + 1:close]))
+                i = close + 1
+                continue
+            flush(False)
+            if close is not None:  # a fence that is no block's tail exempts nothing: judge its content
+                for k in range(i + 1, close):
+                    judge(k)
+                i = close + 1
+            else:
+                i += 1
+            continue
+        if HEAD_ONLY_RE.match(line):  # provenance: exempt, and no break in a block's run
+            i += 1
+            continue
+        km = BLOCK_KIND_RE.match(line)
+        if km and BLOCK_SHAPE[km.group(1)].match(line):
+            run.append(i)
+            kinds.add(km.group(1))
+        else:
+            flush(False)
+            judge(i)
+        i += 1
+    flush(False)
     return out
 
 
 def exit_values(section: str) -> list[str]:
-    """The `Exit:` value of each declared-command block (outside any fence): `0`, `1`, `timeout`, …"""
-    return [m.group(1) for _, line in unfenced_lines(section) if (m := EXIT_RE.match(line))]
+    """The value of every `Exit:` line outside a fence that is not exactly `0` (bare or backticked) — a
+    non-zero code, `timeout`, or anything else; trailing prose never rescues it."""
+    vals: list[str] = []
+    for _, line in unfenced_lines(section):
+        m = EXIT_ANY_RE.match(line)
+        raw = m.group(1).strip() if m else ""
+        bt = re.fullmatch(r"`([^`]*)`", raw)
+        val = bt.group(1).strip() if bt else raw
+        if m and val != "0":
+            vals.append(val)
+    return vals
 
 
 def near_miss_headings(body: str) -> list[tuple[int, str]]:

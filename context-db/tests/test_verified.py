@@ -242,6 +242,38 @@ class CheckCli(unittest.TestCase):
         rc, out, err = self._run(self._write("## Verified\n" + self.BLOCK.format(x=0)))
         self.assertEqual(rc, 0)
 
+    def _bad(self, body, needle, rc=3):
+        r, out, err = self._run(self._write(body))
+        self.assertEqual(r, rc, (out, err))
+        if needle:
+            self.assertIn(needle, out + err)
+
+    def test_794_lookalike_block_lines_are_judged_as_claims(self):
+        ok = self.BLOCK.format(x=0)
+        for line in ("Head: all other suites pass", "Exit: everything else passes", "Command: and lint, all green"):
+            self._bad("## Verified\n" + ok + line + "\n", line.split(": ", 1)[1])
+
+    def test_794_exit_with_trailing_prose_is_a_failed_exit(self):
+        for ex in ("`1` — flaky, rerun green", "`exit 1`", "1 but fine"):
+            body = "## Verified\nCommand: `make test`\nExit: " + ex + "\n\n```\nok\n```\n"
+            path = self._write(body)
+            r, out, err = self._run(path)
+            self.assertEqual(r, 3, ex)
+            self.assertIn("FAILED EXIT", out)
+            r, out, err = self._run(path, "--allow-failed")
+            self.assertNotIn("FAILED EXIT", out)
+
+    def test_794_second_fence_unclosed_fence_and_second_empty_block_are_refused(self):
+        ok = self.BLOCK.format(x=0)
+        self._bad("## Verified\n" + ok + "\n```\nall tests pass\n```\n", "all tests pass")
+        self._bad("## Verified\n" + ok + "\n```\n- all tests pass\n", "all tests pass")
+        self._bad("## Verified\n" + ok + "\n" + self.BLOCK.format(x=0).replace("ok\n", "\n"), "no pasted output")
+
+    def test_794_paren_between_cmd_and_arrow_and_head_line_pass(self):
+        self._bad("## Verified\n- `make ci` (on 35c30b2, `main` merged in) → `Ran 3542 tests`\n"
+                  "Head: 35c30b2\nHead: `35c30b2de1`.\n", None, rc=0)
+        self._bad("## Verified\nHead `35c30b2`.\n", "Head `35c30b2`.")
+
     def test_stale_head_via_a_stubbed_gh_on_path(self):
         path = self._write("## Verified\nCommand: `make test`\nHead: `abc1234de`\nExit: `0`\n\n```\nok\n```\n")
         fake_bin = tempfile.mkdtemp()

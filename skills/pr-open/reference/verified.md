@@ -2,7 +2,7 @@
 
 Loaded from `SKILL.md` § Verified. `verified.py` (this directory) is the mechanical half — `run` fills the
 block, `check` refuses a bare claim and a stale recorded head. It reuses `evidence_check.py`'s evidence-shape
-regexes (`CLAIM_SEP`, `has_evidence` — `docs/engine-cli.md` documents that tool's own CLI) rather than
+regexes (`CLAIM_SEP`, `has_evidence`, `CMD_OUTPUT` — `docs/engine-cli.md` documents that tool's own CLI) rather than
 re-implementing them; neither tool asserts a claim is *true*, only that it carries real output, a URL, or a
 PR/commit reference instead of a bare assertion.
 
@@ -66,8 +66,12 @@ verified.py check <body-file | -> [--allow-failed] [--pr <owner/repo> <n>]
 0. **Exact heading.** A line starting with `## Verified` that is not exactly that (`## Verified how`) exits 3 and
    is named; `done_when.py coverage` reads the exact heading only, so a near miss must not pass here.
 
-1. **Bare claim.** Every line in the `## Verified` section (shape 2/3 above) or the fenced tail (shape 1)
-   carries evidence; a body with no `## Verified` heading at all passes too — this tool checks claim shape,
+1. **Bare claim.** Every line in the `## Verified` section is judged alone and carries evidence (shape 2), or
+   is exempt for its own sake: the `Not verified locally:` line, a `Head: <sha>` line, or a declared-command
+   block (shape 1: its `Command:`/`Exit:` lines and its closed, non-empty fenced tail, each block with its own
+   tail). A block line is exempt only when its value has the block's shape (`Head:` a 7-40 hex sha,
+   `Exit:` a number or `timeout`, `Command:` a backticked command); any other line with such a prefix
+   (`Head: all other suites pass`) is a claim, and a fence that is no block's tail exempts nothing. A body with no `## Verified` heading at all passes too — this tool checks claim shape,
    never whether the section exists. The section ends at the next `## ` heading, the body's mandatory
    footer line (`` session `<name>` ``), an HTML comment line (the `<!-- diagram-plan: … -->` marker can
    also follow the footer), or end of text — whichever comes first, blank lines ignored — so a `##
@@ -78,6 +82,18 @@ verified.py check <body-file | -> [--allow-failed] [--pr <owner/repo> <n>]
    9 — `pr-merge.sh`'s `head_of` display width. A mismatch prints `STALE <old> → <new>`, exit 3: the worktree
    moved since the command ran, so the pasted output no longer speaks for the pushed head. Re-run `verified.py
    run` and re-paste, the same turn the diagram check's `DRIFT` would get fixed in.
+
+## Provenance, and the lines that fail now
+
+Which head a line ran at goes on a line of its own: `Head: <sha>` (7-40 hex, bare or backticked, optional final
+period), outside a block too. That is the one spelling; a prose sentence ("Every line ran at head `x`.", "Head
+`x`.", "At x:") is a claim without evidence and is refused — put the sha in the line's own tail instead
+(`- DW-1 · `cmd` → `output` at <sha>`) or on a `Head:` line. A `` `cmd` → `output` `` line may carry a
+parenthesis before the arrow (`` `make ci` (on 35c30b2, main merged in) → `ok` ``).
+
+An `Exit:` line whose value is not exactly `0` prints `FAILED EXIT <value>`, whatever follows it on the line;
+trailing prose never rescues it. `--allow-failed` is for the draft that `pr-open` step 1 opens when its own verify
+command failed, and for nothing else.
 
 ## Optional sections
 
