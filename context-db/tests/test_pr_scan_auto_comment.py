@@ -422,7 +422,8 @@ class AutoCommentGate(ScanHarness, unittest.TestCase):
         self.assertIn(" pending_auto=1 ", r.stdout)
 
     def test_more_eligible_rows_than_max_rows_still_count_in_pending_auto(self):
-        # max_per_tick (3) > max_rows (1): the eligible rows past max_rows are cut, but never silently
+        # max_per_tick (3) > max_rows (1): the eligible rows past max_rows are cut, but never silently;
+        # the row shown is the oldest slot holder (202, the older request), not the newest
         self.write_config(prios=[1], max_per_tick=3)
         cfg = json.loads(self.state_dir.joinpath("config.json").read_text())
         cfg["max_rows"] = 1
@@ -431,6 +432,18 @@ class AutoCommentGate(ScanHarness, unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(" shown=1 ", r.stdout)
         self.assertIn(" pending_auto=2 ", r.stdout)
+        self.assertEqual(self.queue()[0]["pr"], 202, [x["pr"] for x in self.queue()])
+
+    def test_failed_union_counts_into_errors_and_is_not_a_clean_tick(self):
+        # a ledger line that is valid JSON but not an object makes the union jq fail: `FAIL union`, errors>0
+        self.write_config(prios=[1], max_per_tick=1)
+        self.state_dir.joinpath("ledger.jsonl").write_text("5\n")
+        r = self.run_scan(self._two_direct())
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r" errors=[1-9]")
+        self.assertNotRegex(r.stdout, r" errors=0 ")
+        errs = list((self.tmp / "scanout" / "latest").glob("errors.txt"))
+        self.assertTrue(errs and "FAIL union" in errs[0].read_text(), errs)
 
     def test_skill_noop_rule_requires_new_zero_and_pending_auto_zero(self):
         # DW-3: the fork answers NO-OP from SKILL.md step 3; its rule must need both counts the script emits

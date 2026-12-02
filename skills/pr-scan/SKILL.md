@@ -89,8 +89,8 @@ Five sections, always in this order — **Needs you** · **New — not started**
 **Follow-up — manual** · **Watching** — each `.state`/`.section` off `queue.json` groups rows into (never
 recompute the grouping here). Each section is its own table, same columns as before plus a trailing
 `State` column; an empty section prints `none` instead of an empty table. The ≤8-row cap (`max_rows`) is
-on the **total** rows shown across all five sections, `.[:$m]` in `queue.json`'s own prio order — section
-order groups what's shown, it never re-ranks which rows make the cut.
+on the **total** rows shown across all five sections, `.[:$m]` in `queue.json` (the shown rows in prio order, a `C`-eligible
+slot holder always among them) — section order groups what's shown, it never re-ranks which rows make the cut.
 
 What each section holds: **Needs you** — a STOP hold, or the author replied in a thread the user opened
 (whatever verdict they left). **New — not started** — never reviewed, plus re-requests the auto path covers.
