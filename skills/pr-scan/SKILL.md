@@ -2,7 +2,7 @@
 name: pr-scan
 description: "Forked sweep for the review queue: direct and CODEOWNERS team requests, then open PRs minus bots, drafts and seen heads. Returns a <=8-row brief or NO-OP; hand a row to `pr-review`. Use when sweeping the review queue, often armed with `/loop 2h /pr-scan`."
 metadata:
-  version: "27"
+  version: "28"
   updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "github.display_names"
@@ -42,7 +42,7 @@ main session directly (`context: fork` means only this fork ever reads anything 
    Exit 3 = another sweep holds the lock; answer `NO-OP` and say so in one line.
    `--limit N` caps how many candidates get *enriched* (the 3 per-candidate `gh` calls) — it is not a cap
    on rows shown or counted as new; `max_rows` in `config.json` is what trims the table (`.[:$m]` in
-   `queue.json`'s own prio order).
+   `queue.json`: the shown rows in prio order, then the rows cut off; a `C`-eligible row that holds a `max_per_tick` slot is always among the shown rows, whatever `auto_comment.prios` holds).
 2. Read the table. Column meanings: `PRIO` 1 = direct request to the user, 2 = follow-up on a PR they
    already reviewed (new head or author replied), 3 = team request with no human review yet,
    4 = swept PR with no human review, 5 = the rest, 6 = the user's own review already sits on this head and

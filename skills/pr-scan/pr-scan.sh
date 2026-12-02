@@ -313,7 +313,18 @@ while IFS= read -r row; do
 done < "$OUT/union.jsonl"
 
 # 4. rank + present — `new` and `auto` are counted over the SHOWN rows, which are exactly the rows --mark-only records
-jq -s 'sort_by([.prio, (if (.auto_comment.eligible // false) then 0 else 1 end), (.updated|explode|map(-.))])' "$OUT/candidates.jsonl" > "$OUT/queue.json"
+# The SHOWN rows (`.[:max_rows]`) are chosen first: every C-eligible row (it already holds a max_per_tick slot, so the
+# runner must get it, whatever auto_comment.prios holds), then the rest in rank order up to max_rows. queue.json is that
+# shown set in prio order (the printed table), followed by the rows cut off, so every `.[:$m]` reader stays right.
+# If more eligible rows than max_rows exist (max_per_tick > max_rows) the oldest max_rows of them are shown and the
+# others are cut; pending_auto below still counts them, so the tick never reads NO-OP while they wait.
+jq -s --argjson m "$MAXROWS" 'def rk: sort_by([.prio, (if (.auto_comment.eligible // false) then 0 else 1 end), (.updated|explode|map(-.))]);
+  rk as $all
+  | ([$all[] | select(.auto_comment.eligible // false)][:$m]) as $e
+  | ([$all[] | select((.auto_comment.eligible // false) | not)]) as $r
+  | ($r[:($m - ($e|length))]) as $rs
+  | (($e + $rs) | rk) as $shown
+  | $shown + [$all[] | select(. as $x | ($shown | index([$x]) | not))]' "$OUT/candidates.jsonl" > "$OUT/queue.json"
 # one `state` (+ `section`, `state_label`) per row from the row's own kind / review and the ledger's entries
 # for that PR — no extra gh call, the brief renders by `.section` instead of inventing the grouping itself.
 # A failure counts as a sweep error: the rows then carry no section, and that must not read as a clean tick.
@@ -326,8 +337,9 @@ shown=$(jq --argjson m "$MAXROWS" '.[:$m] | length' "$OUT/queue.json"); cand=$(j
 newc=$(jq --argjson m "$MAXROWS" '[.[:$m][] | select((.surfaced|not) and .kind!="done")] | length' "$OUT/queue.json")
 autoc=$(jq --argjson m "$MAXROWS" '[.[:$m][] | select(.auto.eligible // false)] | length' "$OUT/queue.json")
 autocmt=$(jq --argjson m "$MAXROWS" '[.[:$m][] | select(.auto_comment.eligible // false)] | length' "$OUT/queue.json")
-# pending_auto (over the SHOWN rows, like new/auto_comment; eligible rows sort first within their prio so max_rows never cuts them): C-eligible rows (a cap-deferred row counts) with no terminal ledger status on this head, surfaced or not
-pendauto=$(jq --argjson m "$MAXROWS" '[.[:$m][] | select((.auto_comment.eligible // false) or (.auto_comment.reason == "max_per_tick reached"))
+# pending_auto: C-eligible rows (they hold a max_per_tick slot, so they are always shown unless max_per_tick > max_rows —
+# the cut ones still count, never silent) plus shown cap-deferred rows, with no terminal ledger status on this head, surfaced or not
+pendauto=$(jq --argjson m "$MAXROWS" '[to_entries[] | select((.value.auto_comment.eligible // false) or (.key < $m and .value.auto_comment.reason == "max_per_tick reached")) | .value
   | select(.ledger | IN("reviewed","replied","skipped","auto_approved","auto_approved_clean","shadow_approve","shadow_comment","held") | not)] | length' "$OUT/queue.json")
 if [ "$QUIET" = 0 ]; then
   printf '%-4s %-28s %-10s %-4s %-18s %-9s %-7s %-14s %-24s %s\n' PRIO PR SRC KIND AUTHOR LINES/F HUMANS THREADS/BOT STATE TITLE

@@ -391,6 +391,47 @@ class AutoCommentGate(ScanHarness, unittest.TestCase):
         self.assertTrue(self.row(302)["auto_comment"]["eligible"], r.stdout)
         self.assertIn(" pending_auto=2 ", r.stdout)
 
+    def _held_direct_plus_team(self, max_rows: int, max_per_tick: int):
+        # three prio-1 rows already `held` (never eligible, always shown first) + one prio-3 team row (eligible)
+        self.write_config(prios=[1, 3], max_per_tick=max_per_tick)
+        cfg = json.loads(self.state_dir.joinpath("config.json").read_text())
+        cfg["max_rows"] = max_rows
+        self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
+        nums = [501, 502, 503]
+        self.write_ledger([{"repo": REPO, "pr": n, "head": str(n % 10) * 40, "status": "held",
+                            "ts": "2026-01-01T00:00:00Z"} for n in nums])
+        stub = {"STUB_DIRECT_JSON": json.dumps([direct_entry(n, "alice", f"2026-01-0{n - 500}T00:00:00Z") for n in nums]),
+                "STUB_TEAM_JSON": json.dumps([direct_entry(510, "carol", "2026-01-05T00:00:00Z")])}
+        for n in nums + [510]:
+            stub[f"STUB_PR_{n}_JSON"] = json.dumps(pr_json(n, "alice" if n < 510 else "carol", str(n % 10) * 40))
+            stub[f"STUB_REVIEWS_{n}_JSON"] = "[]"
+        return self.run_scan(self.env(**stub))
+
+    def test_lower_prio_eligible_row_is_never_cut_by_max_rows_when_prios_beyond_one(self):
+        # prios [1,3], more prio-1 rows than max_rows: the prio-3 row that took a max_per_tick slot is shown
+        # (trailer + pending_auto carry it) while the table still reads in prio order
+        r = self._held_direct_plus_team(max_rows=2, max_per_tick=1)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        shown = [x["pr"] for x in self.queue()[:2]]
+        self.assertIn(510, shown, self.queue())
+        self.assertTrue(self.row(510)["auto_comment"]["eligible"])
+        self.assertEqual([x["prio"] for x in self.queue()[:2]], [1, 3])   # shown set stays in prio order
+        self.assertEqual(len(self.queue()), 4)                           # cut rows still follow
+        self.assertIn(" shown=2 ", r.stdout)
+        self.assertIn(" auto_comment=1 ", r.stdout)
+        self.assertIn(" pending_auto=1 ", r.stdout)
+
+    def test_more_eligible_rows_than_max_rows_still_count_in_pending_auto(self):
+        # max_per_tick (3) > max_rows (1): the eligible rows past max_rows are cut, but never silently
+        self.write_config(prios=[1], max_per_tick=3)
+        cfg = json.loads(self.state_dir.joinpath("config.json").read_text())
+        cfg["max_rows"] = 1
+        self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
+        r = self.run_scan(self._two_direct())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(" shown=1 ", r.stdout)
+        self.assertIn(" pending_auto=2 ", r.stdout)
+
     def test_skill_noop_rule_requires_new_zero_and_pending_auto_zero(self):
         # DW-3: the fork answers NO-OP from SKILL.md step 3; its rule must need both counts the script emits
         text = (KIT / "skills" / "pr-scan" / "SKILL.md").read_text()
