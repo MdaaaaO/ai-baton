@@ -59,7 +59,7 @@ main session directly (`context: fork` means only this fork ever reads anything 
 3. Decide **NO-OP vs brief**: if the summary says `new=0` **and** `pending_auto=0`, answer with the single word `NO-OP` — nothing
    else. `new` counts the **shown** rows that were not surfaced before on this head with this kind
    (`--mark-only` records exactly those), so a follow-up or an `A` row that was already reported is not new
-   again; a new head, a new author reply, or a first-time `A` flag is. `pending_auto` counts the auto-COMMENT rows still owed a review on their head (a row `max_per_tick` deferred included), surfaced or not, so a deferred request wakes the tick again. A prio-6 row is never new — the
+   again; a new head, a new author reply, or a first-time `A` flag is. `pending_auto` counts the auto-COMMENT rows still owed a review on their head (a row `max_per_tick` deferred included), surfaced or not, so a deferred request wakes the tick again. Direct and team rows are taken in the order first surfaced (oldest first), then never-surfaced rows by the PR's `updatedAt` (oldest first, not the review-request time), so the cap defers the newest. A prio-6 row is never new — the
    user's own review is no reason for a brief; it only rides along when something else is. Otherwise answer
    with the brief below, always ending in the self-executing `MARK` trailer (§ Answer): `context: fork`
    means the main session never reads this file, so the instruction to mark has to travel inside the

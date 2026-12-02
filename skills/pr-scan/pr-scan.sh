@@ -168,12 +168,13 @@ fi
 if [ -s "$LEDGER" ]; then
   LEDGER_JSON=$(jq -sc . "$LEDGER" 2>"$OUT/ledger.err") || { echo "FAIL ledger parse: $LEDGER is not valid JSONL ($(head -c 200 "$OUT/ledger.err"))"; exit 4; }
 else LEDGER_JSON='[]'; fi
+printf '%s' "$LEDGER_JSON" > "$OUT/ledger.json"   # jq reads the ledger from this file (--slurpfile), never as an argument: a big ledger would hit E2BIG
 for r in ${REPOS[@]+"${REPOS[@]}"}; do  # bash 3.2 (macOS): an empty array under set -u is "unbound"
   gh_json "list $r" pr list --repo "$r" --state open --draft=false --limit 100 --json number,updatedAt,isDraft,author,headRefOid || continue
-  rows=$(jq -c --arg r "$r" --arg me "$ME" --arg since "$since" --argjson bots "$BOTS" --argjson led "$LEDGER_JSON" '
+  rows=$(jq -c --arg r "$r" --arg me "$ME" --arg since "$since" --argjson bots "$BOTS" --slurpfile led "$OUT/ledger.json" '
     .[] | select(.author.login!=$me)
     | . as $p | .author.login as $a | ((.author.is_bot // false) or (($bots|index($a))!=null)) as $isbot
-    | ($led | map(select(.repo==$r and .pr==$p.number and .head==$p.headRefOid and (.status|IN("skipped","shadow_approve","auto_approved","shadow_comment","auto_approved_clean")))) | length) as $term
+    | ($led[0] | map(select(.repo==$r and .pr==$p.number and .head==$p.headRefOid and (.status|IN("skipped","shadow_approve","auto_approved","shadow_comment","auto_approved_clean")))) | length) as $term
     | {key: "\($r)#\(.number)", src: "sweep", updated: .updatedAt, author: $a, bot: $isbot,
        drop: (if $isbot then "bot" elif .updatedAt < $since then "stale" elif $term>0 then "done" else "" end)}' <<<"$RESP") || { FAILS=$((FAILS+1)); echo "FAIL prefilter $r: jq error on pr list output" >> "$ERR"; continue; }
   pre_bot=$((pre_bot + $(grep -c '"drop":"bot"' <<<"$rows" || true)))
@@ -183,14 +184,15 @@ for r in ${REPOS[@]+"${REPOS[@]}"}; do  # bash 3.2 (macOS): an empty array under
 done
 # union, best source wins (direct > team > sweep); enrich in priority order so the cap never starves a direct request
 # direct and team rows go oldest-first-surfaced first (a row the cap deferred last tick was surfaced before any
-# newer request, so it leads; never-surfaced rows follow, oldest request first) — the overflow never starves a
+# newer request, so it leads; never-surfaced rows follow, ordered by the PR's `updatedAt`, oldest first — not by when the review was requested) — the overflow never starves a
 # request. Sweep rows keep newest-updated first.
-cat "$OUT/direct.jsonl" "$OUT/team.jsonl" "$OUT/sweep.jsonl" | jq -sc --argjson led "$LEDGER_JSON" '
+cat "$OUT/direct.jsonl" "$OUT/team.jsonl" "$OUT/sweep.jsonl" | jq -sc --slurpfile led "$OUT/ledger.json" '
   group_by(.key) | map((.[0]) + {src: ([.[].src] | if index("direct") then "direct" elif index("team") then "team" else "sweep" end)})
-  | map(. as $r | . + {_fs: ([$led[] | select(.status=="surfaced" and "\(.repo)#\(.pr)"==$r.key) | .ts] | min // "~")})
+  | map(. as $r | . + {_fs: ([$led[0][] | select(.status=="surfaced" and "\(.repo)#\(.pr)"==$r.key) | .ts] | min // "~")})
   | sort_by([(if .src=="direct" then 0 elif .src=="team" then 1 else 2 end), (if .src=="sweep" then "" else ._fs end),
              (if .src=="sweep" then (.updated|explode|map(-.)) else (.updated|explode) end)])
-  | map(del(._fs)) | .[]' > "$OUT/union.jsonl"
+  | map(del(._fs)) | .[]' > "$OUT/union.jsonl" \
+  || { FAILS=$((FAILS+1)); echo "FAIL union: jq could not order the requests; the queue is incomplete, not empty" >> "$ERR"; : > "$OUT/union.jsonl"; }
 total=$(wc -l < "$OUT/union.jsonl")
 
 # 3. enrich (3 calls per candidate: pull, reviews, threads) — the cap counts surviving candidates only

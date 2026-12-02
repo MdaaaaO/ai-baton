@@ -350,6 +350,23 @@ class AutoCommentGate(ScanHarness, unittest.TestCase):
         self.assertIn(" new=0 ", r.stdout)
         self.assertIn(" pending_auto=2 ", r.stdout)   # one eligible, one deferred: both still owed a review
 
+    def test_a_ledger_over_128_kib_still_orders_and_counts(self):
+        # a ledger passed to jq as an argument would hit E2BIG past ~128 KiB and read as an empty (NO-OP) queue
+        self.write_config(prios=[1], max_per_tick=1)
+        pad = [{"repo": REPO, "pr": 5000 + i, "head": "a" * 40, "status": "surfaced", "kind": "new",
+                "ts": "2025-01-01T00:00:00Z"} for i in range(1200)]
+        self.write_ledger(pad + [
+            {"repo": REPO, "pr": 201, "head": "e" * 40, "status": "surfaced", "kind": "new", "ts": "2026-01-04T00:00:00Z"},
+            {"repo": REPO, "pr": 202, "head": "f" * 40, "status": "surfaced", "kind": "new", "ts": "2026-01-05T00:00:00Z"},
+        ])
+        self.assertGreater((self.state_dir / "ledger.jsonl").stat().st_size, 131072)
+        r = self.run_scan(self._two_direct())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.row(201)["auto_comment"]["eligible"], self.row(201)["auto_comment"])
+        self.assertFalse(self.row(202)["auto_comment"]["eligible"])
+        self.assertIn(" pending_auto=2 ", r.stdout)
+        self.assertIn(" errors=0 ", r.stdout)
+
     def test_pending_auto_zero_when_nothing_is_owed(self):
         # DW-3: new=0 and pending_auto=0 is the NO-OP tick (SKILL.md step 3)
         self.write_config(prios=[1], max_per_tick=1)
