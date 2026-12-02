@@ -148,6 +148,12 @@ class Patterns(unittest.TestCase):
         self.assertTrue(carousel_check.has_decisions_block(block))
         self.assertFalse(carousel_check.has_decisions_block(block + "\nLet me know which."))
 
+    def test_a_fenced_decisions_block(self):
+        block = "Done.\n```\nDecisions\n1. a — (1) b\n2. c — (1) d\n```"
+        self.assertEqual(carousel_check.kind(block), "")
+        self.assertTrue(carousel_check.has_decisions_block(block))
+        self.assertEqual(carousel_check.kind(block + "\nLet me know which."), "offer")
+
     def test_a_question_within_the_last_three_lines(self):
         self.assertEqual(carousel_check.kind("Done.\nIs that ok?\nBuild green."), "question")
         self.assertEqual(carousel_check.kind("Done.\nIs that ok?\nBuild green.\nTests green."), "question")
@@ -159,6 +165,7 @@ class Patterns(unittest.TestCase):
             "Done.\nI can also open a ticket for X.": "offer",
             "Done.\nYour go:": "offer",
             "Done.\nI can also see that the check is green.": "",
+            "Done.\nI can also do without the flag, so I dropped it.": "",
         }
         for text, want in cases.items():
             self.assertEqual(carousel_check.kind(text), want, text)

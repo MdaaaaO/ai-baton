@@ -43,7 +43,8 @@ OFFER_RE = re.compile(
     r"\b(?:tell me (?:if|when|which|what)|let me know|say the word|just say|your call|up to you"
     r"|want me to|would you like|do you want|shall (?:i|we)|should i|if you(?:'d| would)? (?:want|like|prefer)"
     r"|i can also (?:open|file|create|add|write|draft|run|start|send|post|make|build|fix|set up|take|ship|merge"
-    r"|prepare|raise|log|do|put|go on)"
+    r"|prepare|raise|log|do|put|take) (?:an?|the|one|another|that|this|these|those)\b"
+    r"|i can also go on"
     r"|needs? your (?:word|go|call|decision|ok|okay|approval|answer|say)|awaits? your"
     r"|(?:waiting (?:on|for)|waits? for) you)\b|\byour go\s*:", re.I)
 LIST_RE = re.compile(
@@ -51,6 +52,7 @@ LIST_RE = re.compile(
     r"|open decisions?|decisions? for you|for you to decide)\b[ \t*_]*:?[ \t*_]*$", re.I)
 DECISIONS_RE = re.compile(r"^[ \t#*_]*Decisions[ \t*_:]*$", re.M)
 NUMBERED_RE = re.compile(r"^\s*1[.)]\s+\S")
+FENCE_LINE_RE = re.compile(r"^[ \t]*(```|~~~)")
 ITEM_RE = re.compile(r"^\s*\d+[.)]\s+\S")
 
 
@@ -72,7 +74,7 @@ def has_decisions_block(text: str) -> bool:
     if not rest or not NUMBERED_RE.match(rest[0]):
         return False
     # the block must end the reply: a prose line (not an item, not an indented continuation) after it breaks it
-    return all(ITEM_RE.match(ln) or ln[:1] in " \t" for ln in rest)
+    return all(ITEM_RE.match(ln) or ln[:1] in " \t" or FENCE_LINE_RE.match(ln) for ln in rest)
 
 
 def kind(text: str) -> str:
