@@ -2,8 +2,8 @@
 name: ticket-carousel
 description: "Turns candidates (a list, free text, or a repo/URL to mine) into tickets one at a time: draft, dedup, then ticket-open. Invoke when asked to turn a landscape read, retro or idea list into tickets."
 metadata:
-  version: "3"
-  updated: "2026-11-04"
+  version: "4"
+  updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "tracker.kind"
 user-invocable: true
@@ -94,10 +94,8 @@ Once every card has an answer:
 ## Summary
 
 One line per candidate — created (`#<new>`), merged (`→ #<n>`), or skipped — with the user's reason
-where they gave one. With a parent from Intake, this goes as one comment on that tracking issue (the
-single write it gets from this run, not a `ticket-update` DELTA — there is no progress on the parent
-itself, only this run's accounting). With "none", there is no issue to comment on: give the same
-accounting in the chat reply instead.
+where they gave one. Give it in the chat reply, never as a comment on the parent: the parent's own
+task list already names the children, and a copy of it is noise. A parent from Intake gets no summary write.
 
 ## No tool — headless or scheduled runs
 

@@ -1052,7 +1052,9 @@ options:
 ## `length_check.py`
 
 ```text
-usage: length_check.py [-h] --surface {ticket,pr,handoff} [--repo REPO] file
+usage: length_check.py [-h] --surface {ticket,pr,handoff,comment}
+                       [--repo REPO]
+                       file
 
 length_check.py — a reading-time budget for a ticket, PR or handoff body: words in prose only, one
 per-surface default, printed as a warning that never blocks. Sits beside `evidence_check.py` (#60) — the
@@ -1063,8 +1065,8 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
-  --surface {ticket,pr,handoff}
-                        ticket | pr | handoff
+  --surface {ticket,pr,handoff,comment}
+                        ticket | pr | handoff | comment
   --repo REPO           owner/repo — looks up a per-repo PR budget override
 ```
 

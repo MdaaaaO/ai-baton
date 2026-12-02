@@ -1,9 +1,9 @@
 ---
 name: ticket-close
-description: "Checklist for closing a ticket (Jira or GitHub issues): outcome comment with one line per DW id (evidence_check), close reason, delivering PRs linked, context-doc flush. Invoke when a ticket's work is finished, decided against, or abandoned."
+description: "Checklist for closing a ticket (Jira or GitHub issues): outcome comment with one pointer line per DW id (evidence_check), close reason, delivering PRs linked, context-doc flush. Invoke when a ticket's work is finished, decided against, or abandoned."
 metadata:
-  version: "21"
-  updated: "2026-11-17"
+  version: "22"
+  updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "tracker.kind,tracker.close_reasons,tracker.mcp_tools.edit,tracker.mcp_tools.transitions_list"
 user-invocable: true
@@ -19,42 +19,42 @@ kind X in this environment" and stop.
 
 ## Core — every tracker
 
-1. **Final comment** — a recap, the one place a fuller-than-delta comment is warranted:
+1. **Final comment** — a status with pointers, not a recap: the PR, CI and the ticket body already carry the
+   evidence. For a ticket delivered by **one PR**:
    ```
    ✅ 2026-09-14 — Closing: <outcome in one line>
 
-   **Delivered** — what shipped under this ticket (PRs + sub-tasks, all clickable); where the ticket has
-     `DW-<n>` ids, one line per id, none skipped: `DW-<n> · <evidence>` or `DW-<n> · not delivered — <why>`
-     (a PR that closed several tickets qualifies its lines `DW-<n> (<key>) · …` — take this ticket's key's
-     and the unqualified ones, as `done_when.py coverage --key <key>` counts them)
-   **Verified** — the final check against the system of record · <evidence> (a numbers table, if
-     used, is illustration only — the citation itself stays on the claim line)
-   **For the operator** — the delivering PR's four lines, copied unchanged (one block per PR, under its link)
+   DW-1, DW-2 · delivered in <PR link>
+   DW-3 · not delivered — <why>
+   Operator: <link to the PR's `## For the operator` section>
    **Out of scope / left as is** — anything deliberately not done, so it doesn't read as missed
    ```
-   Evidence-dense, not narrative. Links rendered from `tracker.url_template`. Each Verified claim
-   carries an evidence item, the grammar `ticket-update` § Comment grammar defines. List the ids with
+   One line per `DW-<n>` id, none skipped; ids delivered by the same PR share a line with that PR's link as the
+   pointer (a PR that closed several tickets qualifies its lines `DW-<n> (<key>) · …` — take this ticket's key's
+   and the unqualified ones, as `done_when.py coverage --key <key>` counts them). List the ids with
    `python3 $BATON/context-db/bin/done_when.py parse <ticket body + comments file>`; the delivering PR's
-   `## Verified` and `## One honest limit` lines are where the evidence for each comes from, and a line
-   written from memory is not evidence. A `not delivered` id with the ticket closing as `done` also appears
-   under **Out of scope / left as is**.
+   `## Verified` and `## One honest limit` lines are where the evidence lives, so **link, never copy**: no second
+   **Verified** block, and no copy of the operator block (a link to its section instead). Write a Verified line
+   only for a fact the PR, CI and earlier comments do not show, the one-line form `ticket-update` § Comment grammar
+   defines. A `not delivered` id with the ticket closing as `done` also appears under **Out of scope / left as is**.
+   Links rendered from `tracker.url_template`. Several PRs, or no PR → list each PR with its ids, still pointers.
+   No delivering PR (decided against, abandoned) → leave the operator line out.
 
-   **For the operator — copy, never retype.** `python3 $BATON/skills/pr-open/operator_brief.py extract --pr <o>/<r> <n>`
-   prints the PR's `## For the operator` lines (`docs/operator-brief.md`); paste them as they are under the
-   `**For the operator**` head. Exit 1 → that PR predates the rule: write `For the operator: none recorded (<PR link>
-   predates it)` and do not invent four lines now. Exit 2 → the read failed: report it and re-run, never write `none recorded`. No delivering PR (decided against, abandoned) → leave the head out.
+   **For the operator** — link, never copy. `python3 $BATON/skills/pr-open/operator_brief.py extract --pr <o>/<r> <n>`
+   exit 0 → the PR has the section, link it. Exit 1 → that PR predates the rule: write `For the operator: none recorded
+   (<PR link> predates it)`. Exit 2 → the read failed: report it and re-run, never write `none recorded`.
 
-   **As-built — only when the ticket carries a sketch marker** (`docs/diagrams.md` § The sketch
-   marker). Name the delivering PR's `## Diagrams` section as the as-built picture and copy its own
-   `Sketch:` line; run `python3 $BATON/skills/ticket-open/sketch.py check <ticket text> --repo-dir
-   <repo> --base <merge sha>` and fold a `MOVED`/`STALE` result in as a further difference. Add
-   `As-built: #<pr> — Sketch: matches` (or `differs (+a, −b) — <reason>`) to the final comment. No
-   marker → nothing.
-   **Miss check — before the comment posts.** Fork `docs/miss-check.md` on the drafted comment, the ticket's `## Done when` and the delivering diff; write its result line (`Miss check: clean` or `fixed <n>, open <m>`) into the comment, put an unfixed `MISSED` into the same turn's carousel and log the run through `ctx_log` (`section: Log`; `--section Log` on the Bash route). No delivering diff → skip it in one line.
+   **As-built — only on a finding, and only when the ticket carries a sketch marker** (`docs/diagrams.md` § The sketch
+   marker; No marker → nothing). Run `python3 $BATON/skills/ticket-open/sketch.py check <ticket text> --repo-dir
+   <repo> --base <merge sha>` and compare the delivering PR's `## Diagrams` `Sketch:` line. Add
+   `As-built: #<pr> — Sketch: differs (+a, −b) — <reason>` (or the `MOVED`/`STALE` result) only when it
+   differs; `As-built: #<pr> — Sketch: matches` is never written.
+   **Miss check — before the comment posts.** Fork `docs/miss-check.md` on the drafted comment, the ticket's `## Done when` and the delivering diff; log the run through `ctx_log` (`section: Log`; `--section Log` on the Bash route). Write a `Miss check:` line (`fixed <n>, open <m>`) into the comment only on a finding; a clean run writes none. Put an unfixed `MISSED` into the same turn's carousel. No delivering diff → skip it in one line.
 2. **Post via a file — both adapters run this, not just GitHub's.** Write the comment to a file, then run,
    in order: `python3 $BATON/context-db/bin/evidence_check.py <file>` — exit 0 → continue; exit 3 → fix the
    comment (add the missing evidence item(s), named on stderr) and re-check, never post as is; exit 2 → the
-   file couldn't be read — fix the call or the file, never post. On GitHub, also run
+   file couldn't be read — fix the call or the file, never post. Also run
+   `python3 $BATON/context-db/bin/length_check.py <file> --surface comment` (a warning, never a block). On GitHub, also run
    `python3 $BATON/context-db/bin/kit_profile.py public-text-check <file> --repo <repo>` — exit 0 → post;
    exit 1 → rewrite the hits generically (never post the file as is) and re-check; exit 2 → fix the call or
    the file, never post; exit 3 → do not post — the env store could not be loaded, so the check did not
@@ -95,7 +95,7 @@ kind X in this environment" and stop.
   `(won't do — reason)` (`gh issue edit --title`) so it doesn't read as cancelled.
 - **Parent:** tick this issue's `- [ ] #<n>` line on the parent/tracking issue (`gh issue edit` with
   the re-read body); close the parent too if this was its last open child.
-- A PR body carrying `Closes #<n>` closes it on merge as `completed` — still post the final comment.
+- A PR body carrying `Closes #<n>` closes it on merge as `completed` — still post the final comment (the single-PR template above).
 
 ## Not in scope
 Creating → `ticket-open`. Progress updates → `ticket-update`. The PR merge itself →

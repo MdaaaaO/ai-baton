@@ -12,12 +12,12 @@ link target is the `(url)` half of `[text](url)`, a reference-style `[label]: ur
 bare `http(s)://` URL — the link TEXT still counts as prose, only the target is dropped.
 
 Budgets (about 200 words a minute, kept here as the one source): ticket 400 (~2 min), PR
-1,000 (~5 min), handoff 600 (~3 min). A repo with a long PR template overrides its PR budget with the env
+1,000 (~5 min), handoff 600 (~3 min), tracker comment 80 (a delta, about 5 lines outside tables). A repo with a long PR template overrides its PR budget with the env
 fact `length.repos.<owner/repo>.pr_words` (`kb.py` / `environment-template/config.json`); pass `--repo` to
-look it up. No override exists for the ticket or handoff surface.
+look it up. No override exists for the ticket, handoff or comment surface.
 
 Usage:
-  length_check.py <file> --surface ticket|pr|handoff [--repo <owner/repo>]
+  length_check.py <file> --surface ticket|pr|handoff|comment [--repo <owner/repo>]
       <file> is the drafted body, or `-` for stdin. Prints exactly one line:
         LENGTH: ok
         LENGTH: over (<n> words, budget <m>)
@@ -42,8 +42,8 @@ try:
 except Exception:  # pragma: no cover — the script must work outside a workspace too
     kit_profile = None  # type: ignore[assignment]
 
-SURFACES = ("ticket", "pr", "handoff")
-DEFAULT_BUDGETS: dict[str, int] = {"ticket": 400, "pr": 1000, "handoff": 600}
+SURFACES = ("ticket", "pr", "handoff", "comment")
+DEFAULT_BUDGETS: dict[str, int] = {"ticket": 400, "pr": 1000, "handoff": 600, "comment": 80}
 
 HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 FENCE = re.compile(r"^([`~]{3,})[^\n]*\n.*?\n\1[ \t]*$", re.MULTILINE | re.DOTALL)
@@ -95,7 +95,7 @@ def word_count(text: str) -> int:
 
 def budget_for(surface: str, repo: str) -> int:
     """The word budget for `surface`, the kit default unless `surface` is `pr` and `repo`'s env fact
-    `length.repos.<repo>.pr_words` overrides it. No override exists for `ticket`/`handoff`."""
+    `length.repos.<repo>.pr_words` overrides it. No override exists for `ticket`/`handoff`/`comment`."""
     default = DEFAULT_BUDGETS[surface]
     if surface != "pr" or not repo or kit_profile is None:
         return default
@@ -110,7 +110,7 @@ def render(n: int, budget: int) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", help="the drafted body, or - for stdin")
-    ap.add_argument("--surface", required=True, choices=SURFACES, help="ticket | pr | handoff")
+    ap.add_argument("--surface", required=True, choices=SURFACES, help="ticket | pr | handoff | comment")
     ap.add_argument("--repo", default="", help="owner/repo — looks up a per-repo PR budget override")
     a = ap.parse_args(argv)
     try:

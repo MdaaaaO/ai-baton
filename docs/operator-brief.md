@@ -6,7 +6,7 @@ change therefore ends with a short block for the operator: four fixed lines in S
 and the block is where that understanding is written down.
 
 The block is one text in three places. `pr-open` writes it as `## For the operator` in the PR body.
-`ticket-close` copies it into the close comment. `session-handoff` copies it into the next-session prompt under
+`ticket-close` links to it in the close comment of a single-PR ticket, never copies it. `session-handoff` copies it into the next-session prompt under
 `### What changed, in plain words`. Nobody rewrites it on the way: the PR body is the source. An epic's close comment and the swarm digest carry a block of
 their own, written for the epic as a whole from its children's blocks by `swarm-run` (its close-comment paragraph); the
 children's PR bodies stay the source.
@@ -66,7 +66,7 @@ refactor and no action, rewrite it.
 `python3 $BATON/skills/pr-open/operator_brief.py check <body-file>` warns, and never blocks, on a missing
 `## For the operator` section, a missing, empty or repeated line, a line over 20 words, and any extra line.
 `pr-open` runs it with the other body checks on every push. `operator_brief.py extract` prints the four lines, so
-`ticket-close` and `session-handoff` copy them without retyping.
+`session-handoff` copies them without retyping, and `ticket-close` reads them to link the PR's section.
 
 ## The cold read
 
