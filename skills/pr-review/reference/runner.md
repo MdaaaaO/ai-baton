@@ -147,10 +147,15 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
      with `event: "APPROVE"`, an empty `comments` array and a ≤3-line "Checked: …" body, preview, then
      submit with `submit-review.sh submit … --auto-comment --triage $CTX/triage.json --confirm <digest>`.
      The script re-reads the whole definition of **clean** (2a) on the exact `--head` and refuses (exit 8,
-     every reason on one line) otherwise. A refusal only because required checks are still running (nothing red) leaves
-     the ledger status `clean_pending` for this head: the next tick runs the same preview/submit again (`sheet.json` is bound to
-     the head, so no new runner is spawned; a `clean_pending` row is not a skip) until the checks settle. Any other refusal
-     is permanent for this head (dismiss stale reviews off, a red check, an unresolved thread): post the one-line `COMMENT`
+     every reason on one line) otherwise. A refusal only because required checks are still running (nothing red, no
+     other reason; GitHub reports `mergeable_state` `unstable` or `blocked` meanwhile, which counts as the same cause) is ledgered
+     `clean_pending` for this head: `preview` writes nothing, so after a preview refusal that names `clean_pending` run the same
+     `submit … --confirm pending` line, which refuses at the same gate and records the row once per head. The next tick runs the
+     gate again (`sheet.json` is bound to the head, so no new runner is spawned; a `clean_pending` row is not a skip). The retry is
+     bounded: once the head's first `clean_pending` row is older than `auto_comment.approve_pending_hours` (default 6) the refusal
+     names "checks still pending after <n>h" and is permanent for that head, so a check that never reports cannot hold the tick open.
+     Any other refusal is permanent (dismiss stale reviews off, a red check, an unresolved thread, `dirty`/`behind`, a `blocked`
+     the pending checks do not explain): post the one-line `COMMENT`
      above (`Checked: …`, no inline comment — the stated exception to the empty-body rule: the body is never empty).
      Never post a plain APPROVE by hand: that skips the required-check, dismiss-stale and thread checks. Under
      `shadow` the `COMMENT` above is built and submitted as usual, with `--triage $CTX/triage.json` added.
@@ -205,8 +210,8 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
    next interactive walk whether or not the path would actually have posted. `live` — posts for real, per
    step 2.
 4. **Logging.** Same ledger as `--auto`: `.context/state/pr-review/ledger.jsonl`
-   (`{"repo","pr","head","status":"auto_commented"|"auto_approved_clean"|"shadow_comment"|"shadow_approve_clean"|"held"|"shadow_approve_refused","ts",...}`,
-   written by `submit-review.sh` for `auto_commented`, `auto_approved_clean`, `shadow_approve_clean` and
+   (`{"repo","pr","head","status":"auto_commented"|"auto_approved_clean"|"clean_pending"|"shadow_comment"|"shadow_approve_clean"|"held"|"shadow_approve_refused","ts",...}`,
+   written by `submit-review.sh` for `auto_commented`, `auto_approved_clean`, `clean_pending` (on `submit` only), `shadow_approve_clean` and
    `shadow_approve_refused` (the last two beside the COMMENT's row, with its `comment_review_id`), by the main
    session via `ledger-append.sh` for `shadow_comment` and `held`).
 5. Step 8 KB write-back still runs for every row this path posts or shadow-decides.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # submit-review.sh preview|submit --repo O/R --pr N --head SHA --request FILE [--confirm DIGEST] [--auto] [--auto-comment [--triage FILE]]
 # request FILE: {"event":"COMMENT|APPROVE|REQUEST_CHANGES","body":"…","comments":[{"path":"…","line":N,"side":"RIGHT","body":"…"}]}
-# preview: validates, injects the snapshot marker (no footer — owner decision 2026-09-19: attribution text only costs the reader), prints the exact payload and its digest.
+# preview: validates and writes nothing (not even the ledger), injects the snapshot marker (no footer — owner decision 2026-09-19: attribution text only costs the reader), prints the exact payload and its digest.
 # submit:  refuses unless --confirm matches the digest, the live head still equals --head, and this
 #          digest has not been submitted before; posts ONE review atomically (GitHub rejects the whole
 #          review with 422 if any comment cannot be anchored, so nothing half-lands); verifies afterwards.
@@ -38,10 +38,11 @@ ME=$(python3 "$KIT/context-db/bin/kit_profile.py" review-facts --need login | jq
 FOOTER=$(jq -r '.footer // ""' "$ROOT/config.json"); LEDGER=$ROOT/ledger.jsonl
 AUTO_MODE=$(jq -r '.auto_approve.mode // "off"' "$ROOT/config.json"); RET=$(jq -r '.submitted_retention_days // 14' "$ROOT/config.json")
 AUTOC_MODE=$(jq -r '.auto_comment.mode // "off"' "$ROOT/config.json")
-# approve_on_clean is `off | shadow | live`; an install that wrote an object reads its `.mode`. Any other shape is
-# refused, never read as off — a gate that silently stays off sends the session to approve by hand (#776)
+# approve_on_clean is `off | shadow | live`; an install that wrote an object reads its `.mode` (null/false read as off,
+# like an absent key). Checked only on the --auto-comment path, the one that reads it (#776).
 APPROVE_CLEAN=$(jq -r '.auto_comment.approve_on_clean // "off" | if type=="object" then (.mode // "off") else . end | if type=="string" then . else tojson end' "$ROOT/config.json")
-case "$APPROVE_CLEAN" in off|shadow|live) ;; *) echo "error: auto_comment.approve_on_clean is '$APPROVE_CLEAN' (in $ROOT/config.json) — must be off, shadow or live (a string, or an object with .mode)" >&2; exit 2;; esac
+# the clean_pending retry window, hours (a positive number; anything else reads as the 6 h default)
+PEND_H=$(jq -r '.auto_comment.approve_pending_hours | if type=="number" and . > 0 then . else 6 end' "$ROOT/config.json")
 TRIVIAL=$(dirname "$0")/trivial-check.py
 mkdir -p "$ROOT/.submitted"; find "$ROOT/.submitted" -mindepth 1 -maxdepth 1 -type d -mtime +"$RET" -exec rm -rf {} + 2>/dev/null
 usage(){ echo "usage: submit-review.sh preview|submit --repo O/R --pr N --head SHA --request FILE [--confirm DIGEST] [--auto] [--auto-comment [--triage FILE]]" >&2; exit 2; }
@@ -109,6 +110,9 @@ if [ "$autoc" = 1 ]; then
     *) echo "error: --auto-comment is only for COMMENT (or APPROVE on a clean sheet under auto_comment.approve_on_clean); never REQUEST_CHANGES on this path" >&2; exit 2 ;;
   esac
   [ "$AUTOC_MODE" = live ] || { echo "error: auto_comment.mode is '$AUTOC_MODE', not 'live' — refusing to auto-comment (shadow mode reports only)" >&2; exit 8; }
+  if [ "$approve_clean" = 1 ] || [ "$shadow_eval" = 1 ]; then  # the only paths that read the key
+    case "$APPROVE_CLEAN" in off|shadow|live) ;; *) echo "config error: auto_comment.approve_on_clean is '$APPROVE_CLEAN' in $ROOT/config.json — it must be off, shadow or live (a string, or an object whose .mode is one); this is a bad config value, not a usage error" >&2; exit 2;; esac
+  fi
   if [ "$approve_clean" = 1 ] && [ "$APPROVE_CLEAN" != live ]; then
     echo "error: auto_comment.approve_on_clean is '$APPROVE_CLEAN', not 'live' — refusing to auto-approve a clean sheet (shadow posts the COMMENT with --triage and only ledgers the would-approve)" >&2; exit 8
   fi
@@ -218,6 +222,12 @@ clean_gate(){ # fills why[] (refusals) and snote[] (shadow-only notes) for the c
     | select((any($runs[]; .status=="completed" and .conclusion=="success") or any($ss[]; .state=="success")) | not)
     | select(any($runs[]; .status=="completed") or any($ss[]; .state != "pending"))] | length' 2>/dev/null) || rfail=1
   { [ "$cfail" = 0 ] && [ "$rfail" = 0 ]; } || chk_red=1
+  cpend=$(jq -r '[.[] | select(.status != "completed")] | length' <<<"$crs" 2>/dev/null) || cpend=0
+  rpend=$(jq -rn --argjson req "$required" --argjson cr "$crs" --argjson st "$sts" '[$req[] as $c
+    | [$cr[] | select(.name==$c)] as $runs | [$st[] | select(.context==$c)] as $ss
+    | select((any($runs[]; .status=="completed" and .conclusion=="success") or any($ss[]; .state=="success")) | not)
+    | select((any($runs[]; .status=="completed") or any($ss[]; .state != "pending")) | not)] | length' 2>/dev/null) || rpend=0
+  chk_pend=$((cpend + rpend))
   reqbad=$(jq -rn --argjson req "$required" --argjson cr "$crs" --argjson st "$sts" '[$req[] as $c
     | [$cr[] | select(.name==$c)] as $runs | [$st[] | select(.context==$c)] as $ss
     | if any($runs[]; .status=="completed" and .conclusion=="success") or any($ss[]; .state=="success") then empty
@@ -226,7 +236,7 @@ clean_gate(){ # fills why[] (refusals) and snote[] (shadow-only notes) for the c
   [ -z "$reqbad" ] || why+=("required checks not green: $reqbad")
   if [ -n "$st_raw" ]; then
     stbad=$(jq -r 'if (.total_count // 0) > 0 and .state != "success" then .state else "" end' <<<"$st_raw" 2>/dev/null) || stbad="unparseable"
-    [ -z "$stbad" ] || { why+=("combined status $stbad"); [ "$stbad" = pending ] || chk_red=1; }
+    [ -z "$stbad" ] || { why+=("combined status $stbad"); if [ "$stbad" = pending ]; then chk_pend=$((chk_pend + 1)); else chk_red=1; fi; }
   fi
   # (e) reviews: no standing CHANGES_REQUESTED; the approvals count tells a `blocked` state apart
   approvals=0
@@ -242,7 +252,9 @@ clean_gate(){ # fills why[] (refusals) and snote[] (shadow-only notes) for the c
     clean) ;;
     blocked)
       if [ "${need_appr:-0}" -gt 0 ] 2>/dev/null && [ "$approvals" -lt "$need_appr" ]; then :
+      elif [ "${chk_pend:-0}" -gt 0 ] && [ "$chk_red" = 0 ]; then why+=("mergeable_state blocked while checks run")   # GitHub reports blocked while a required check runs
       else why+=("mergeable_state blocked, and not by a missing approval ($approvals of ${need_appr:-?} required present) — cannot tell what blocks it"); fi ;;
+    unstable) if [ "${chk_pend:-0}" -gt 0 ] && [ "$chk_red" = 0 ]; then why+=("mergeable_state unstable while checks run"); else why+=("mergeable_state unstable with no check running (needs clean, or blocked only by the missing approval)"); fi ;;
     *) why+=("mergeable_state $ms (needs clean, or blocked only by the missing approval)") ;;
   esac
   # (g) an APPROVE must not outlive a later push: dismiss stale reviews on the base branch (classic or ruleset)
@@ -256,12 +268,19 @@ clean_gate(){ # fills why[] (refusals) and snote[] (shadow-only notes) for the c
 # so no new runner is needed); a permanent refusal falls back to a one-line COMMENT instead (runner.md 2a).
 only_pending(){
   [ ${#why[@]} -gt 0 ] && [ "${chk_red:-0}" = 0 ] || return 1
-  local w; for w in "${why[@]}"; do case "$w" in "checks not green: "*|"required checks not green: "*|"combined status pending") ;; *) return 1;; esac; done
+  local w; for w in "${why[@]}"; do case "$w" in "checks not green: "*|"required checks not green: "*|"combined status pending"|"mergeable_state unstable while checks run"|"mergeable_state blocked while checks run") ;; *) return 1;; esac; done
 }
-ledger_clean_pending(){
-  [ -f "$LEDGER" ] && [ "$(jq -sr --arg r "$repo" --argjson p "$pr" --arg h "$head" '[.[] | select(.repo==$r and .pr==$p and .head==$h)] | last | .status // ""' "$LEDGER" 2>/dev/null)" = clean_pending ] && return 0
-  ( flock 9; jq -nc --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg why "$reasons" \
-    '{repo:$repo, pr:$pr, head:$head, status:"clean_pending", ts:$ts, event:"APPROVE", reason:$why}' >> "$LEDGER" ) 9>"$ROOT/.ledger.lock"
+pending_expired(){ # true when the head's FIRST clean_pending row is older than PEND_H hours
+  [ -f "$LEDGER" ] || return 1
+  local first now; now=$(date +%s)
+  first=$(jq -sr --arg r "$repo" --argjson p "$pr" --arg h "$head" '[.[] | select(.repo==$r and .pr==$p and .head==$h and .status=="clean_pending")] | first | .ts // "" | if .=="" then "" else (fromdateiso8601 | tostring) end' "$LEDGER" 2>/dev/null) || return 1
+  [ -n "$first" ] && [ $((now - first)) -gt "$(jq -nr --argjson h "$PEND_H" '$h * 3600 | floor')" ]
+}
+ledger_clean_pending(){ # once per head: the last-row check and the append share one lock
+  ( flock 9
+    [ "$(jq -sr --arg r "$repo" --argjson p "$pr" --arg h "$head" '[.[] | select(.repo==$r and .pr==$p and .head==$h)] | last | .status // ""' "$LEDGER" 2>/dev/null)" = clean_pending ] && exit 0
+    jq -nc --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg why "$reasons" \
+      '{repo:$repo, pr:$pr, head:$head, status:"clean_pending", ts:$ts, event:"APPROVE", reason:$why}' >> "$LEDGER" ) 9>"$ROOT/.ledger.lock"
 }
 shadow_verdict=""; shadow_pass=0; chk_red=0
 if [ "$approve_clean" = 1 ] || [ "$shadow_eval" = 1 ]; then
@@ -270,7 +289,14 @@ if [ "$approve_clean" = 1 ] || [ "$shadow_eval" = 1 ]; then
   reasons=""; [ ${#why[@]} -gt 0 ] && { reasons=$(printf '%s; ' "${why[@]}"); reasons=${reasons%; }; }
   if [ "$approve_clean" = 1 ]; then
     if [ -n "$reasons" ]; then
-      if only_pending; then ledger_clean_pending; echo "error: approve_on_clean gate refused on ${head:0:9} (clean_pending — checks still running, the next tick runs the gate again): $reasons" >&2; exit 8; fi
+      if only_pending; then
+        if pending_expired; then reasons="checks still pending after ${PEND_H}h; $reasons"   # permanent: the one-line COMMENT
+        else
+          # preview writes nothing; the submit line records the row (it refuses at this same gate before the --confirm check)
+          [ "$cmd" = submit ] && ledger_clean_pending
+          echo "error: approve_on_clean gate refused on ${head:0:9} (clean_pending — checks still running, retried until ${PEND_H}h after the first refusal; submit records it): $reasons" >&2; exit 8
+        fi
+      fi
       echo "error: approve_on_clean gate refused on ${head:0:9}: $reasons" >&2; exit 8
     fi
     echo "note: approve_on_clean gate passed on ${head:0:9} (clean sheet on this head, required checks green, dismiss stale reviews on, nothing unresolved, author is not the user)" >&2
