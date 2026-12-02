@@ -106,13 +106,13 @@ Tools: `gh` with the token per skill `gh-cli` (`github.sandbox_token_prefix`), i
    comments, oldest first, to `sizing.py parse`; the last line wins.
 2. **Write a sized/corrected line** as a new comment:
    `python3 $BATON/context-db/bin/sizing.py format <model> "<delegate|main session>" "<reason>"`, posted with
-   `python3 $BATON/context-db/bin/tracker_post.py post <n> --repo <repo> --body-file <file> --title-has <words of the ticket you were asked for>` (the title check runs before the post). It overrides the earlier line because the last one
+   `python3 $BATON/context-db/bin/tracker_post.py post <n> --repo <repo> --body-file <file> --title-has <words of the ticket you were asked for>` (the title check runs before the post; exit 5 → refused, stop). It overrides the earlier line because the last one
    wins.
 3. **Claim:** first `python3 $BATON/context-db/bin/tracker_post.py guard <n> --repo <repo> --for claim
-   --title-has <words of the ticket you were asked for>` (exit 1 → stop, wrong or taken ticket), then
+   --title-has <words of the ticket you were asked for>` (exit 5 → stop, wrong or taken ticket; exit 6 → a `gh` call failed, read the ticket and retry), then
    `tracker_post.py edit <n> --repo <repo> --add-assignee @me`; add the repo's in-progress label too
-   (`--add-label`) if one exists in its label set (`gh label list -R <repo>`) — don't invent one. Exit 1 means the read-back
-   differs from what was asked (the write may have applied): read the ticket before retrying.
+   (`--add-label`) if one exists in its label set (`gh label list -R <repo>`) — don't invent one. Exit 7 means the read-back
+   differs from what was asked (the write may have applied), exit 6 a `gh` call failed: read the ticket before retrying.
 
 ## Not in scope
 

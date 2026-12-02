@@ -331,19 +331,27 @@ usage: tracker_post.py [-h] {check,guard,post,edit} ...
 tracker_post.py — the one checked path for a tracker write (#795): check the text, read the ticket first,
 skip a repeat, read an edit back.
 
-  check <file> --repo <o/r> --surface ticket|comment
-        runs evidence_check.py, `kit_profile.py public-text-check` and length_check.py; one exit contract:
-        0 post · 1 rewrite the named lines (a bare claim, a public-text hit) · 2 a bad call or an unreadable file ·
-        3 not checked (the env store could not be loaded). The length line is printed, never changes the exit.
+  check <file> [--repo <o/r>] --surface ticket|comment
+        runs evidence_check.py, `kit_profile.py public-text-check` and length_check.py; without --repo (a tracker
+        with no owner/repo) the public-text part is skipped and a line says so. The length line is printed, never
+        changes the exit.
   guard <key> --repo <o/r> --for comment|close|claim [--title-has <text>]
-        reads state, assignees and title; refuses (exit 1) a closed ticket for a comment or a claim, a ticket
-        assigned to another login for a claim, a title without the text. A close of a closed ticket prints
-        `ALREADY CLOSED` and exits 0.
-  post <key> --repo <o/r> --body-file <file>
+        reads state, assignees and title; refuses a closed ticket for a comment or a claim, a ticket
+        assigned to another login for a claim, a title without the text (exit 5). A close of a closed ticket
+        prints `ALREADY CLOSED` and exits 0.
+  post <key> --repo <o/r> --body-file <file> [--title-has <text>] [--for comment|close]
         guard + check, then `SKIP duplicate <url>` when the login's last comment has the same body, else posts
-        and prints the URL.
+        and prints the URL. `--for close` lets a closed ticket through, to post the outcome comment on a ticket a
+        merged PR already closed; the duplicate skip still stops a second identical comment.
   edit <key> --repo <o/r> [--add-label L …] [--add-assignee A …] [--title T] [--body-file F]
-        writes, reads back, exits 1 on a difference.
+        writes, reads back, exits 7 on a difference.
+
+Exit codes, every command:
+  0 ok (post / done) · 1 rewrite the lines named (check hit: a bare claim, a public-text hit) ·
+  2 a bad call or an unreadable file (also an edit with no change) · 3 not checked (the env store could not be
+  loaded) · 4 not applicable: the tracker kind is not github · 5 guard refusal (closed ticket, another login's
+  claim, title mismatch) · 6 a gh read or write failed · 7 edit read-back differs (the write may have applied:
+  read the ticket before retrying).
 
 guard, post and edit serve `tracker.kind` github; on another kind they exit 4 with `not applicable: <kind>`.
 

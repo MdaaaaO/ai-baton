@@ -51,10 +51,7 @@ kind X in this environment" and stop.
    differs; a match writes no line.
    **Miss check — before the comment posts.** Fork `docs/miss-check.md` on the drafted comment, the ticket's `## Done when` and the delivering diff; log the run through `ctx_log` (`section: Log`; `--section Log` on the Bash route). Write a `Miss check:` line (`fixed <n>, open <m>`) into the comment only on a finding; a clean run writes none. Put an unfixed `MISSED` into the same turn's carousel. No delivering diff → skip it in one line.
 2. **Post via a file — both adapters run this, not just GitHub's.** Write the comment to a file, then on GitHub run
-   `python3 $BATON/context-db/bin/tracker_post.py guard <n> --repo <repo> --for close` (`ALREADY CLOSED` → stop, no
-   comment) and `tracker_post.py post <n> --repo <repo> --body-file <file>`: it runs `check` (evidence, public text
-   and `length_check.py <file> --surface comment`, a warning, never a block), skips a repeat and posts. Exit 0 →
-   continue; exit 1 → rewrite the lines it names and re-run; any other exit → do not post. Jira — run `python3 $BATON/context-db/bin/tracker_post.py check <file> --surface comment --repo <repo>` (it serves every tracker kind; exit 0 post · 1 rewrite the lines it names, never post as is · 2 bad call or unreadable file, fix it · 3 not checked, fix the store), then the file's text as the body of `tracker.mcp_tools.comment`.
+   `python3 $BATON/context-db/bin/tracker_post.py guard <n> --repo <repo> --for close`. Open → `tracker_post.py post <n> --repo <repo> --body-file <file>`, then close. `ALREADY CLOSED` (a merged PR with `Closes #<n>` did it) → `tracker_post.py post <n> --repo <repo> --body-file <file> --for close` (it prints `SKIP duplicate` when your outcome comment is already the last one → stop; else it posts it), and skip the close call. `post` runs `check` (evidence, public text and `length_check.py <file> --surface comment`, a warning, never a block), skips a repeat and posts. Exit 0 → continue; exit 1 → rewrite the lines it names and re-run; exit 5 → refused, stop and read the ticket; exit 6 → a `gh` call failed, read the ticket before retrying; exit 2, 3 or 4 → do not post. Jira — run `python3 $BATON/context-db/bin/tracker_post.py check <file> --surface comment` (no `--repo`: a Jira tracker has none, so the public-text part is skipped; exit 0 post · 1 rewrite the lines it names, never post as is · 2 bad call or unreadable file, fix it · 3 not checked, fix the store), then the file's text as the body of `tracker.mcp_tools.comment`.
 3. **Confirm delivering PRs are linked** and merged; don't resolve a PR review thread that's waiting
    on a third party (`WORKSPACE.md` § Rules — the open thread is the gate).
 4. **Close with the right outcome** — one of three, each a key under the adapter's config:
@@ -87,7 +84,7 @@ kind X in this environment" and stop.
   rejected by `gh`, and a store still carrying it is fixed by `kb.py migrate`). For `wont_do`, also retitle
   `(won't do — reason)` (`tracker_post.py edit <n> --repo <repo> --title …`) so it doesn't read as cancelled.
 - **Parent:** tick this issue's `- [ ] #<n>` line on the parent/tracking issue (`tracker_post.py check` then `tracker_post.py edit <parent> --repo <repo> --body-file …`, from the re-read body); close the parent too if this was its last open child.
-- A PR body carrying `Closes #<n>` closes it on merge as `completed` — still post the final comment (the single-PR template above).
+- A PR body carrying `Closes #<n>` closes it on merge as `completed` — still post the final comment (the single-PR template above), with `post … --for close` once the ticket is closed (step 2).
 
 ## Not in scope
 Creating → `ticket-open`. Progress updates → `ticket-update`. The PR merge itself →

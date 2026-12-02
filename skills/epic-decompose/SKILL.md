@@ -96,7 +96,7 @@ of its children's caps; the caps never add up past the money left.
 4. **The parent's `## Plan`**: one `**Wave <w>** — $<sum>` line per wave, then per child `- [ ] #<n> <title> · area
    `<path>`… · <model> · cap $<c> · depends on #<d>`, replacing the bare lines `ticket-open` appended. Then
    `python3 $BATON/context-db/bin/tracker_post.py check <file> --repo <repo> --surface ticket` and
-   `tracker_post.py edit <key> --repo <repo> --body-file <file>` (it reads the body back).
+   `tracker_post.py edit <key> --repo <repo> --body-file <file>` (it reads the body back; exit 6 or 7 → read the ticket before retrying).
 5. **`## Swarm`**: `python3 $E/swarm.py render <key>`, replacing the doc's `## Swarm` section through the store's tools.
 
 ## 6. The owner's go

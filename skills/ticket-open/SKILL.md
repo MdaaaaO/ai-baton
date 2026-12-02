@@ -118,8 +118,8 @@ in terminal replies, bare `#162` (auto-linked) inside GitHub.
 
 1. **Create with labels + milestone — they replace the sprint field.** Before posting the body file
    (this one and the parent's, step 2), `python3 $BATON/context-db/bin/tracker_post.py check <file> --repo <repo>
-   --surface ticket`: exit 0 → post; exit 1 → rewrite the lines it names and re-check; any other exit → do not
-   post. The public-text part applies only when `<repo>` is public and not one of `tracker.repos` — a session in a
+   --surface ticket`: exit 0 → post; exit 1 → rewrite the lines it names and re-check; exit 2 or 3 → do not
+   post (bad call, not checked). The public-text part applies only when `<repo>` is public and not one of `tracker.repos` — a session in a
    private work environment opening an issue on an unrelated public repo is exactly the case it exists for.
    `gh issue create -R <repo> --title … --body-file <file> --label <type>,<area> [--milestone <open milestone>]`.
    Labels come from the repo's **own** set (`gh label list -R <repo>`) — one type label + any area

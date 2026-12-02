@@ -121,6 +121,19 @@ class CheckContract(Base):
         self.assertEqual(rc, 2)
 
 
+class CheckWithoutRepo(Base):
+    def test_no_repo_skips_public_text_and_maps_the_others(self):
+        boom = [sys.executable, "-c", "import sys; sys.exit(9)"]
+        with patch.object(tp, "EVIDENCE", checker(0)), patch.object(tp, "PUBLIC_TEXT", boom), \
+                patch.object(tp, "LENGTH", checker(0, "LENGTH: ok")):
+            rc, out, _ = self.run_main("check", str(self.file), "--surface", "comment")
+        self.assertEqual(rc, 0)
+        self.assertIn("public-text check skipped", out)
+        with patch.object(tp, "EVIDENCE", checker(3)), patch.object(tp, "PUBLIC_TEXT", boom), \
+                patch.object(tp, "LENGTH", checker(0)):
+            self.assertEqual(self.run_main("check", str(self.file), "--surface", "comment")[0], 1)
+
+
 class Guard(Base):
     def guard(self, purpose, *extra):
         return self.run_main("guard", "9", "--repo", REPO, "--for", purpose, *extra)
@@ -130,8 +143,8 @@ class Guard(Base):
 
     def test_closed_refused_for_comment_and_claim(self):
         self.set_state(issue={"state": "CLOSED"})
-        self.assertEqual(self.guard("comment")[0], 1)
-        self.assertEqual(self.guard("claim")[0], 1)
+        self.assertEqual(self.guard("comment")[0], 5)
+        self.assertEqual(self.guard("claim")[0], 5)
 
     def test_close_of_a_closed_ticket_says_already_closed(self):
         self.set_state(issue={"state": "CLOSED"})
@@ -140,7 +153,7 @@ class Guard(Base):
 
     def test_claim_refused_when_assigned_to_another_login(self):
         self.set_state(issue={"assignees": [{"login": "someone"}]})
-        self.assertEqual(self.guard("claim")[0], 1)
+        self.assertEqual(self.guard("claim")[0], 5)
         self.assertEqual(self.guard("comment")[0], 0)
 
     def test_claim_ok_when_assigned_to_me(self):
@@ -149,7 +162,7 @@ class Guard(Base):
 
     def test_title_text_required(self):
         self.assertEqual(self.guard("comment", "--title-has", "(#9)")[0], 0)
-        self.assertEqual(self.guard("comment", "--title-has", "other thing")[0], 1)
+        self.assertEqual(self.guard("comment", "--title-has", "other thing")[0], 5)
 
     def test_other_tracker_kind_exits_4(self):
         with patch.object(tp, "_kind", return_value="jira"):
@@ -189,20 +202,53 @@ class Post(Base):
         with patch.object(tp, "EVIDENCE", ok), patch.object(tp, "PUBLIC_TEXT", ok), patch.object(tp, "LENGTH", ok):
             rc, _, err = self.run_main("post", "9", "--repo", REPO, "--body-file", str(self.file),
                                        "--title-has", "other thing")
-        self.assertEqual(rc, 1)
+        self.assertEqual(rc, 5)
         self.assertIn("lacks", err)
         self.assertFalse([c for c in self.calls() if c[:2] == ["issue", "comment"]])
 
     def test_closed_ticket_posts_nothing(self):
         self.set_state(issue={"state": "CLOSED"})
-        self.assertEqual(self.post()[0], 1)
+        self.assertEqual(self.post()[0], 5)
         self.assertFalse([c for c in self.calls() if c[:2] == ["issue", "comment"]])
+
+
+class PostOnAClosedTicket(Post):
+    def post_for_close(self):
+        ok = checker(0)
+        with patch.object(tp, "EVIDENCE", ok), patch.object(tp, "PUBLIC_TEXT", ok), patch.object(tp, "LENGTH", ok):
+            return self.run_main("post", "9", "--repo", REPO, "--body-file", str(self.file), "--for", "close")
+
+    def posted(self):
+        return [c for c in self.calls() if c[:2] == ["issue", "comment"]]
+
+    def test_closed_refused_without_the_flag_posted_with_it(self):
+        self.set_state(issue={"state": "CLOSED"})
+        self.assertEqual(self.post()[0], 5)
+        self.assertFalse(self.posted())
+        rc, out, _ = self.post_for_close()
+        self.assertEqual(rc, 0)
+        self.assertIn("example.test/c/new", out)
+        self.assertEqual(len(self.posted()), 1)
+
+    def test_flag_with_the_same_last_comment_skips(self):
+        self.set_state(issue={"state": "CLOSED", "comments": [
+            {"author": {"login": "me"}, "body": "Next step: ship it", "url": "https://example.test/c/1"}]})
+        rc, out, _ = self.post_for_close()
+        self.assertEqual(rc, 0)
+        self.assertIn("SKIP duplicate", out)
+        self.assertFalse(self.posted())
+
+    def test_failed_gh_write_is_6(self):
+        self.set_state(issue={"state": "CLOSED"})
+        gh = Path(self.tmp.name) / "gh"
+        gh.write_text(GH_STUB.replace('print("https://example.test/c/new")', 'sys.exit(1)'))
+        self.assertEqual(self.post_for_close()[0], 6)
 
 
 class Edit(Base):
     def test_edit_that_applies_nothing_exits_non_zero(self):
         rc, _, err = self.run_main("edit", "9", "--repo", REPO, "--add-label", "bug")
-        self.assertNotEqual(rc, 0)
+        self.assertEqual(rc, 7)
         self.assertIn("label bug", err)
 
     def test_edit_with_no_change_is_a_bad_call_and_calls_no_gh(self):
@@ -221,11 +267,16 @@ class Help(Base):
     def test_help_exits_0_and_shows_the_contract(self):
         rc, out, _ = self.run_main("--help")
         self.assertEqual(rc, 0)
-        self.assertIn("0 post", out)
+        self.assertIn("0 ok (post", out)
         for cmd in ("check", "guard", "post", "edit"):
             rc, out, _ = self.run_main(cmd, "--help")
             self.assertEqual(rc, 0, cmd)
             self.assertIn("exit", out, cmd)
+
+    def test_help_carries_the_whole_exit_table(self):
+        out = self.run_main("--help")[1]
+        for code in ("4 not applicable", "5 guard refusal", "6 a gh read or write failed", "7 edit read-back"):
+            self.assertIn(code, out)
 
     def test_a_bad_call_still_exits_2(self):
         self.assertEqual(self.run_main("guard")[0], 2)
