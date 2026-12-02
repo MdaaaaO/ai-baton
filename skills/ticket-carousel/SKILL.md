@@ -2,7 +2,7 @@
 name: ticket-carousel
 description: "Turns candidates (a list, free text, or a repo/URL to mine) into tickets one at a time: draft, dedup, then ticket-open. Invoke when asked to turn a landscape read, retro or idea list into tickets."
 metadata:
-  version: "4"
+  version: "5"
   updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "tracker.kind"
@@ -61,10 +61,9 @@ of scope` once for the group and the other two per candidate. A `haiku`-sized ca
 turns it into a Submit, and then the interview runs before Create. No `AskUserQuestion` → the questions join the
 `Decisions` block below. On a GitHub tracker,
 before a draft is ever shown, run the outgoing-text scan against the target repo (mirror `ticket-open`'s
-GitHub adapter step): `python3 $BATON/context-db/bin/kit_profile.py public-text-check <file> --repo
-<repo>` — exit 0 → show it; exit 1 → rewrite the hits generically (never show the flagged text) and
-re-check; exit 2 → a bad `--repo` slug or an unreadable file — fix the call or the file, never show the
-draft; exit 3 → say the check could not run and fix the store first, don't show an unchecked draft. On a
+GitHub adapter step): `python3 $BATON/context-db/bin/tracker_post.py check <file> --repo <repo> --surface ticket` — exit 0 → show it;
+exit 1 → rewrite the lines it names (never show the flagged text) and re-check; any other exit → don't show an
+unchecked draft, fix the call or the store first. On a
 Jira tracker there is no `<owner>/<repo>` to pass — the ticket has no public surface, so skip this step.
 
 ## Walk — AskUserQuestion, 4 cards per call
