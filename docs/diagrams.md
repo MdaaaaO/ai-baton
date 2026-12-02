@@ -38,8 +38,8 @@ except the PR, which keeps its own plan.
 |---|---|---|---|---|---|---|
 | Ticket | `ticket-open` | target state | a Sketch only when the Sizing line says `opus`; else `Sketch: SKIP (<reason>)` | WHERE + WHAT target + WHY when an alternative existed | the sketch marker | #384 |
 | Pickup | `ticket-pickup` | reads only | the ticket has a sketch marker | nothing | `SKETCH OK` / `MOVED <path>` | #385 |
-| Pivot | `ticket-update` | before → after of the sketch | a marker exists **and** the pivot moved a placement or a shape | the redrawn Sketch with a new marker | the new marker supersedes the old | #385 |
-| Close | `ticket-close` | as-built | the ticket has a sketch marker | nothing: names the PR's diagrams | `As-built: #<pr> — Sketch: matches \| differs (…)` | #385 |
+| Pivot | `ticket-update` | link to the new sketch | a marker exists **and** the pivot moved a placement or a shape | the new marker, linked from the Pivot (no before → after copy) | the new marker supersedes the old | #385 |
+| Close | `ticket-close` | as-built | the ticket has a sketch marker | nothing: names the PR's diagrams | `As-built: #<pr> — Sketch: differs (…)`, only on a finding | #385 |
 | PR | `pr-open` | delta | the plan from `diagram-plan.py`, its SKIP included; WHY on feature PRs only | the planned blocks + WHY table | plan marker, `Sketch:` line (#386), `LINT` warnings | #386 |
 | Watch | `pr-event-brief` | reads only | a HEAD MOVED event on the session's PR | nothing | `DIAGRAMS: OK \| DRIFT \| NO MARKER` | #388 |
 | Review | `pr-review` | the PR's delta, read | a finding only above `deep_lines` or on a contract change | a ≤ 10-step `sequenceDiagram` in a flow STOP whose prose would need > 3 sentences | `WBD: covered \| gap <question>` | #387 |
@@ -59,9 +59,9 @@ Where a script emits a line, the model adds only the text after `—`; it never 
 | `MOVED <path>` | pickup report, one line per entry gone from the default branch (sorted) | `sketch.py check` |
 | `STALE SKETCH <old>→<new>` | pickup report: the drawing was edited after stamping (hash mismatch); restamp | `sketch.py check` |
 | `MALFORMED SKETCH <line>` | pickup report: a `<!-- sketch:`-shaped line that does not parse | `sketch.py check` |
-| `Sketch: matches` | PR body, directly under `## Diagrams`; repeated in the close comment | `diagram-plan.py --sketch` (#386) |
+| `Sketch: matches` | PR body, directly under `## Diagrams` | `diagram-plan.py --sketch` (#386) |
 | `Sketch: differs (+a, −b) — <reason>` | same place; `+` = changed but not sketched, `−` (U+2212) = sketched but not changed | `diagram-plan.py --sketch` |
-| `As-built: #<pr> — Sketch: matches` (or `differs (…)`) | the close comment; the PR's `## Diagrams` is the as-built picture | the model, copying the PR's `Sketch:` line |
+| `As-built: #<pr> — Sketch: differs (…)`, only on a finding | the close comment; the PR's `## Diagrams` is the as-built picture | the model, copying the PR's `Sketch:` line |
 | `Architecture unchanged: <reason>` | the epic doc's session log, when a landed PR had WHERE but the map did not move | the model |
 | `LINT <block n>: …` | `--check` output; warnings, the exit code stays the drift check's | `diagram-plan.py --check` |
 | `DIAGRAMS: OK \| DRIFT \| NO MARKER` | HEAD MOVED brief; `MALFORMED MARKER` maps to `DRIFT`; on `DRIFT` the brief's ACTION is `REDRAW` | `pr-event-brief` from `--check` |

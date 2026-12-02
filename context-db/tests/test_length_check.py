@@ -113,6 +113,30 @@ class PerSurfaceDefaults(unittest.TestCase):
         self.assertEqual(lc.render(601, 600), "LENGTH: over (601 words, budget 600)")
 
 
+class CommentSurface(unittest.TestCase):
+    def test_comment_budget_is_80(self):
+        self.assertEqual(lc.DEFAULT_BUDGETS["comment"], 80)
+        self.assertEqual(lc.render(80, 80), "LENGTH: ok")
+        self.assertEqual(lc.render(81, 80), "LENGTH: over (81 words, budget 80)")
+
+    def test_comment_over_budget_warns_and_exits_0(self):
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "c.md"
+            f.write_text(filler(81))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = lc.main([str(f), "--surface", "comment"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(out.getvalue().strip(), "LENGTH: over (81 words, budget 80)")
+            f.write_text(filler(80))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                lc.main([str(f), "--surface", "comment"])
+            self.assertEqual(out.getvalue().strip(), "LENGTH: ok")
+
+
 class RepoOverride(BlankStore):
     def test_pr_words_override_replaces_the_default(self):
         kb.save_config({**kb.load_config(), "length": {"repos": {TEST_REPO: {"pr_words": 1800}}}})

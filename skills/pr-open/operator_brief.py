@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """operator_brief.py — the mechanical half of pr-open's `## For the operator` block (docs/operator-brief.md):
 `check` warns when the block is missing, when one of its four lines is missing, empty, repeated or longer
-than 20 words, and `extract` prints the block's four lines for `ticket-close` and `session-handoff` to copy.
+than 20 words, and `extract` prints the block's four lines for `session-handoff` to copy and `ticket-close` to read.
 Stdlib only; reads the body from a file, from stdin, or from a PR.
 
 Usage:
