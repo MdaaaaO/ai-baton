@@ -64,22 +64,30 @@ def _lines(text: str) -> list[str]:
     return [ln.rstrip() for ln in t.splitlines() if ln.strip()]
 
 
-def has_decisions_block(text: str) -> bool:
-    """True when the reply ends with the headless numbered `Decisions` block."""
+def _block(text: str) -> str:
+    """'' when the reply has no numbered `Decisions` block, 'ends' when the block ends the reply, 'open' when a prose
+    line (not an item, an indented continuation or a fence line) follows it."""
     lines = (text or "").splitlines()
     idx = [i for i, ln in enumerate(lines) if DECISIONS_RE.match(ln)]
     if not idx:
-        return False
+        return ""
     rest = [ln for ln in lines[idx[-1] + 1:] if ln.strip()]
     if not rest or not NUMBERED_RE.match(rest[0]):
-        return False
-    # the block must end the reply: a prose line (not an item, not an indented continuation) after it breaks it
-    return all(ITEM_RE.match(ln) or ln[:1] in " \t" or FENCE_LINE_RE.match(ln) for ln in rest)
+        return ""
+    if all(ITEM_RE.match(ln) or ln[:1] in " \t" or FENCE_LINE_RE.match(ln) for ln in rest):
+        return "ends"
+    return "open"
+
+
+def has_decisions_block(text: str) -> bool:
+    """True when the reply ends with the headless numbered `Decisions` block."""
+    return _block(text) == "ends"
 
 
 def kind(text: str) -> str:
     """'waits-list', 'offer', 'question' — what the end of this final reply asks the user in prose — or ''."""
-    if not text or has_decisions_block(text):
+    block = _block(text)
+    if not text or block == "ends":
         return ""
     lines = _lines(text)
     if not lines:
@@ -90,7 +98,8 @@ def kind(text: str) -> str:
         return "offer"
     if any(TRAIL_RE.sub("", ln).endswith("?") or ln.rstrip().endswith("?") for ln in lines[-LINES_OFFER:]):
         return "question"
-    return ""
+    # a prose line after a numbered `Decisions` block is a prose ask of its own, an offer to answer in prose
+    return "offer" if block == "open" else ""
 
 
 def _blocks(rec: dict) -> list[dict]:

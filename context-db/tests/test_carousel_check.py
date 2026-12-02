@@ -147,6 +147,10 @@ class Patterns(unittest.TestCase):
         self.assertEqual(carousel_check.kind(block + "\nLet me know which."), "offer")
         self.assertTrue(carousel_check.has_decisions_block(block))
         self.assertFalse(carousel_check.has_decisions_block(block + "\nLet me know which."))
+        three = "Done.\nDecisions\n1. Merge A — (1) yes (2) no\n2. Ship B — (1) now (2) later\n3. Drop C — (1) yes (2) no\n"
+        for last in ("The CI is green.", "I will wait here.", "Pick one."):
+            self.assertEqual(carousel_check.kind(three + last), "offer", last)
+        self.assertEqual(carousel_check.kind(three.rstrip()), "")
 
     def test_a_fenced_decisions_block(self):
         block = "Done.\n```\nDecisions\n1. a — (1) b\n2. c — (1) d\n```"
