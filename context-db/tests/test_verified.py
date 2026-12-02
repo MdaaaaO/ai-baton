@@ -200,6 +200,48 @@ class CheckCli(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(err, "")
 
+    # ── #794: a bare claim is refused in every shape ──
+    BLOCK = "Command: `make test`\nHead: `abc1234de`\nExit: `{x}`\n\n```\nok\n```\n"
+
+    def test_dw1_claim_with_an_issue_ref_inside_is_still_bare(self):
+        rc, out, err = self._run(self._write("## Verified\n- tests pass for #790\n"))
+        self.assertEqual(rc, 3)
+        self.assertIn("tests pass for #790", err)
+
+    def test_dw1_not_verified_line_exempts_only_itself(self):
+        rc, out, err = self._run(self._write("## Verified\nNot verified locally: no network\n- all tests pass\n"))
+        self.assertEqual(rc, 3)
+        self.assertIn("all tests pass", err)
+        self.assertNotIn("no network", err)
+
+    def test_dw1_block_exempts_only_its_own_lines(self):
+        rc, out, err = self._run(self._write("## Verified\n" + self.BLOCK.format(x=0) + "\n- everything else is fine\n"))
+        self.assertEqual(rc, 3)
+        self.assertIn("everything else is fine", err)
+
+    def test_dw2_near_miss_heading_is_refused_and_named(self):
+        rc, out, err = self._run(self._write("## Verified how\n- tests pass\n"))
+        self.assertEqual(rc, 3)
+        self.assertIn("## Verified how", err)
+
+    def test_dw3_cmd_output_and_claim_url_lines_pass(self):
+        rc, out, err = self._run(self._write(
+            "## Verified\n- `pytest -q` → `12 passed`\n- builds · https://example.com/run/1\n"))
+        self.assertEqual((rc, err), (0, ""))
+
+    def test_dw4_failed_exit_needs_allow_failed(self):
+        for x in ("1", "timeout"):
+            path = self._write("## Verified\n" + self.BLOCK.format(x=x))
+            rc, out, err = self._run(path)
+            self.assertEqual(rc, 3)
+            self.assertIn(f"FAILED EXIT {x}", out)
+            rc, out, err = self._run(path, "--allow-failed")
+            self.assertEqual(rc, 0)
+
+    def test_dw4_exit_0_passes(self):
+        rc, out, err = self._run(self._write("## Verified\n" + self.BLOCK.format(x=0)))
+        self.assertEqual(rc, 0)
+
     def test_stale_head_via_a_stubbed_gh_on_path(self):
         path = self._write("## Verified\nCommand: `make test`\nHead: `abc1234de`\nExit: `0`\n\n```\nok\n```\n")
         fake_bin = tempfile.mkdtemp()

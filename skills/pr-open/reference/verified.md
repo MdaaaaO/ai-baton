@@ -22,9 +22,11 @@ Exit: `0`
 ````
 
 A non-zero `Exit:` (or `Exit: `timeout``) is not hidden or retried — `pr-open` opens the PR as a draft, keeps
-the failing tail, and says so in its one-line report. `check` refuses this shape only when the fenced block
-is empty — a `Command:`/`Exit:` pair with no pasted output is the same bare claim as free prose, just dressed
-up.
+the failing tail, and says so in its one-line report. `check` prints `FAILED EXIT <value>` and exits 3 for it,
+unless `--allow-failed` is given; `pr-open` passes that flag only when its own verify command failed (the draft
+case). `check` also refuses this shape when the fenced block is empty — a `Command:`/`Exit:` pair with no
+pasted output is the same bare claim as free prose, just dressed up. The block exempts only its own lines
+(`Command:`, `Head:`, `Exit:`, the fence); any other line beside it is judged on its own.
 
 The fence around the tail is longer than the longest backtick run the tail itself contains (minimum three
 backticks) — `verified.py run` picks it, so a stray ` ``` ` line in a tool's own output can never close the
@@ -42,21 +44,27 @@ command's real output) is left alone.
 ```
 
 Any of `evidence_check.py`'s other evidence shapes also passes a line (a URL, a `#<n>` / `owner/repo#<n>`
-reference, a 7–40-char hex commit with at least one digit and one letter) — `check` feeds each non-blank line
-to `has_evidence` as a fake `cited · <line>` claim, so the shape rules live in exactly one place.
+reference, a 7–40-char hex commit with at least one digit and one letter), but only in the tail after the
+` · ` separator: `- builds · https://example.com/run/1` passes, `- tests pass for #790` does not — a number,
+URL or word inside the claim never counts. `check` hands each line to `evidence_check.py`'s `has_evidence`
+(or its `CMD_OUTPUT` shape), so the shape rules live in exactly one place, and judges each line alone.
 
 **3. Nothing ran.** `Not verified locally: <reason>` — one line, a real reason (no network access here, the
-repo has no test suite yet, …). This is an honest limit, not a claim, so `check` never asks it for evidence.
+repo has no test suite yet, …). This is an honest limit, not a claim, so `check` never asks it for evidence —
+but it exempts only its own line: a `- all tests pass` below it is still bare.
 
 Anything else — "tests pass", "looks good", a checklist with no output — is a bare claim. `check` names it on
 stderr, `verified: <line>: <claim>`, exit 3, the same style `evidence_check.py` uses for a bare `**Verified**`
 claim in a ticket comment.
 
-## `check`'s two gates
+## `check`'s gates
 
 ```
-verified.py check <body-file | -> [--pr <owner/repo> <n>]
+verified.py check <body-file | -> [--allow-failed] [--pr <owner/repo> <n>]
 ```
+
+0. **Exact heading.** A line starting with `## Verified` that is not exactly that (`## Verified how`) exits 3 and
+   is named; `done_when.py coverage` reads the exact heading only, so a near miss must not pass here.
 
 1. **Bare claim.** Every line in the `## Verified` section (shape 2/3 above) or the fenced tail (shape 1)
    carries evidence; a body with no `## Verified` heading at all passes too — this tool checks claim shape,
