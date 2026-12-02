@@ -313,24 +313,168 @@ class AutoCommentGate(ScanHarness, unittest.TestCase):
 
     # --- cap: at most `max_per_tick` rows are marked eligible per tick, newest (processed) first ---
 
-    def test_cap_limits_eligible_rows_to_max_per_tick(self):
-        self.write_config(prios=[1], max_per_tick=1)
-        env = self.env(
+    def _two_direct(self):
+        return self.env(
             STUB_DIRECT_JSON=json.dumps([
-                direct_entry(201, "alice", "2026-01-03T00:00:00Z"),   # newer — processed first
-                direct_entry(202, "bob", "2026-01-02T00:00:00Z"),
+                direct_entry(201, "alice", "2026-01-03T00:00:00Z"),   # newer request
+                direct_entry(202, "bob", "2026-01-02T00:00:00Z"),     # older request
             ]),
             STUB_PR_201_JSON=json.dumps(pr_json(201, "alice", "e" * 40)),
             STUB_REVIEWS_201_JSON="[]",
             STUB_PR_202_JSON=json.dumps(pr_json(202, "bob", "f" * 40)),
             STUB_REVIEWS_202_JSON="[]",
         )
-        r = self.run_scan(env)
+
+    def test_cap_limits_eligible_rows_to_max_per_tick_older_request_first(self):
+        # DW-1: with cap 1 and two eligible rows, the older request is reviewed first
+        self.write_config(prios=[1], max_per_tick=1)
+        r = self.run_scan(self._two_direct())
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         row201, row202 = self.row(201), self.row(202)
-        self.assertTrue(row201["auto_comment"]["eligible"], row201["auto_comment"])
-        self.assertFalse(row202["auto_comment"]["eligible"])
-        self.assertIn("max_per_tick", row202["auto_comment"]["reason"])
+        self.assertTrue(row202["auto_comment"]["eligible"], row202["auto_comment"])
+        self.assertFalse(row201["auto_comment"]["eligible"])
+        self.assertIn("max_per_tick", row201["auto_comment"]["reason"])
+
+    def test_a_deferred_surfaced_row_leads_the_next_tick_and_keeps_pending_auto(self):
+        # DW-2: the deferred row was surfaced first, so it leads the next tick even against an older request
+        # and, while deferred and already surfaced, still counts in pending_auto with new=0
+        self.write_config(prios=[1], max_per_tick=1)
+        self.write_ledger([
+            {"repo": REPO, "pr": 201, "head": "e" * 40, "status": "surfaced", "kind": "new", "ts": "2026-01-04T00:00:00Z"},
+            {"repo": REPO, "pr": 202, "head": "f" * 40, "status": "surfaced", "kind": "new", "ts": "2026-01-05T00:00:00Z"},
+        ])
+        r = self.run_scan(self._two_direct())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.row(201)["auto_comment"]["eligible"], self.row(201)["auto_comment"])
+        self.assertFalse(self.row(202)["auto_comment"]["eligible"])
+        self.assertIn(" new=0 ", r.stdout)
+        self.assertIn(" pending_auto=2 ", r.stdout)   # one eligible, one deferred: both still owed a review
+
+    def test_a_ledger_over_128_kib_still_orders_and_counts(self):
+        # a ledger passed to jq as an argument would hit E2BIG past ~128 KiB and read as an empty (NO-OP) queue
+        self.write_config(prios=[1], max_per_tick=1)
+        pad = [{"repo": REPO, "pr": 5000 + i, "head": "a" * 40, "status": "surfaced", "kind": "new",
+                "ts": "2025-01-01T00:00:00Z"} for i in range(1200)]
+        self.write_ledger(pad + [
+            {"repo": REPO, "pr": 201, "head": "e" * 40, "status": "surfaced", "kind": "new", "ts": "2026-01-04T00:00:00Z"},
+            {"repo": REPO, "pr": 202, "head": "f" * 40, "status": "surfaced", "kind": "new", "ts": "2026-01-05T00:00:00Z"},
+        ])
+        self.assertGreater((self.state_dir / "ledger.jsonl").stat().st_size, 131072)
+        r = self.run_scan(self._two_direct())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.row(201)["auto_comment"]["eligible"], self.row(201)["auto_comment"])
+        self.assertFalse(self.row(202)["auto_comment"]["eligible"])
+        self.assertIn(" pending_auto=2 ", r.stdout)
+        self.assertIn(" errors=0 ", r.stdout)
+
+    def test_rows_beyond_max_rows_never_cut_the_eligible_row_or_pin_pending_auto(self):
+        # more prio-1 rows than max_rows: the eligible (oldest-first) row is shown, and the cut rows
+        # neither hide it nor keep pending_auto above 0 once it is done
+        self.write_config(prios=[1], max_per_tick=1)
+        cfg = json.loads(self.state_dir.joinpath("config.json").read_text())
+        cfg["max_rows"] = 2
+        self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
+        nums = [301, 302, 303, 304]   # 301 oldest ... 304 newest
+        stub = {"STUB_DIRECT_JSON": json.dumps([direct_entry(n, "alice", f"2026-01-0{n - 300}T00:00:00Z") for n in nums])}
+        for n in nums:
+            stub[f"STUB_PR_{n}_JSON"] = json.dumps(pr_json(n, "alice", str(n % 10) * 40))
+            stub[f"STUB_REVIEWS_{n}_JSON"] = "[]"
+        r = self.run_scan(self.env(**stub))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.queue()[0]["pr"], 301)   # eligible row leads its prio, so max_rows keeps it
+        self.assertTrue(self.row(301)["auto_comment"]["eligible"])
+        self.assertIn(" shown=2 ", r.stdout)
+        self.assertIn(" pending_auto=2 ", r.stdout)   # shown rows only: 301 eligible + the cap-deferred newest shown; the cut rows are not counted
+        # the runner reviews 301: the next oldest takes the slot, and the count falls with the shown rows
+        self.write_ledger([{"repo": REPO, "pr": 301, "head": "1" * 40, "status": "reviewed", "ts": "2026-01-09T00:00:00Z"}])
+        r = self.run_scan(self.env(**stub))
+        self.assertTrue(self.row(302)["auto_comment"]["eligible"], r.stdout)
+        self.assertIn(" pending_auto=2 ", r.stdout)
+
+    def _held_direct_plus_team(self, max_rows: int, max_per_tick: int):
+        # three prio-1 rows already `held` (never eligible, always shown first) + one prio-3 team row (eligible)
+        self.write_config(prios=[1, 3], max_per_tick=max_per_tick)
+        cfg = json.loads(self.state_dir.joinpath("config.json").read_text())
+        cfg["max_rows"] = max_rows
+        self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
+        nums = [501, 502, 503]
+        self.write_ledger([{"repo": REPO, "pr": n, "head": str(n % 10) * 40, "status": "held",
+                            "ts": "2026-01-01T00:00:00Z"} for n in nums])
+        stub = {"STUB_DIRECT_JSON": json.dumps([direct_entry(n, "alice", f"2026-01-0{n - 500}T00:00:00Z") for n in nums]),
+                "STUB_TEAM_JSON": json.dumps([direct_entry(510, "carol", "2026-01-05T00:00:00Z")])}
+        for n in nums + [510]:
+            stub[f"STUB_PR_{n}_JSON"] = json.dumps(pr_json(n, "alice" if n < 510 else "carol", str(n % 10) * 40))
+            stub[f"STUB_REVIEWS_{n}_JSON"] = "[]"
+        return self.run_scan(self.env(**stub))
+
+    def test_lower_prio_eligible_row_is_never_cut_by_max_rows_when_prios_beyond_one(self):
+        # prios [1,3], more prio-1 rows than max_rows: the prio-3 row that took a max_per_tick slot is shown
+        # (trailer + pending_auto carry it) while the table still reads in prio order
+        r = self._held_direct_plus_team(max_rows=2, max_per_tick=1)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        shown = [x["pr"] for x in self.queue()[:2]]
+        self.assertIn(510, shown, self.queue())
+        self.assertTrue(self.row(510)["auto_comment"]["eligible"])
+        self.assertEqual([x["prio"] for x in self.queue()[:2]], [1, 3])   # shown set stays in prio order
+        self.assertEqual(len(self.queue()), 4)                           # cut rows still follow
+        self.assertIn(" shown=2 ", r.stdout)
+        self.assertIn(" auto_comment=1 ", r.stdout)
+        self.assertIn(" pending_auto=1 ", r.stdout)
+
+    def test_more_eligible_rows_than_max_rows_still_count_in_pending_auto(self):
+        # max_per_tick (3) > max_rows (1): the eligible rows past max_rows are cut, but never silently;
+        # the row shown is the oldest slot holder (601), not the newest
+        self.write_config(prios=[1], max_per_tick=3)
+        cfg = json.loads(self.state_dir.joinpath("config.json").read_text())
+        cfg["max_rows"] = 1
+        self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
+        nums = [601, 602, 603]   # 601 oldest request ... 603 newest; the PR's own updated_at follows the same order
+        stub = {"STUB_DIRECT_JSON": json.dumps([direct_entry(n, "alice", f"2026-01-0{n - 600}T00:00:00Z") for n in nums])}
+        for n in nums:
+            stub[f"STUB_PR_{n}_JSON"] = json.dumps(pr_json(n, "alice", str(n % 10) * 40, updated_at=f"2026-01-0{n - 600}T00:00:00Z"))
+            stub[f"STUB_REVIEWS_{n}_JSON"] = "[]"
+        r = self.run_scan(self.env(**stub))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(" shown=1 ", r.stdout)
+        self.assertIn(" pending_auto=3 ", r.stdout)
+        self.assertEqual([x["pr"] for x in self.queue()][0], 601, [x["pr"] for x in self.queue()])
+
+    def test_failed_union_counts_into_errors_and_is_not_a_clean_tick(self):
+        # a ledger line that is valid JSON but not an object makes the union jq fail: `FAIL union`, errors>0
+        self.write_config(prios=[1], max_per_tick=1)
+        self.state_dir.joinpath("ledger.jsonl").write_text("5\n")
+        r = self.run_scan(self._two_direct())
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r" errors=[1-9]")
+        self.assertNotRegex(r.stdout, r" errors=0 ")
+        errs = list((self.tmp / "scanout" / "latest").glob("errors.txt"))
+        self.assertTrue(errs and "FAIL union" in errs[0].read_text(), errs)
+
+    def test_skill_noop_rule_requires_new_zero_and_pending_auto_zero(self):
+        # DW-3: the fork answers NO-OP from SKILL.md step 3; its rule must need both counts the script emits
+        text = (KIT / "skills" / "pr-scan" / "SKILL.md").read_text()
+        step = next(ln for ln in text.splitlines() if "NO-OP vs brief" in ln)
+        self.assertIn("`new=0`", step)
+        self.assertIn("`pending_auto=0`", step)
+        self.assertRegex(step, r"`new=0`\s+\*\*and\*\*\s+`pending_auto=0`")
+        self.assertIn("answer with the single word `NO-OP`", step)
+
+    def test_pending_auto_zero_when_nothing_is_owed(self):
+        # DW-3: new=0 and pending_auto=0 is the NO-OP tick (SKILL.md step 3)
+        self.write_config(prios=[1], max_per_tick=1)
+        self.write_ledger([
+            {"repo": REPO, "pr": 201, "head": "e" * 40, "status": "surfaced", "kind": "new", "ts": "2026-01-04T00:00:00Z"},
+            {"repo": REPO, "pr": 201, "head": "e" * 40, "status": "held", "ts": "2026-01-04T00:00:00Z"},
+        ])
+        env = self.env(
+            STUB_DIRECT_JSON=json.dumps([direct_entry(201, "alice", "2026-01-03T00:00:00Z")]),
+            STUB_PR_201_JSON=json.dumps(pr_json(201, "alice", "e" * 40)),
+            STUB_REVIEWS_201_JSON="[]",
+        )
+        r = self.run_scan(env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(" new=0 ", r.stdout)
+        self.assertIn(" pending_auto=0 ", r.stdout)
 
     # --- mode off (the kit default): the gate never marks anything eligible ---
 
