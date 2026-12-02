@@ -153,7 +153,7 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
      `submit … --confirm pending` line, which refuses at the same gate and records the row once per head. The next tick runs the
      gate again (`sheet.json` is bound to the head, so no new runner is spawned; a `clean_pending` row is not a skip). The retry is
      bounded: once the head's first `clean_pending` row is older than `auto_comment.approve_pending_hours` (default 6) the refusal
-     names "checks still pending after <n>h" and is permanent for that head, so a check that never reports cannot hold the tick open.
+     names "checks still pending after <n>h" and is permanent for that head, so a check that never reports cannot hold the tick open; a ledger the script cannot read counts as past the bound (the refusal names it, nothing is appended).
      Any other refusal is permanent (dismiss stale reviews off, a red check, an unresolved thread, `dirty`/`behind`, a `blocked`
      the pending checks do not explain): post the one-line `COMMENT`
      above (`Checked: …`, no inline comment — the stated exception to the empty-body rule: the body is never empty).

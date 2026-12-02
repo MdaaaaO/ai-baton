@@ -433,6 +433,17 @@ class ApproveOnClean(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual([x["status"] for x in self.ledger()], ["clean_pending", "auto_commented"])
 
+    def test_an_unreadable_ledger_fails_toward_the_bound(self):
+        self.config("live")
+        self.ledger_path().write_text("{broken line\n")
+        before = self.ledger_path().read_text()
+        for cmd in ("preview", "submit"):
+            r = self.run_cmd(cmd, self.pending_env(), extra=("--confirm", "pending") if cmd == "submit" else ())
+            self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+            self.assertIn("ledger is unreadable", r.stderr)
+            self.assertNotIn("(clean_pending", r.stderr)
+        self.assertEqual(self.ledger_path().read_text(), before, "nothing is appended to an unreadable ledger")
+
     def test_the_window_is_a_config_key(self):
         from datetime import datetime, timedelta, timezone
         self.config("live")
