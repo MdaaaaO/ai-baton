@@ -367,6 +367,30 @@ class AutoCommentGate(ScanHarness, unittest.TestCase):
         self.assertIn(" pending_auto=2 ", r.stdout)
         self.assertIn(" errors=0 ", r.stdout)
 
+    def test_rows_beyond_max_rows_never_cut_the_eligible_row_or_pin_pending_auto(self):
+        # more prio-1 rows than max_rows: the eligible (oldest-first) row is shown, and the cut rows
+        # neither hide it nor keep pending_auto above 0 once it is done
+        self.write_config(prios=[1], max_per_tick=1)
+        cfg = json.loads(self.state_dir.joinpath("config.json").read_text())
+        cfg["max_rows"] = 2
+        self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
+        nums = [301, 302, 303, 304]   # 301 oldest ... 304 newest
+        stub = {"STUB_DIRECT_JSON": json.dumps([direct_entry(n, "alice", f"2026-01-0{n - 300}T00:00:00Z") for n in nums])}
+        for n in nums:
+            stub[f"STUB_PR_{n}_JSON"] = json.dumps(pr_json(n, "alice", str(n % 10) * 40))
+            stub[f"STUB_REVIEWS_{n}_JSON"] = "[]"
+        r = self.run_scan(self.env(**stub))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.queue()[0]["pr"], 301)   # eligible row leads its prio, so max_rows keeps it
+        self.assertTrue(self.row(301)["auto_comment"]["eligible"])
+        self.assertIn(" shown=2 ", r.stdout)
+        self.assertIn(" pending_auto=2 ", r.stdout)   # shown rows only: 301 eligible + the cap-deferred newest shown; the cut rows are not counted
+        # the runner reviews 301: the next oldest takes the slot, and the count falls with the shown rows
+        self.write_ledger([{"repo": REPO, "pr": 301, "head": "1" * 40, "status": "reviewed", "ts": "2026-01-09T00:00:00Z"}])
+        r = self.run_scan(self.env(**stub))
+        self.assertTrue(self.row(302)["auto_comment"]["eligible"], r.stdout)
+        self.assertIn(" pending_auto=2 ", r.stdout)
+
     def test_pending_auto_zero_when_nothing_is_owed(self):
         # DW-3: new=0 and pending_auto=0 is the NO-OP tick (SKILL.md step 3)
         self.write_config(prios=[1], max_per_tick=1)
