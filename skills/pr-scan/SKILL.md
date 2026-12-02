@@ -2,8 +2,8 @@
 name: pr-scan
 description: "Forked sweep for the review queue: direct and CODEOWNERS team requests, then open PRs minus bots, drafts and seen heads. Returns a <=8-row brief or NO-OP; hand a row to `pr-review`. Use when sweeping the review queue, often armed with `/loop 2h /pr-scan`."
 metadata:
-  version: "26"
-  updated: "2026-11-04"
+  version: "27"
+  updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "github.display_names"
 argument-hint: "[--days N] [--limit N (enrich cap, not row count — max_rows caps rows)] [--repo owner/name]"
@@ -56,10 +56,10 @@ main session directly (`context: fork` means only this fork ever reads anything 
    this head (`🟢`/`🟡`/`🔴`, `-` if none or no bot configured). `STATE` = `.state_label` from `queue.json`
    (`row-state.py`, no `gh` call) — the row's state from its kind, the user's own review on this head and the
    ledger, and the section it renders in below.
-3. Decide **NO-OP vs brief**: if the summary says `new=0`, answer with the single word `NO-OP` — nothing
+3. Decide **NO-OP vs brief**: if the summary says `new=0` **and** `pending_auto=0`, answer with the single word `NO-OP` — nothing
    else. `new` counts the **shown** rows that were not surfaced before on this head with this kind
    (`--mark-only` records exactly those), so a follow-up or an `A` row that was already reported is not new
-   again; a new head, a new author reply, or a first-time `A` flag is. A prio-6 row is never new — the
+   again; a new head, a new author reply, or a first-time `A` flag is. `pending_auto` counts the auto-COMMENT rows still owed a review on their head (a row `max_per_tick` deferred included), surfaced or not, so a deferred request wakes the tick again. A prio-6 row is never new — the
    user's own review is no reason for a brief; it only rides along when something else is. Otherwise answer
    with the brief below, always ending in the self-executing `MARK` trailer (§ Answer): `context: fork`
    means the main session never reads this file, so the instruction to mark has to travel inside the

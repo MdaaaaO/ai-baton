@@ -24,7 +24,8 @@
 # threads never re-surface — the open thread is the gate, not a to-do. done = our review sits on this head and
 # nothing waits on us: kept (lowest prio, never counted as new) while our APPROVE / REQUEST_CHANGES stands on an
 # open PR, and once for a review the kit posted (ledger `reviewed` / `auto_commented`); everything else drops.
-# new (summary) = shown rows not yet `surfaced` on this (head, kind), `done` rows aside; NO-OP for the fork = new=0.
+# new (summary) = shown rows not yet `surfaced` on this (head, kind), `done` rows aside; NO-OP for the fork = new=0 and pending_auto=0
+# (pending_auto = C-eligible rows, cap-deferred included, with no terminal ledger status on this head, surfaced or not).
 # errors= counts gh calls that failed after a retry (a failed call is never an empty queue); retries= the ones
 # that recovered. Concurrency: one scan at a time (.scan.lock); `--mark-only`'s ledger append takes its own
 # lock (`ledger-append.sh` — `.ledger.lock`), never `.scan.lock`: it only reads candidates.jsonl/queue.json.
@@ -181,9 +182,16 @@ for r in ${REPOS[@]+"${REPOS[@]}"}; do  # bash 3.2 (macOS): an empty array under
   jq -c 'select(.drop=="") | del(.drop)' <<<"$rows" >> "$OUT/sweep.jsonl"
 done
 # union, best source wins (direct > team > sweep); enrich in priority order so the cap never starves a direct request
-cat "$OUT/direct.jsonl" "$OUT/team.jsonl" "$OUT/sweep.jsonl" | jq -sc '
+# direct and team rows go oldest-first-surfaced first (a row the cap deferred last tick was surfaced before any
+# newer request, so it leads; never-surfaced rows follow, oldest request first) — the overflow never starves a
+# request. Sweep rows keep newest-updated first.
+[ -n "${LEDGER_JSON:-}" ] || LEDGER_JSON='[]'
+cat "$OUT/direct.jsonl" "$OUT/team.jsonl" "$OUT/sweep.jsonl" | jq -sc --argjson led "$LEDGER_JSON" '
   group_by(.key) | map((.[0]) + {src: ([.[].src] | if index("direct") then "direct" elif index("team") then "team" else "sweep" end)})
-  | sort_by([(if .src=="direct" then 0 elif .src=="team" then 1 else 2 end), (.updated|explode|map(-.))]) | .[]' > "$OUT/union.jsonl"
+  | map(. as $r | . + {_fs: ([$led[] | select(.status=="surfaced" and "\(.repo)#\(.pr)"==$r.key) | .ts] | min // "~")})
+  | sort_by([(if .src=="direct" then 0 elif .src=="team" then 1 else 2 end), (if .src=="sweep" then "" else ._fs end),
+             (if .src=="sweep" then (.updated|explode|map(-.)) else (.updated|explode) end)])
+  | map(del(._fs)) | .[]' > "$OUT/union.jsonl"
 total=$(wc -l < "$OUT/union.jsonl")
 
 # 3. enrich (3 calls per candidate: pull, reviews, threads) — the cap counts surviving candidates only
@@ -317,6 +325,9 @@ shown=$(jq --argjson m "$MAXROWS" '.[:$m] | length' "$OUT/queue.json"); cand=$(j
 newc=$(jq --argjson m "$MAXROWS" '[.[:$m][] | select((.surfaced|not) and .kind!="done")] | length' "$OUT/queue.json")
 autoc=$(jq --argjson m "$MAXROWS" '[.[:$m][] | select(.auto.eligible // false)] | length' "$OUT/queue.json")
 autocmt=$(jq --argjson m "$MAXROWS" '[.[:$m][] | select(.auto_comment.eligible // false)] | length' "$OUT/queue.json")
+# pending_auto: C-eligible rows (a cap-deferred row counts) with no terminal ledger status on this head, surfaced or not
+pendauto=$(jq '[.[] | select((.auto_comment.eligible // false) or (.auto_comment.reason == "max_per_tick reached"))
+  | select(.ledger | IN("reviewed","replied","skipped","auto_approved","auto_approved_clean","shadow_approve","shadow_comment","held") | not)] | length' "$OUT/queue.json")
 if [ "$QUIET" = 0 ]; then
   printf '%-4s %-28s %-10s %-4s %-18s %-9s %-7s %-14s %-24s %s\n' PRIO PR SRC KIND AUTHOR LINES/F HUMANS THREADS/BOT STATE TITLE
   jq -r --argjson m "$MAXROWS" '.[:$m][]
@@ -328,6 +339,6 @@ if [ "$QUIET" = 0 ]; then
     | awk -F'\t' '{printf "%-4s %-28s %-10s %-4s %-18s %-9s %-7s %-14s %-24s %s\n",$1,$2,$3,$4,$5,$6,$7,$8,$9,$10}'
   echo "-- * = not surfaced before on this head; ! = over deep threshold ($DEEP lines); A = trivial-PR auto-approve eligible (mode=$AUTO_MODE); C = unattended auto-COMMENT eligible (mode=$AUTOC_MODE); ? = review state unavailable (see errors); LINES/F = added+deleted / files; HUMANS = last state per human reviewer; STATE = brief section (SKILL.md § Answer)"
 fi
-echo "summary: union=$total candidates=$cand shown=$shown new=$newc auto=$autoc auto_mode=$AUTO_MODE auto_comment=$autocmt auto_comment_mode=$AUTOC_MODE dropped(bots=$dropped_bot draft=$dropped_draft stale>${DAYS}d=$dropped_stale done=$dropped_done skipped=$dropped_skip approved=$dropped_approved cap=$dropped_cap failed=$dropped_fail) degraded=$degraded errors=$FAILS retries=$RETRIES out=$OUT"
+echo "summary: union=$total candidates=$cand shown=$shown new=$newc auto=$autoc auto_mode=$AUTO_MODE auto_comment=$autocmt auto_comment_mode=$AUTOC_MODE pending_auto=$pendauto dropped(bots=$dropped_bot draft=$dropped_draft stale>${DAYS}d=$dropped_stale done=$dropped_done skipped=$dropped_skip approved=$dropped_approved cap=$dropped_cap failed=$dropped_fail) degraded=$degraded errors=$FAILS retries=$RETRIES out=$OUT"
 # the sweep itself never writes the ledger — run `pr-scan.sh --mark-only` as a separate step (see header)
 [ "$FAILS" -eq 0 ]

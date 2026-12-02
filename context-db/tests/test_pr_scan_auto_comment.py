@@ -313,24 +313,59 @@ class AutoCommentGate(ScanHarness, unittest.TestCase):
 
     # --- cap: at most `max_per_tick` rows are marked eligible per tick, newest (processed) first ---
 
-    def test_cap_limits_eligible_rows_to_max_per_tick(self):
-        self.write_config(prios=[1], max_per_tick=1)
-        env = self.env(
+    def _two_direct(self):
+        return self.env(
             STUB_DIRECT_JSON=json.dumps([
-                direct_entry(201, "alice", "2026-01-03T00:00:00Z"),   # newer — processed first
-                direct_entry(202, "bob", "2026-01-02T00:00:00Z"),
+                direct_entry(201, "alice", "2026-01-03T00:00:00Z"),   # newer request
+                direct_entry(202, "bob", "2026-01-02T00:00:00Z"),     # older request
             ]),
             STUB_PR_201_JSON=json.dumps(pr_json(201, "alice", "e" * 40)),
             STUB_REVIEWS_201_JSON="[]",
             STUB_PR_202_JSON=json.dumps(pr_json(202, "bob", "f" * 40)),
             STUB_REVIEWS_202_JSON="[]",
         )
-        r = self.run_scan(env)
+
+    def test_cap_limits_eligible_rows_to_max_per_tick_older_request_first(self):
+        # DW-1: with cap 1 and two eligible rows, the older request is reviewed first
+        self.write_config(prios=[1], max_per_tick=1)
+        r = self.run_scan(self._two_direct())
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         row201, row202 = self.row(201), self.row(202)
-        self.assertTrue(row201["auto_comment"]["eligible"], row201["auto_comment"])
-        self.assertFalse(row202["auto_comment"]["eligible"])
-        self.assertIn("max_per_tick", row202["auto_comment"]["reason"])
+        self.assertTrue(row202["auto_comment"]["eligible"], row202["auto_comment"])
+        self.assertFalse(row201["auto_comment"]["eligible"])
+        self.assertIn("max_per_tick", row201["auto_comment"]["reason"])
+
+    def test_a_deferred_surfaced_row_leads_the_next_tick_and_keeps_pending_auto(self):
+        # DW-2: the deferred row was surfaced first, so it leads the next tick even against an older request
+        # and, while deferred and already surfaced, still counts in pending_auto with new=0
+        self.write_config(prios=[1], max_per_tick=1)
+        self.write_ledger([
+            {"repo": REPO, "pr": 201, "head": "e" * 40, "status": "surfaced", "kind": "new", "ts": "2026-01-04T00:00:00Z"},
+            {"repo": REPO, "pr": 202, "head": "f" * 40, "status": "surfaced", "kind": "new", "ts": "2026-01-05T00:00:00Z"},
+        ])
+        r = self.run_scan(self._two_direct())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.row(201)["auto_comment"]["eligible"], self.row(201)["auto_comment"])
+        self.assertFalse(self.row(202)["auto_comment"]["eligible"])
+        self.assertIn(" new=0 ", r.stdout)
+        self.assertIn(" pending_auto=2 ", r.stdout)   # one eligible, one deferred: both still owed a review
+
+    def test_pending_auto_zero_when_nothing_is_owed(self):
+        # DW-3: new=0 and pending_auto=0 is the NO-OP tick (SKILL.md step 3)
+        self.write_config(prios=[1], max_per_tick=1)
+        self.write_ledger([
+            {"repo": REPO, "pr": 201, "head": "e" * 40, "status": "surfaced", "kind": "new", "ts": "2026-01-04T00:00:00Z"},
+            {"repo": REPO, "pr": 201, "head": "e" * 40, "status": "held", "ts": "2026-01-04T00:00:00Z"},
+        ])
+        env = self.env(
+            STUB_DIRECT_JSON=json.dumps([direct_entry(201, "alice", "2026-01-03T00:00:00Z")]),
+            STUB_PR_201_JSON=json.dumps(pr_json(201, "alice", "e" * 40)),
+            STUB_REVIEWS_201_JSON="[]",
+        )
+        r = self.run_scan(env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(" new=0 ", r.stdout)
+        self.assertIn(" pending_auto=0 ", r.stdout)
 
     # --- mode off (the kit default): the gate never marks anything eligible ---
 
