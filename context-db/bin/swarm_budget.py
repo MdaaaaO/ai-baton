@@ -555,7 +555,7 @@ def digest_lines(led: dict, report: dict, ref=None, clock: bool = True) -> list[
     """The digest's budget block (`docs/swarm.md` § The swarm tick, step 9): spend against caps, then what stopped and who
     must act. `ref` renders a ticket key (a link where the caller wants one); default `swarm.ticket_ref`.
     `clock=False` names a breach by who and which cap, without its figures (the digest's facts compare these lines)."""
-    ref = ref or swarm.ticket_ref
+    link, ref = ref, ref or swarm.ticket_ref  # a breach clause keeps the raw key unless the caller links
     b = report["budget"]
     cap = "no epic cap" if b["epic_usd"] is None else f"of ${b['epic_usd']:.2f}"
     out = [f"Budget: ${b['spent']:.2f} {cap}, {len(report['breaches'])} over."]
@@ -575,7 +575,7 @@ def digest_lines(led: dict, report: dict, ref=None, clock: bool = True) -> list[
         act = (f" The owner raises the cap or ends the epic, then `lease.py go {led['key']}` lifts it."
                if reason.startswith("budget") else "")
         out.append(f"STOP {ref(led['key'])} by the {stop.get('by', 'orchestrator')}: {reason}. Nothing spawns.{act}")
-    out += [f"Over budget: {describe(x, ref, clock)}." for x in report["breaches"] if x["scope"] != "epic"]
+    out += [f"Over budget: {describe(x, link, clock)}." for x in report["breaches"] if x["scope"] != "epic"]
     out += [f"No spawn: {r}." for r in report["refuse"]]
     return out
 
