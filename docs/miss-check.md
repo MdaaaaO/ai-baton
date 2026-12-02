@@ -62,7 +62,7 @@ decision for the user, naming the item, and the result line counts it as open. T
 
 Write exactly one line into the artefact, in the section the call site names: `Miss check: clean`, or
 `Miss check: fixed <n>, open <m>` - `<n>` the `MISSED` lines fixed, `<m>` those still open (carried to the
-carousel). An open item is in the same turn's carousel before the artefact goes out: a ready PR, a posted close
+carousel). A close comment carries this line only on a finding (a clean run writes none there); `pr-open`'s `## One honest limit` keeps `Miss check: clean`. An open item is in the same turn's carousel before the artefact goes out: a ready PR, a posted close
 comment or a handed-over prompt never carries `open <m>` with no carousel behind it.
 
 ## The log — twenty runs before it may block

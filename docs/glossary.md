@@ -81,7 +81,7 @@ One or two sentences each, alphabetical. Where a term is enforced by code, the f
   a required flag is false. Never improvise around it.
 - **Operator brief** — the four plain lines that end every landed change, for the person who runs the result:
   `Can now`, `Do differently`, `Check with`, `Not covered`. Each line is at most 20 words. It is `## For the
-  operator` in the PR body, copied into the close comment and the next-session prompt; `docs/operator-brief.md`.
+  operator` in the PR body, linked from a single-PR ticket's close comment (an epic's close comment carries its own block), copied into the next-session prompt; `docs/operator-brief.md`.
 - **Orchestrator** — in swarm mode, the session that owns an epic: it assigns tickets to workers, drives the merge gate
   and resumes from the ledger, the tracker and git alone. It is a session in a lane, never a server
   (`docs/decisions/0005-orchestrator-is-a-session.md`).
