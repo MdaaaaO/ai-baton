@@ -423,16 +423,21 @@ class AutoCommentGate(ScanHarness, unittest.TestCase):
 
     def test_more_eligible_rows_than_max_rows_still_count_in_pending_auto(self):
         # max_per_tick (3) > max_rows (1): the eligible rows past max_rows are cut, but never silently;
-        # the row shown is the oldest slot holder (202, the older request), not the newest
+        # the row shown is the oldest slot holder (601), not the newest
         self.write_config(prios=[1], max_per_tick=3)
         cfg = json.loads(self.state_dir.joinpath("config.json").read_text())
         cfg["max_rows"] = 1
         self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
-        r = self.run_scan(self._two_direct())
+        nums = [601, 602, 603]   # 601 oldest request ... 603 newest; the PR's own updated_at follows the same order
+        stub = {"STUB_DIRECT_JSON": json.dumps([direct_entry(n, "alice", f"2026-01-0{n - 600}T00:00:00Z") for n in nums])}
+        for n in nums:
+            stub[f"STUB_PR_{n}_JSON"] = json.dumps(pr_json(n, "alice", str(n % 10) * 40, updated_at=f"2026-01-0{n - 600}T00:00:00Z"))
+            stub[f"STUB_REVIEWS_{n}_JSON"] = "[]"
+        r = self.run_scan(self.env(**stub))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(" shown=1 ", r.stdout)
-        self.assertIn(" pending_auto=2 ", r.stdout)
-        self.assertEqual(self.queue()[0]["pr"], 202, [x["pr"] for x in self.queue()])
+        self.assertIn(" pending_auto=3 ", r.stdout)
+        self.assertEqual([x["pr"] for x in self.queue()][0], 601, [x["pr"] for x in self.queue()])
 
     def test_failed_union_counts_into_errors_and_is_not_a_clean_tick(self):
         # a ledger line that is valid JSON but not an object makes the union jq fail: `FAIL union`, errors>0
