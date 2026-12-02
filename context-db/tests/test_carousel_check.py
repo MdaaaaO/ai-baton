@@ -140,6 +140,40 @@ class Patterns(unittest.TestCase):
         text = "Let me know if the build fails.\n" + "\n".join(f"line {i}" for i in range(5)) + "\nAll green."
         self.assertEqual(carousel_check.kind(text), "")
 
+    def test_prose_after_the_decisions_block_is_flagged(self):
+        block = "Done.\nDecisions\n1. a — (1) b\n2. c — (1) d"
+        self.assertEqual(carousel_check.kind(block), "")
+        self.assertEqual(carousel_check.kind(block + "\n   continued text"), "")
+        self.assertEqual(carousel_check.kind(block + "\nLet me know which."), "offer")
+        self.assertTrue(carousel_check.has_decisions_block(block))
+        self.assertFalse(carousel_check.has_decisions_block(block + "\nLet me know which."))
+        three = "Done.\nDecisions\n1. Merge A — (1) yes (2) no\n2. Ship B — (1) now (2) later\n3. Drop C — (1) yes (2) no\n"
+        for last in ("The CI is green.", "I will wait here.", "Pick one."):
+            self.assertEqual(carousel_check.kind(three + last), "offer", last)
+        self.assertEqual(carousel_check.kind(three.rstrip()), "")
+
+    def test_a_fenced_decisions_block(self):
+        block = "Done.\n```\nDecisions\n1. a — (1) b\n2. c — (1) d\n```"
+        self.assertEqual(carousel_check.kind(block), "")
+        self.assertTrue(carousel_check.has_decisions_block(block))
+        self.assertEqual(carousel_check.kind(block + "\nLet me know which."), "offer")
+
+    def test_a_question_within_the_last_three_lines(self):
+        self.assertEqual(carousel_check.kind("Done.\nIs that ok?\nBuild green."), "question")
+        self.assertEqual(carousel_check.kind("Done.\nIs that ok?\nBuild green.\nTests green."), "question")
+        self.assertEqual(carousel_check.kind("Is that ok?\nBuild green.\nTests green.\nLint green."), "")
+
+    def test_more_offer_shapes(self):
+        cases = {
+            "Done.\nShall we go on with the next wave.": "offer",
+            "Done.\nI can also open a ticket for X.": "offer",
+            "Done.\nYour go:": "offer",
+            "Done.\nI can also see that the check is green.": "",
+            "Done.\nI can also do without the flag, so I dropped it.": "",
+        }
+        for text, want in cases.items():
+            self.assertEqual(carousel_check.kind(text), want, text)
+
     def test_decisions_block_needs_a_numbered_item(self):
         self.assertTrue(carousel_check.has_decisions_block("x\nDecisions\n1. a — (1) b"))
         self.assertFalse(carousel_check.has_decisions_block("The Decisions we took are listed above."))

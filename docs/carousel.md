@@ -23,10 +23,12 @@ A decision left in prose breaks the rule whatever its wording. Two forms get pas
   for you", "Needs your decision", "Open decisions"). Each item is one question; the list is the carousel.
 
 Both end a turn with no `AskUserQuestion` call, which is what the `Stop` hook looks for: `context-db/bin/carousel_check.py`
-reads the end of the final reply (a question mark, an offer phrase in the last three lines, a "waits for you"
-heading in the last fifteen), skips code, and warns — it never blocks. It stays silent when the turn called the
-carousel and when the reply ends with the numbered `Decisions` block of § No tool. `carousel_stats.py` counts
-carousel calls and prose asks per session, before and after a compaction.
+reads the end of the final reply (a line ending in a question mark or an offer phrase in the last three lines —
+"tell me if", "let me know", "shall we", "I can also open …", "your go:" and the like — a "waits for you" heading in
+the last fifteen), skips code, and warns — it never blocks. It stays silent when the turn called the carousel and
+when the reply ends with the numbered `Decisions` block of § No tool; a prose line after the block counts as a
+prose ask. `carousel_stats.py` counts carousel calls and prose asks per session, before and after a compaction;
+`--since <YYYY-MM-DD>` and `--until <YYYY-MM-DD>` keep only the sessions that started in that range.
 
 ## Assumptions — a decision the session took itself
 

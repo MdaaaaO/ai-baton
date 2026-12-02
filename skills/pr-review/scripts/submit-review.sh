@@ -158,8 +158,9 @@ clean_gate(){ # fills why[] (refusals) and snote[] (shadow-only notes) for the c
     v=$(jq -r '.head // ""' "$sheet"); [ "$v" = "$head" ] || why+=("sheet.json is for head ${v:0:9}, not ${head:0:9} (stale sheet)")
     v=$(jq -r '.recommend // ""' "$sheet"); [ "$v" = "APPROVE-if-user-agrees" ] || why+=("sheet recommends '$v', not APPROVE-if-user-agrees")
     v=$(jq -r '.needs // ""' "$sheet"); [ "$v" = nothing ] || why+=("sheet NEEDS '$v', not 'nothing'")
-    v=$(jq -r '.unverified_traps // "missing"' "$sheet"); [ "$v" = 0 ] || why+=("sheet unverified_traps is $v")
-    v=$(jq -r '.demoted // "missing"' "$sheet"); [ "$v" = 0 ] || why+=("sheet demoted is $v (lens claims turned into body questions)")
+    # the runner writes each count as a list (names) or a number; the gate counts either, and prints the count
+    v=$(jq -r '.unverified_traps | if .==null then "missing" elif type=="array" then length elif type=="number" then . else "bad" end' "$sheet"); [ "$v" = 0 ] || why+=("sheet unverified_traps is $v")
+    v=$(jq -r '.demoted | if .==null then "missing" elif type=="array" then length elif type=="number" then . else "bad" end' "$sheet"); [ "$v" = 0 ] || why+=("sheet demoted is $v (lens claims turned into body questions)")
   fi
   if [ ! -f "$traps" ]; then why+=("no traps.json beside the triage")
   elif ! nu=$(jq 'if type=="array" then [.[] | select(.result=="unverified")] | length else error("not a list") end' "$traps" 2>/dev/null); then why+=("traps.json is not a trap list")
@@ -181,7 +182,7 @@ clean_gate(){ # fills why[] (refusals) and snote[] (shadow-only notes) for the c
     protected=$(jq -r '.protected // false' <<<"${br:-$E}" 2>/dev/null)
     perr=$(mktemp); prot=$(gh api "repos/$repo/branches/$base_ref/protection" 2>"$perr"); prc=$?
     if [ $prc -ne 0 ]; then
-      if grep -q 'HTTP 404' "$perr" && [ "$protected" = false ]; then prot=$E   # no classic protection on this branch
+      if grep -q 'HTTP 404' "$perr" && { [ "$protected" = false ] || [ "$(jq -r '.message // ""' <<<"$prot" 2>/dev/null)" = "Branch not protected" ]; }; then prot=$E   # no classic protection (a ruleset sets .protected); the rulesets below carry the gate
       elif grep -qE 'HTTP 40[34]' "$perr"; then prot=""; why+=("branch protection on $base_ref is unreadable ($(grep -oE 'HTTP 40[34]' "$perr" | head -1)) — an unreadable gate is not a green gate")
       else prot=""; why+=("cannot read branch protection on $base_ref"); fi
     fi

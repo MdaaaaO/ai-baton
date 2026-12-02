@@ -42,7 +42,7 @@ while [ $# -gt 0 ]; do
     *) [ -z "$path" ] && path=$1; shift ;;
   esac
 done
-fail_http(){ printf '{"message":"stub"}\n'; echo "gh: stub (HTTP $1)" >&2; exit 1; }
+fail_http(){ printf '{"message":"%s"}\n' "${STUB_FAIL_MSG:-stub}"; echo "gh: stub (HTTP $1)" >&2; exit 1; }
 case "$path" in
   graphql) printf '%s\n' "$STUB_THREADS_JSON"; exit 0 ;;
   repos/*/rules/branches/*) [ -n "${STUB_RULES_HTTP:-}" ] && fail_http "$STUB_RULES_HTTP"; printf '%s\n' "$STUB_RULES_JSON"; exit 0 ;;
@@ -79,6 +79,7 @@ THREADS = {"data": {"repository": {"pullRequest": {"reviewThreads": {
     "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [{"isResolved": True}]}}}}}
 SHEET = {"repo": REPO, "pr": 9, "head": HEAD, "recommend": "APPROVE-if-user-agrees", "needs": "nothing",
          "unverified_traps": 0, "demoted": 0}
+LIST_SHEET = {**SHEET, "unverified_traps": [], "demoted": []}
 TRAPS = [{"trap": "timezone", "result": "n/a"}]
 FINDING = {"n": 1, "sev": "NIT", "class": "style", "path": "a.py", "line": 3, "side": "RIGHT",
            "finding": "x", "evidence": "y", "comment": "z", "decision": None}
@@ -219,6 +220,38 @@ class ApproveOnClean(unittest.TestCase):
                                                          "required_approving_review_count": 1}}]
         env = self.env(branch={"name": "main", "protected": False}, rules=rules, STUB_PROTECTION_HTTP="404")
         self.assertGatePasses(env)
+
+    def test_a_sheet_with_empty_lists_passes_the_sheet_gate(self):
+        self.config("live")
+        self.assertGatePasses(self.env(), sheet=LIST_SHEET)
+
+    def test_a_list_sheet_refuses_with_the_count_not_the_list(self):
+        self.config("live")
+        r = self.run_cmd("preview", self.env(), sheet={**LIST_SHEET, "unverified_traps": ["tz"], "demoted": ["a", "b"]})
+        self.assertRefused(r, "sheet unverified_traps is 1", "sheet demoted is 2")
+        self.assertNotIn('["tz"]', r.stderr)
+        self.assertRefused(self.run_cmd("preview", self.env(), sheet={**SHEET, "demoted": "x"}), "sheet demoted is bad")
+
+    def test_a_ruleset_only_branch_with_protected_true_takes_its_gate_from_the_rulesets(self):
+        self.config("live")
+        rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "lint"}]}},
+                 {"type": "pull_request", "parameters": {"dismiss_stale_reviews_on_push": True,
+                                                         "required_approving_review_count": 1}}]
+        # the summary lists no required contexts: whatever is required comes from the rulesets alone
+        ruleset_only = {"name": "main", "protected": True}
+        env = self.env(branch=ruleset_only, rules=rules, STUB_PROTECTION_HTTP="404", STUB_FAIL_MSG="Branch not protected")
+        self.assertGatePasses(env)
+        # a context only a ruleset requires, never reported on the head, refuses: the rulesets are really read
+        rules[0]["parameters"]["required_status_checks"].append({"context": "e2e"})
+        env = self.env(branch=ruleset_only, rules=rules, STUB_PROTECTION_HTTP="404", STUB_FAIL_MSG="Branch not protected")
+        r = self.run_cmd("preview", env)
+        self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+        self.assertIn("e2e", r.stderr)
+
+    def test_a_protection_404_not_found_still_refuses(self):
+        self.config("live")
+        env = self.env(STUB_PROTECTION_HTTP="404", STUB_FAIL_MSG="Not Found")
+        self.assertRefused(self.run_cmd("preview", env), "unreadable (HTTP 404)")
 
     # --- refuse: config and request shape ---
 
