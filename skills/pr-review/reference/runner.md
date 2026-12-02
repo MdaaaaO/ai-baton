@@ -164,14 +164,15 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
    - **the sheet** — `$CTX/triage.json` is `[]` (no finding of any severity, a NIT included) and the
      sidecar `$CTX/sheet.json` beside it names this repo/pr and **this head** (a sheet written on an
      earlier head is stale; `fetch-context.sh` also deletes the runner files when the head moves), with
-     `recommend: "APPROVE-if-user-agrees"`, `needs: "nothing"`, `unverified_traps: 0`, `demoted: 0`, and
+     `recommend: "APPROVE-if-user-agrees"`, `needs: "nothing"`, `unverified_traps` and `demoted` empty (lists, counted by length; a bare `0` also reads), and
      `traps.json` carries no `unverified` row; the request has no inline comments;
    - **required checks** — the base branch's required contexts (classic branch protection, rulesets via
      `rules/branches/<base>`, the branch summary) each a completed `success` check-run or `success`
      status on the head; a required check not reported yet refuses; `skipped`/`neutral` count as green
      only for checks that are not required; any other check pending or red, a red combined status, or a
-     head with no checks at all refuses. A protection payload that cannot be read (403, or a 404 on a
-     branch GitHub calls protected) refuses and says so;
+     head with no checks at all refuses. A ruleset-only branch (protection answers `404 Branch not protected`, the
+     branch summary says `protected: true`) is read from `rules/branches/<base>`; only an unreadable payload (403, a 404 with
+     another message, a failed rulesets read) refuses and says so;
    - **dismiss stale reviews** on the base (classic `dismiss_stale_reviews` or a ruleset's
      `dismiss_stale_reviews_on_push`) — otherwise the APPROVE would survive every later push. Off or
      unknown → live refuses with "enable dismiss stale reviews on <base>, or keep approve_on_clean:
