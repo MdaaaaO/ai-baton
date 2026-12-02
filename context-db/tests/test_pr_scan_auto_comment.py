@@ -391,6 +391,15 @@ class AutoCommentGate(ScanHarness, unittest.TestCase):
         self.assertTrue(self.row(302)["auto_comment"]["eligible"], r.stdout)
         self.assertIn(" pending_auto=2 ", r.stdout)
 
+    def test_skill_noop_rule_requires_new_zero_and_pending_auto_zero(self):
+        # DW-3: the fork answers NO-OP from SKILL.md step 3; its rule must need both counts the script emits
+        text = (KIT / "skills" / "pr-scan" / "SKILL.md").read_text()
+        step = next(ln for ln in text.splitlines() if "NO-OP vs brief" in ln)
+        self.assertIn("`new=0`", step)
+        self.assertIn("`pending_auto=0`", step)
+        self.assertRegex(step, r"`new=0`\s+\*\*and\*\*\s+`pending_auto=0`")
+        self.assertIn("answer with the single word `NO-OP`", step)
+
     def test_pending_auto_zero_when_nothing_is_owed(self):
         # DW-3: new=0 and pending_auto=0 is the NO-OP tick (SKILL.md step 3)
         self.write_config(prios=[1], max_per_tick=1)
