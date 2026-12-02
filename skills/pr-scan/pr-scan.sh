@@ -185,7 +185,6 @@ done
 # direct and team rows go oldest-first-surfaced first (a row the cap deferred last tick was surfaced before any
 # newer request, so it leads; never-surfaced rows follow, oldest request first) — the overflow never starves a
 # request. Sweep rows keep newest-updated first.
-[ -n "${LEDGER_JSON:-}" ] || LEDGER_JSON='[]'
 cat "$OUT/direct.jsonl" "$OUT/team.jsonl" "$OUT/sweep.jsonl" | jq -sc --argjson led "$LEDGER_JSON" '
   group_by(.key) | map((.[0]) + {src: ([.[].src] | if index("direct") then "direct" elif index("team") then "team" else "sweep" end)})
   | map(. as $r | . + {_fs: ([$led[] | select(.status=="surfaced" and "\(.repo)#\(.pr)"==$r.key) | .ts] | min // "~")})
