@@ -14,12 +14,12 @@ The hook only warns — it never blocks the session and never asks the model to 
 `stop_hook_active` set in the input makes it silent anyway. It is also silent when
 
   - the turn called `AskUserQuestion` (the carousel was used),
-  - the reply ends with a numbered `Decisions` block (the headless form, `docs/carousel.md` § No tool), or
+  - the reply ends with a numbered `Decisions` block (no prose line after it) (the headless form, `docs/carousel.md` § No tool), or
   - the reply asks nothing: only the END of the reply is read (its last non-empty lines, outside code), so a
     status report with a question mid-text, or a rhetorical question in a code block, never counts.
 
 Three patterns, each anchored to the end of the reply, each a CANDIDATE the user judges — a warning, not a verdict:
-  question    the last line ends with `?`
+  question    one of the last three lines ends with `?`
   offer       one of the last three lines holds an offer phrase ("tell me if", "let me know", "want me to", …)
   waits-list  a heading or label in the last 15 lines such as "Waits for you" or "Open decisions"
 `kind(text)` is shared with `carousel_stats.py`, which counts the same thing over many transcripts. Stdlib only.
@@ -41,14 +41,17 @@ INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 TRAIL_RE = re.compile(r"[\s*_~\"')\]>.!]+$")
 OFFER_RE = re.compile(
     r"\b(?:tell me (?:if|when|which|what)|let me know|say the word|just say|your call|up to you"
-    r"|want me to|would you like|do you want|shall i|should i|if you(?:'d| would)? (?:want|like|prefer)"
+    r"|want me to|would you like|do you want|shall (?:i|we)|should i|if you(?:'d| would)? (?:want|like|prefer)"
+    r"|i can also (?:open|file|create|add|write|draft|run|start|send|post|make|build|fix|set up|take|ship|merge"
+    r"|prepare|raise|log|do|put|go on)"
     r"|needs? your (?:word|go|call|decision|ok|okay|approval|answer|say)|awaits? your"
-    r"|(?:waiting (?:on|for)|waits? for) you)\b", re.I)
+    r"|(?:waiting (?:on|for)|waits? for) you)\b|\byour go\s*:", re.I)
 LIST_RE = re.compile(
     r"^[ \t>#*_-]*(?:waits? for you|waiting (?:on|for) you|needs your (?:word|go|call|decision|answer)"
     r"|open decisions?|decisions? for you|for you to decide)\b[ \t*_]*:?[ \t*_]*$", re.I)
 DECISIONS_RE = re.compile(r"^[ \t#*_]*Decisions[ \t*_:]*$", re.M)
 NUMBERED_RE = re.compile(r"^\s*1[.)]\s+\S")
+ITEM_RE = re.compile(r"^\s*\d+[.)]\s+\S")
 
 
 def _lines(text: str) -> list[str]:
@@ -66,7 +69,10 @@ def has_decisions_block(text: str) -> bool:
     if not idx:
         return False
     rest = [ln for ln in lines[idx[-1] + 1:] if ln.strip()]
-    return bool(rest) and bool(NUMBERED_RE.match(rest[0]))
+    if not rest or not NUMBERED_RE.match(rest[0]):
+        return False
+    # the block must end the reply: a prose line (not an item, not an indented continuation) after it breaks it
+    return all(ITEM_RE.match(ln) or ln[:1] in " \t" for ln in rest)
 
 
 def kind(text: str) -> str:
@@ -80,7 +86,7 @@ def kind(text: str) -> str:
         return "waits-list"
     if any(OFFER_RE.search(ln) for ln in lines[-LINES_OFFER:]):
         return "offer"
-    if TRAIL_RE.sub("", lines[-1]).endswith("?") or lines[-1].rstrip().endswith("?"):
+    if any(TRAIL_RE.sub("", ln).endswith("?") or ln.rstrip().endswith("?") for ln in lines[-LINES_OFFER:]):
         return "question"
     return ""
 
