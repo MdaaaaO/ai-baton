@@ -2,9 +2,12 @@
 """digest.py — the swarm digest of docs/swarm.md § The swarm tick, step 9, rendered from the ledger.
 
 Six sections, in this order, then the operator's four lines (docs/operator-brief.md): shipped, blocked (with who must act),
-decisions open, spend against caps, stalls, next. The text is a pure function of the ledger and the clock: the same ledger
-and `--now` print the same digest. `render` and `due` read and write nothing; `posted` is the main session's one
-write, after the digest is on the tracker.
+decisions open, spend against caps, stalls, next. A section prints only the lines that are new or changed against the facts of
+the last posted digest, and is left out when it has none; Blocked and Decisions open print in full while they hold a line. The
+text is a pure function of the ledger, the clock and the last posted digest: the same three and `--now` print the same digest.
+`render` and `due` change nothing in the ledger; `render` leaves a pending record of the facts it printed, which `posted`, the
+main session's one write after the digest is on the tracker, promotes. The facts leave out what moves with the clock (stall
+minutes, spend figures), so spend moving alone is no change.
 
 Usage:
   digest.py render <key> [--now <iso>] [--json|--chat]
@@ -22,8 +25,10 @@ Exit codes: 0 ok; 1 no ledger; 2 bad usage. Stdlib only.
 """
 from __future__ import annotations
 import argparse
+import hashlib
 import json
 import os
+import re
 import sys
 from datetime import datetime, timezone
 
@@ -74,15 +79,23 @@ def build(led: dict, now: datetime, chat: bool = False, clock: bool = True) -> d
             blocked.append(f"{ref(t)}: {r['blocked'].get('reason')}; {r['blocked'].get('who')} must act")
         elif r["status"] == "parked":
             blocked.append(f"{ref(t)}: parked, {r.get('parked_reason') or 'no reason recorded'}; the orchestrator must re-plan it")
+    known = lambda x: ref(x) if x in rows or x == led["key"] else x  # noqa: E731 — a lane or resource is no key
+    scoped = lambda text: re.sub(r"\b(STOP|HOLD) on ([^;:(]+)", lambda m: f"{m[1]} on " + ", ".join(  # noqa: E731
+        known(x.strip()) for x in m[2].split(",")) + (" " if m[2].endswith(" ") else ""), text)
+    blocked_why = []
     for why in rep["no_assign"]:
-        blocked.append(f"no new assignment: {why}; the owner must act" if "plan" in why or "STOP" in why or "budget" in why
-                       else f"no new assignment: {why}")
+        owner = "plan" in why or "STOP" in why or "budget" in why
+        why = scoped(why)
+        blocked_why.append(why)
+        if not clock:
+            why = re.sub(r" \(\d[\d.]* of [\d.]+\)", "", why)  # the epic's spend moves; the cap breach is the fact
+        blocked.append(f"no new assignment: {why}; the owner must act" if owner else f"no new assignment: {why}")
     for f in rep["failed"]:
         blocked.append(f"{ref(f['ticket'])}: failed on the merged commit; a new assignment must fix it")
     for h in rep["holds"]:
-        blocked.append(f"HOLD {h['scope']}: {h.get('reason') or 'no reason recorded'}; {h.get('releaser') or 'the releaser'} must lift it")
+        blocked.append(f"HOLD {known(h['scope'])}: {h.get('reason') or 'no reason recorded'}; {h.get('releaser') or 'the releaser'} must lift it")
     decisions = [f"{d['id']}: {d['question']}" + (f" ({ref(d['ticket'])})" if d.get("ticket") else "") for d in rep["decisions_open"]]
-    spend = swarm_budget.digest_lines(led, budget, ref)
+    spend = swarm_budget.digest_lines(led, budget, ref, clock)
     when = (lambda s: f"{s['minutes']} min, ") if clock else (lambda s: "")
     stalls = [f"{ref(s['ticket'])} {s['worker']}: {when(s)}stall {s['stalls']}; next {s['next']}" for s in rep["stalled"]]
     stalls += [f"{ref(r['ticket'])} {r['worker']}: re-brief open since {r['since']}" for r in rep["rebriefs_open"]]
@@ -91,11 +104,12 @@ def build(led: dict, now: datetime, chat: bool = False, clock: bool = True) -> d
     nxt += [f"{ref(w['ticket'])} waits on {', '.join(ref(d) for d in w['on'])}" for w in rep["waiting"]]
     nxt += [f"watch {w['id']}: {w['what']}" for w in rep["watches_due"]]
     return {"Shipped": shipped, "Blocked": blocked, "Decisions open": decisions, "Spend": spend, "Stalls": stalls, "Next": nxt,
-            "_rep": rep, "_budget": budget}
+            "_clear": blocked_why, "_rep": rep, "_budget": budget}
 
 
 def moving(line: str) -> bool:
-    """A Spend line that moves with the clock and the money: the budget line and the per-worker lines."""
+    """A Spend line that moves with the clock and the money: the budget line and the per-worker lines. A breach line is not
+    one: `build(clock=False)` names it by who and which cap."""
     return line.startswith("Budget:") or line.startswith("- ")
 
 
@@ -118,7 +132,7 @@ def operator_lines(led: dict, sec: dict) -> list[str]:
     if not rep["plan_approved"]:
         diff = "Approve the plan. Nothing is assigned before your go."
     elif rep["no_assign"]:
-        diff = f"Clear this first: {rep['no_assign'][0]}. Nothing new is assigned before then."
+        diff = f"Clear this first: {(sec.get('_clear') or rep['no_assign'])[0]}. Nothing new is assigned before then."
     elif decisions:
         diff = f"Answer the {plural(decisions, 'open decision')}. The ticket behind each one waits."
     else:
@@ -153,6 +167,22 @@ def changed(led: dict, now: datetime, stored: dict | None) -> dict:
     return {**out, "_all": disp}
 
 
+def pending_path(key: str):
+    return digest_path(key).with_name("digest-pending.json")
+
+
+def text_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def write_pending(led: dict, now: datetime, text: str) -> None:
+    """What `render` printed: the text's hash and the facts of the ledger it was drawn from, for `posted` to promote."""
+    path = pending_path(led["key"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with fsutil.locked(str(path)):
+        fsutil.atomic_write(str(path), json.dumps({"hash": text_hash(text), "facts": facts(led, now)}, ensure_ascii=False) + "\n")
+
+
 def mark(sec: dict) -> str:
     return "🔴" if sec["Blocked"] or sec["Decisions open"] else "🟢"
 
@@ -184,10 +214,10 @@ def render_chat(led: dict, now: datetime) -> str:
     sec = build(led, now, chat=True)
     epic = swarm.key_link(led, led["key"], True)
     do = [x for x in operator_lines(led, sec) if x.startswith("- Do differently:")][0][2:]
-    body = [headline(led, now, sec, True)] + [f"- {x}" for x in sec["Blocked"] + sec["Decisions open"]] + [do]
-    lines = body + [f"Epic: {epic}"]
-    if len(lines) > 8:
-        lines = body[:7] + [f"+{len(body) - 7} more: {epic}"]
+    asks = [f"- {x}" for x in sec["Blocked"] + sec["Decisions open"]]
+    lines = [headline(led, now, sec, True), *asks, do, f"Epic: {epic}"]
+    if len(lines) > 8:  # the section lines give way; the headline, `Do differently:` and the link stay
+        lines = [lines[0], *asks[:5], do, f"+{len(asks) - 5} more: {epic}"]
     return "\n".join(lines) + "\n"
 
 
@@ -201,7 +231,12 @@ def cmd_render(a) -> int:
     elif a.chat:
         sys.stdout.write(render_chat(led, now))
     else:
-        sys.stdout.write(render(led, now))
+        text = render(led, now)
+        try:
+            write_pending(led, now, text)
+        except Exception as e:  # the facts are a saving, never the digest: without them the next digest is due in full
+            print(f"digest: facts not recorded ({type(e).__name__}); the next digest prints in full", file=sys.stderr)
+        sys.stdout.write(text)
     return 0
 
 
@@ -211,6 +246,18 @@ def cmd_due(a) -> int:
     st = swarm.digest_state(led, now, a.wave_end)
     print("due" if st["due"] else "not due: unchanged" if st["why"] == "unchanged" else f"not due: next {st['next']}")
     return 0
+
+
+def posted_facts(led: dict, now: datetime, text: str) -> dict:
+    """The facts `render` printed for this very text, so a row that landed after the render is still to be reported; the
+    ledger's own facts only when no render of this text is on record (a digest written by hand)."""
+    try:
+        pend = json.loads(pending_path(led["key"]).read_text(encoding="utf-8"))
+        if pend.get("hash") == text_hash(text) and isinstance(pend.get("facts"), dict):
+            return pend["facts"]
+    except (OSError, ValueError):
+        pass
+    return facts(led, now)
 
 
 def cmd_posted(a) -> int:
@@ -224,7 +271,7 @@ def cmd_posted(a) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     with fsutil.locked(str(path)):
         fsutil.atomic_write(str(path), json.dumps({"at": now.astimezone(timezone.utc).strftime(swarm.LEDGER_TIME), "text": text,
-                                                   "facts": facts(led, now)}, ensure_ascii=False, indent=2) + "\n")
+                                                   "facts": posted_facts(led, now, text)}, ensure_ascii=False, indent=2) + "\n")
     print(f"digest recorded at {now.astimezone(timezone.utc).strftime(swarm.LEDGER_TIME)}")
     return 0
 

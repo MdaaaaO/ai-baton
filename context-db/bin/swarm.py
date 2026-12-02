@@ -510,7 +510,12 @@ def digest_state(led: dict, now: datetime, wave_end: bool = False) -> dict:
         return {"due": True, "why": "wave-end", "next": None}
     nxt = last_at + timedelta(hours=digest_hours())
     if now >= nxt:
-        if isinstance(last.get("facts"), dict) and last["facts"] == current_facts(led, now):
+        try:
+            same = isinstance(last.get("facts"), dict) and last["facts"] == current_facts(led, now)
+        except Exception as e:  # a facts failure never breaks the tick: the digest is due and renders in full
+            print(f"digest: facts unavailable ({type(e).__name__}); treating the digest as due", file=sys.stderr)
+            same = False
+        if same:
             return {"due": False, "why": "unchanged", "next": None}
         return {"due": True, "why": "window", "next": None}
     return {"due": False, "why": None, "next": nxt.astimezone(timezone.utc).strftime(LEDGER_TIME)}

@@ -396,8 +396,13 @@ def run_minutes(led: dict, ticket: str, row: dict, moment: datetime) -> int:
     return max(0, int((moment - swarm.parse_time(started)).total_seconds() / 60))
 
 
-def describe(b: dict) -> str:
-    who = {"worker": b.get("ticket"), "orchestrator": "the orchestrator", "epic": "the epic"}[b["scope"]]
+def describe(b: dict, ref=None, clock: bool = True) -> str:
+    """One breach as a clause. `ref` renders the ticket key (a link where the caller wants one). `clock=False` names the
+    breach by its identity, who and which cap, without the figures that move (spend, minutes, forks): the digest's facts."""
+    who = {"worker": ref(b.get("ticket")) if ref else b.get("ticket"), "orchestrator": "the orchestrator",
+           "epic": "the epic"}[b["scope"]]
+    if not clock:
+        return f"{who} is over its {b['kind']} cap"
     if b["kind"] == "spend":
         return f"{who} spent ${b['value']:.2f} of ${b['cap']:.2f}"
     did = {"forks": "made {} forks", "minutes": "ran {} minutes", "split": "carried the split hint for {} turns"}[b["kind"]]
@@ -546,9 +551,10 @@ def tick_findings(report: dict) -> dict:
             "lines": report_lines(report, others)}
 
 
-def digest_lines(led: dict, report: dict, ref=None) -> list[str]:
+def digest_lines(led: dict, report: dict, ref=None, clock: bool = True) -> list[str]:
     """The digest's budget block (`docs/swarm.md` § The swarm tick, step 9): spend against caps, then what stopped and who
-    must act. `ref` renders a ticket key (a link where the caller wants one); default `swarm.ticket_ref`."""
+    must act. `ref` renders a ticket key (a link where the caller wants one); default `swarm.ticket_ref`.
+    `clock=False` names a breach by who and which cap, without its figures (the digest's facts compare these lines)."""
     ref = ref or swarm.ticket_ref
     b = report["budget"]
     cap = "no epic cap" if b["epic_usd"] is None else f"of ${b['epic_usd']:.2f}"
@@ -568,8 +574,8 @@ def digest_lines(led: dict, report: dict, ref=None) -> list[str]:
         reason = stop.get("reason") or "no reason recorded"
         act = (f" The owner raises the cap or ends the epic, then `lease.py go {led['key']}` lifts it."
                if reason.startswith("budget") else "")
-        out.append(f"STOP {led['key']} by the {stop.get('by', 'orchestrator')}: {reason}. Nothing spawns.{act}")
-    out += [f"Over budget: {describe(x)}." for x in report["breaches"] if x["scope"] != "epic"]
+        out.append(f"STOP {ref(led['key'])} by the {stop.get('by', 'orchestrator')}: {reason}. Nothing spawns.{act}")
+    out += [f"Over budget: {describe(x, ref, clock)}." for x in report["breaches"] if x["scope"] != "epic"]
     out += [f"No spawn: {r}." for r in report["refuse"]]
     return out
 

@@ -11,7 +11,7 @@ argument-hint: "<epic key> [--wave-end]"
 # swarm-status — the digest of a running swarm
 
 `$ARGUMENTS`: the epic key, and `--wave-end` when a wave just finished. `S=$BATON/skills/swarm-status/scripts`.
-Run by the orchestrator at `swarm-run`'s digest step, in the main session. `render` and `due` only read the ledger.
+Run by the orchestrator at `swarm-run`'s digest step, in the main session. `due` only reads the ledger; `render` also leaves a pending record of the facts it printed.
 
 ## Steps
 
@@ -26,12 +26,12 @@ Run by the orchestrator at `swarm-run`'s digest step, in the main session. `rend
 3. Post `$CTX/digest.txt` as one delta on the tracking issue (skill `ticket-update`), then log one line to the epic's context doc
    with `ctx_log`: the headline, without the marker. The context doc keeps dated one-liners, not the text.
 4. Where `systems.slack` is true, draft the chat form (skill `slack-draft`): `python3 $S/digest.py render <key> --chat` → the headline,
-   the Blocked and Decisions open lines, `Do differently:` and a link to the epic; 8 lines at most, `+<n> more` past that, every key
-   and PR a link, no marker. Record the draft:
+   the Blocked and Decisions open lines, `Do differently:` and a link to the epic; 8 lines at most (past that the section lines give way
+   to a `+<n> more` line with the link; the headline and `Do differently:` stay), every key and PR a link, no marker. Record the draft:
    `python3 $BATON/skills/swarm-inbox/scripts/inbox.py draft-add --key <key> --channel <c> --thread <t> --draft-id <id> --gist "swarm digest"`.
    With slack false this step is one line and nothing else: `chat tier not applicable here`.
-5. `python3 $S/digest.py posted <key> < $CTX/digest.txt` stores the time, the text and the digest's facts (the lines of each section,
-   without stall minutes and spend) in the ledger directory; the next `due`, `render` and the mission-control swarm panel read
+5. `python3 $S/digest.py posted <key> < $CTX/digest.txt` stores the time, the text and the facts `render` printed for that text (the lines of each section,
+   without stall minutes and spend figures), so a row that landed after the render is still to be reported in the ledger directory; the next `due`, `render` and the mission-control swarm panel read
    it. Run it last, only after step 3 succeeded.
 
 Headless (no `AskUserQuestion`): the open decisions of the digest also go into a `Decisions` block (`docs/carousel.md` § No
@@ -40,5 +40,7 @@ tool), the top option marked `(Recommended)`.
 ## Notes
 
 - The digest is deterministic for one ledger, one clock and one last posted digest: re-running `render` posts nothing and changes nothing.
+- A ticket re-blocked with the very same reason line reads as unchanged: change the reason, or the digest stays silent on it.
+- Spend moving alone posts no digest, on purpose; `swarm.py show <key>` and the mission-control swarm panel show it meanwhile.
 - Spend with no reading is named under Not covered, never shown as zero.
 - A failed post leaves `posted` unrun, so the next tick tries again.

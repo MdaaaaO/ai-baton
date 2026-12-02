@@ -16,6 +16,7 @@ sys.path.insert(0, str(HERE.parent / "bin"))
 from tests import hermetic_env  # noqa: E402
 
 KIT = HERE.parents[1]
+LEASE = KIT / "context-db" / "bin" / "lease.py"
 DIGEST = KIT / "skills" / "swarm-status" / "scripts" / "digest.py"
 SWARM = KIT / "context-db" / "bin" / "swarm.py"
 BRIEF = KIT / "skills" / "pr-open" / "operator_brief.py"
@@ -175,7 +176,7 @@ class Render(Case):
 def bare_keys(text: str) -> list[str]:
     """What is left of the text outside links and code spans that looks like a key or a PR."""
     rest = re.sub(r"`[^`]*`", "", re.sub(r"\[[^\]]*\]\([^)]*\)", "", text))
-    return re.findall(r"#\d+|epic-1", rest)
+    return re.findall(r"#\d+|epic-1|(?:HOLD|STOP|budget:|waits on|assign|integrate)\s+(?:on\s+)?\d+\b", rest)
 
 
 class Changed(Case):
@@ -223,6 +224,73 @@ class Changed(Case):
         self.assertNotIn("<!--", out)
         self.assertEqual(bare_keys(out), [])
         self.assertIn("(https://tracker.example/owner/repo/issues/epic-1)", lines[-1])
+
+    def lively(self) -> None:
+        """The fixture plus a HOLD on a ticket, a worker over its spend cap and a STOP on the epic."""
+        self.fixture()
+        self.ok(SWARM, "hold", KEY, "3", "--releaser", "owner", "--reason", "waiting on the owner")
+        self.patch("3", budget_cap=0.5)
+        self.ok(LEASE, "stop", KEY, "--reason", "owner paused")
+        self.ok(SWARM, "hold", KEY, KEY, "--releaser", "owner", "--reason", "paused")
+
+    def test_a_hold_a_breach_and_a_stop_are_linked_too(self):
+        """Every key goes through the one link helper: HOLD, `Over budget:` and `STOP` included, in both forms."""
+        self.tracker("jira", "https://jira.example/browse/{key}")
+        self.lively()
+        for extra in ((), ("--chat",)):
+            out = self.render(*extra)
+            self.assertEqual(bare_keys(out), [], out)
+        full = self.render()
+        self.assertIn("HOLD [#3](https://jira.example/browse/3):", full)
+        self.assertIn("Over budget: [#3](https://jira.example/browse/3) spent $0.75 of $0.50", full)
+
+    def test_a_breach_is_compared_by_who_and_which_cap_not_by_its_figures(self):
+        """While a breach lives, spend moving alone is no change: no digest goes out every window."""
+        self.lively()
+        out = self.render()
+        self.assertIn("Over budget:", out)
+        self.post(NOW)
+        self.patch("3", spent=0.9)
+        self.assertEqual(self.ok(DIGEST, "due", KEY, "--now", "2026-11-05T17:00:00Z").strip(), "not due: unchanged")
+        self.ok(SWARM, "hold", KEY, "4", "--releaser", "owner", "--reason", "new")
+        self.assertEqual(self.ok(DIGEST, "due", KEY, "--now", "2026-11-05T17:00:00Z").strip(), "due")
+
+    def test_what_landed_after_the_render_is_not_stored_as_reported(self):
+        """The facts of the rendered text are stored, not those of the ledger at `posted`."""
+        self.fixture()
+        text = self.render()
+        self.patch("4", status="blocked", blocked={"reason": "FAIL late", "who": "owner"})
+        self.ok(DIGEST, "posted", KEY, "--now", NOW, stdin=text)
+        self.assertEqual(self.ok(DIGEST, "due", KEY, "--now", "2026-11-05T17:00:00Z").strip(), "due")
+        self.assertIn("#4: FAIL late; owner must act", self.ok(DIGEST, "render", KEY, "--now", "2026-11-05T17:00:00Z"))
+
+    def test_the_chat_form_cuts_the_section_lines_and_keeps_do_differently(self):
+        self.tracker("github", "https://tracker.example/{repo}/issues/{key}")
+        self.fixture()
+        for n in range(9):
+            self.ok(SWARM, "decision", KEY, "--question", f"question {n}?", "--for-ticket", "4")
+        lines = self.render("--chat").strip().splitlines()
+        self.assertEqual(len(lines), 8)
+        self.assertTrue(lines[0].startswith(("🔴", "🟢")))
+        self.assertTrue(any(x.startswith("Do differently:") for x in lines))
+        self.assertRegex(lines[-1], r"^\+\d+ more")
+
+    def test_a_facts_failure_makes_the_digest_due_and_breaks_nothing(self):
+        import io
+        import contextlib
+        import swarm
+        from datetime import datetime, timezone
+        from unittest import mock
+        self.fixture()
+        self.post(NOW)
+        led = json.loads(self.ledger_file().read_text(encoding="utf-8"))
+        later = datetime(2026, 11, 5, 17, tzinfo=timezone.utc)
+        err = io.StringIO()
+        with mock.patch.dict("os.environ", self.env), mock.patch.object(swarm, "current_facts", side_effect=RuntimeError("x")), \
+                contextlib.redirect_stderr(err):
+            st = swarm.digest_state(led, later)
+        self.assertEqual((st["due"], st["why"]), (True, "window"))
+        self.assertEqual(err.getvalue().count("\n"), 1)
 
     def test_a_shipped_pr_is_a_link_in_chat_and_off_github(self):
         self.tracker("jira", "https://jira.example/browse/{key}")

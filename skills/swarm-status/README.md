@@ -1,7 +1,8 @@
 # swarm-status
 
-The swarm's digest: one dated post per `swarm.digest_hours` (default 4) and at each wave end, rendered from the epic's
-ledger by `scripts/digest.py`, so the same ledger and clock give the same text.
+The swarm's digest: one dated post at a wave end and, once `swarm.digest_hours` (default 4) have passed, when the ledger changed
+since the last digest (`not due: unchanged` otherwise). It is rendered from the epic's ledger and the last posted digest by
+`scripts/digest.py`: only new or changed lines print, Blocked and Decisions open in full, so the same three give the same text.
 
 | Section | Reads |
 |---|---|
