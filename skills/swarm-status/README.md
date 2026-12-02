@@ -15,8 +15,8 @@ ledger by `scripts/digest.py`, so the same ledger and clock give the same text.
 It closes with the four operator lines (`docs/operator-brief.md`). The headline ends with `<!-- swarm-digest -->` so
 `swarm-inbox` never reads the digest back as a human comment.
 
-**Commands:** `digest.py render <key> [--now] [--json]`, `due <key> [--wave-end]`, `posted <key>` (text on stdin, writes
-`state/swarm/<key>/digest.json`, which the mission-control swarm panel shows).
+**Commands:** `digest.py render <key> [--now] [--json|--chat]`, `due <key> [--wave-end]`, `posted <key>` (text on stdin, writes
+`state/swarm/<key>/digest.json` with the digest's facts, which `due` and `render` compare and the mission-control swarm panel shows).
 
 **Posts to:** the tracking issue (`ticket-update`), the epic's context doc, and chat via `slack-draft` where
 `systems.slack` is true.

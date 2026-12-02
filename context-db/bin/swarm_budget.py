@@ -546,9 +546,10 @@ def tick_findings(report: dict) -> dict:
             "lines": report_lines(report, others)}
 
 
-def digest_lines(led: dict, report: dict) -> list[str]:
+def digest_lines(led: dict, report: dict, ref=None) -> list[str]:
     """The digest's budget block (`docs/swarm.md` § The swarm tick, step 9): spend against caps, then what stopped and who
-    must act."""
+    must act. `ref` renders a ticket key (a link where the caller wants one); default `swarm.ticket_ref`."""
+    ref = ref or swarm.ticket_ref
     b = report["budget"]
     cap = "no epic cap" if b["epic_usd"] is None else f"of ${b['epic_usd']:.2f}"
     out = [f"Budget: ${b['spent']:.2f} {cap}, {len(report['breaches'])} over."]
@@ -556,9 +557,9 @@ def digest_lines(led: dict, report: dict) -> list[str]:
         usd = "no cap" if w["caps"]["spend_usd"] is None else f"${w['caps']['spend_usd']:.2f}"
         forks = "no cap" if w["caps"]["forks"] is None else w["caps"]["forks"]
         spent = f"${w['spent']:.2f}" if w["read"] or w["spent"] else "?"  # a figure by hand is a figure; nothing at all is not $0
-        out.append(f"- {swarm.ticket_ref(w['ticket'])} {w['worker']}: {spent} / {usd}, forks {w['forks'] if w['read'] else '?'} / {forks}")
+        out.append(f"- {ref(w['ticket'])} {w['worker']}: {spent} / {usd}, forks {w['forks'] if w['read'] else '?'} / {forks}")
     if report["unread"]:
-        who = ["the orchestrator" if u["who"] == "orchestrator" else swarm.ticket_ref(u["who"]) for u in report["unread"]]
+        who = ["the orchestrator" if u["who"] == "orchestrator" else ref(u["who"]) for u in report["unread"]]
         out.append(f"Spend unread: {', '.join(who)}.")
     if b["state"] == "over":
         out.append("Epic cap reached: nothing spawns until the owner raises the cap or ends the epic.")

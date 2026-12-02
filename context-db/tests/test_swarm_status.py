@@ -3,6 +3,7 @@ record the swarm panel reads. A brand-new script, so there is no main copy to ru
 Stdlib unittest. Run: make -C .claude/context-db test T=test_swarm_status."""
 from __future__ import annotations
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -63,6 +64,21 @@ class Case(unittest.TestCase):
     def render(self, *extra: str) -> str:
         return self.ok(DIGEST, "render", KEY, "--now", NOW, *extra)
 
+    def tracker(self, kind: str, template: str) -> None:
+        d = self.root / "reference" / "env"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "config.json").write_text(json.dumps({"environment": "ci", "tracker": {"kind": kind, "url_template": template}}),
+                                       encoding="utf-8")
+
+    def post(self, at: str, *, facts: bool = True) -> None:
+        """Record a posted digest: through `digest.py posted` (with its facts), or the bare record an older run wrote."""
+        if facts:
+            self.ok(DIGEST, "posted", KEY, "--now", at, stdin="text\n")
+            return
+        path = self.root / "state" / "swarm" / KEY / "digest.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"at": at, "text": "text\n"}), encoding="utf-8")
+
 
 class Render(Case):
     def test_six_sections_in_order_then_the_operator_lines(self):
@@ -70,7 +86,7 @@ class Render(Case):
         self.fixture()
         out = self.render()
         heads = [line.strip("*") for line in out.splitlines() if line.startswith("**")]
-        self.assertEqual(heads, [*SECTIONS, "For the operator"])
+        self.assertEqual(heads, [*(x for x in SECTIONS if x != "Stalls"), "For the operator"])  # an empty section is left out
         for label in ("Can now", "Do differently", "Check with", "Not covered"):
             self.assertIn(f"- {label}: ", out)
 
@@ -100,7 +116,9 @@ class Render(Case):
     def test_an_empty_epic_says_nothing_in_every_section(self):
         self.ok(SWARM, "init", KEY, "--repo", "owner/repo", "--session", "orch-1")
         out = self.render()
-        self.assertEqual(out.count("- Nothing."), 4)  # shipped, blocked, decisions, stalls
+        self.assertNotIn("- Nothing.", out)
+        for name in ("Shipped", "Decisions open", "Stalls"):
+            self.assertNotIn(f"**{name}**", out)
         self.assertIn("Approve the plan", out)
 
     def test_json_has_the_six_sections_and_four_lines(self):
@@ -154,6 +172,74 @@ class Render(Case):
         self.assertFalse((self.root / "state" / "swarm" / KEY / "digest.json").exists())
 
 
+def bare_keys(text: str) -> list[str]:
+    """What is left of the text outside links and code spans that looks like a key or a PR."""
+    rest = re.sub(r"`[^`]*`", "", re.sub(r"\[[^\]]*\]\([^)]*\)", "", text))
+    return re.findall(r"#\d+|epic-1", rest)
+
+
+class Changed(Case):
+    def test_an_unchanged_section_and_an_old_line_are_left_out_and_open_asks_stay(self):
+        """DW-2: after a posted digest only what is new prints; a line shipped two digests ago is in neither."""
+        self.fixture()
+        self.post(NOW)
+        out = self.render()
+        self.assertNotIn("the first piece", out)
+        self.assertNotIn("**Shipped**", out)
+        self.assertNotIn("**Stalls**", out)
+        self.assertIn("#2: FAIL on the merged commit; owner must act", out)  # Blocked prints in full
+        self.assertIn("keep the old flag name? (#4)", out)  # so does Decisions open
+        self.patch("4", status="done", title="the fourth")
+        self.assertIn("#4 the fourth (done)", self.render())
+        self.post("2026-11-05T13:00:00Z")
+        later = self.ok(DIGEST, "render", KEY, "--now", "2026-11-05T17:00:00Z")
+        self.assertNotIn("the first piece", later)
+        self.assertNotIn("the fourth", later)
+        self.assertIn("#2: FAIL", later)
+
+    def test_the_first_digest_prints_every_line_and_a_clear_one_has_no_marker_of_trouble(self):
+        self.fixture()
+        self.assertIn("the first piece", self.render())
+        self.assertTrue(self.render().startswith("🔴"))
+        self.ok(SWARM, "init", "epic-2", "--repo", "owner/repo", "--session", "orch-1")
+        self.ok(SWARM, "approve", "epic-2", "--decision", "go on the plan")
+        out = self.ok(DIGEST, "render", "epic-2", "--now", NOW)
+        self.assertTrue(out.startswith("🟢"))
+
+    def test_the_chat_form_is_short_and_every_key_and_pr_is_a_link(self):
+        """DW-3: no marker, 8 lines at most with `+<n> more`, every key and PR a link."""
+        self.tracker("github", "https://tracker.example/{repo}/issues/{key}")
+        self.fixture()
+        small = self.render("--chat")
+        self.assertNotIn("<!--", small)
+        self.assertIn("[#2](https://tracker.example/owner/repo/issues/2)", small)
+        self.assertEqual(bare_keys(small), [])
+        for n in range(8):
+            self.ok(SWARM, "decision", KEY, "--question", f"question {n}?", "--for-ticket", "4")
+        out = self.render("--chat")
+        lines = out.strip().splitlines()
+        self.assertLessEqual(len(lines), 8)
+        self.assertRegex(lines[-1], r"^\+\d+ more")
+        self.assertNotIn("<!--", out)
+        self.assertEqual(bare_keys(out), [])
+        self.assertIn("(https://tracker.example/owner/repo/issues/epic-1)", lines[-1])
+
+    def test_a_shipped_pr_is_a_link_in_chat_and_off_github(self):
+        self.tracker("jira", "https://jira.example/browse/{key}")
+        self.fixture()
+        out = self.render()
+        self.assertIn("[PR #101](https://github.com/owner/repo/pull/101)", out)
+
+    def test_off_github_the_tracker_text_holds_no_key_outside_a_link_spend_included(self):
+        """DW-4: a tracker that is not GitHub, the first digest prints every Spend line."""
+        self.tracker("jira", "https://jira.example/browse/{key}")
+        self.fixture()
+        out = self.render()
+        self.assertIn("**Spend**", out)
+        self.assertIn("[#3](https://jira.example/browse/3) lane-3: $0.75", out)
+        self.assertEqual(bare_keys(out), [])
+
+
 class Due(Case):
     def due(self, now: str, *extra: str) -> str:
         return self.ok(DIGEST, "due", KEY, "--now", now, *extra).strip()
@@ -161,9 +247,22 @@ class Due(Case):
     def test_due_before_the_first_post_then_after_the_window(self):
         self.fixture()
         self.assertEqual(self.due(NOW), "due")
-        self.ok(DIGEST, "posted", KEY, "--now", NOW, stdin="text\n")
+        self.post(NOW, facts=False)
         self.assertEqual(self.due("2026-11-05T15:59:00Z"), "not due: next 2026-11-05T16:00:00Z")
         self.assertEqual(self.due("2026-11-05T16:00:00Z"), "due")
+
+    def test_an_unchanged_ledger_is_not_due_after_the_window_on_both_paths(self):
+        """DW-1: window case, same facts as the last digest: `due` and the tick both say not due, `unchanged`; a change is due."""
+        self.fixture()
+        self.post(NOW)
+        later = "2026-11-05T16:00:00Z"
+        self.assertEqual(self.due(later), "not due: unchanged")
+        tick = json.loads(self.ok(SWARM, "tick", KEY, "--json", "--now", later))["digest"]
+        self.assertEqual((tick["due"], tick["why"]), (False, "unchanged"))
+        self.patch("4", status="done", title="the fourth")
+        self.assertEqual(self.due(later), "due")
+        tick = json.loads(self.ok(SWARM, "tick", KEY, "--json", "--now", later))["digest"]
+        self.assertEqual((tick["due"], tick["why"]), (True, "window"))
 
     def test_the_tick_and_due_give_the_same_answer(self):
         """#743 DW-2: one rule behind `digest.py due` and the tick's `digest` field."""
@@ -173,7 +272,7 @@ class Due(Case):
         for now, posted, extra in cases:
             with self.subTest(now=now, posted=posted, extra=extra):
                 if posted:
-                    self.ok(DIGEST, "posted", KEY, "--now", posted, stdin="text\n")
+                    self.post(posted, facts=False)
                 said = self.due(now, *extra)
                 tick = json.loads(self.ok(SWARM, "tick", KEY, "--json", "--now", now))["digest"]
                 if not extra:
@@ -191,14 +290,17 @@ class Due(Case):
         d = self.root / "reference" / "env"
         d.mkdir(parents=True)
         (d / "config.json").write_text(json.dumps({"environment": "ci", "swarm": {"digest_hours": 1}}), encoding="utf-8")
-        self.ok(DIGEST, "posted", KEY, "--now", NOW, stdin="text\n")
+        self.post(NOW, facts=False)
         self.assertEqual(self.due("2026-11-05T13:00:00Z"), "due")
 
     def test_posted_records_time_and_text_and_refuses_empty(self):
         self.fixture()
         self.ok(DIGEST, "posted", KEY, "--now", NOW, stdin="the digest\n")
         rec = json.loads((self.root / "state" / "swarm" / KEY / "digest.json").read_text(encoding="utf-8"))
-        self.assertEqual(rec, {"at": NOW, "text": "the digest\n"})
+        self.assertEqual((rec["at"], rec["text"]), (NOW, "the digest\n"))
+        self.assertEqual(sorted(rec["facts"]), sorted(SECTIONS))
+        self.assertIn("#2: FAIL on the merged commit; owner must act", rec["facts"]["Blocked"])
+        self.assertFalse([x for x in rec["facts"]["Spend"] if x.startswith(("Budget:", "- "))])
         self.assertEqual(self.run_py(DIGEST, "posted", KEY, stdin="  \n").returncode, 2)
 
 
