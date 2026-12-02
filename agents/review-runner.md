@@ -2,8 +2,8 @@
 name: review-runner
 description: "Opus worker for pr-review steps 1-4 plus the modelling-PR checks: writes $CTX/triage.json, returns only the overview block. Use when pr-review spawns a per-PR runner; never posts. Trivial-PR --auto goes to auto-runner."
 metadata:
-  version: "21"
-  updated: "2026-11-04"
+  version: "22"
+  updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "tracker.mcp_tools.search"
 model: opus

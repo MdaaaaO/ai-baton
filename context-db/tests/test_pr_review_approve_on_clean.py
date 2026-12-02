@@ -237,8 +237,16 @@ class ApproveOnClean(unittest.TestCase):
         rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "lint"}]}},
                  {"type": "pull_request", "parameters": {"dismiss_stale_reviews_on_push": True,
                                                          "required_approving_review_count": 1}}]
-        env = self.env(rules=rules, STUB_PROTECTION_HTTP="404", STUB_FAIL_MSG="Branch not protected")
+        # the summary lists no required contexts: whatever is required comes from the rulesets alone
+        ruleset_only = {"name": "main", "protected": True}
+        env = self.env(branch=ruleset_only, rules=rules, STUB_PROTECTION_HTTP="404", STUB_FAIL_MSG="Branch not protected")
         self.assertGatePasses(env)
+        # a context only a ruleset requires, never reported on the head, refuses: the rulesets are really read
+        rules[0]["parameters"]["required_status_checks"].append({"context": "e2e"})
+        env = self.env(branch=ruleset_only, rules=rules, STUB_PROTECTION_HTTP="404", STUB_FAIL_MSG="Branch not protected")
+        r = self.run_cmd("preview", env)
+        self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+        self.assertIn("e2e", r.stderr)
 
     def test_a_protection_404_not_found_still_refuses(self):
         self.config("live")
