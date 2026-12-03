@@ -24,8 +24,10 @@ Posts from a tool call (the PreToolUse hook, `ctx_adapter.py hook pre-tool-use`,
   a GitHub MCP write, a chat send or draft (a Slack MCP tool told by its name) — or None. `scan()` reads the command
   whole (continuations, heredocs, stdin, `$(cat <<'EOF' …)`, wrappers, `bash -c`). A text it cannot read is None in
   the post's texts: "not checked", never clean — a value holding `$X`/`$(…)`/a backtick, stdin from a program, a
-  missing body file or one the command writes first, a command the candidate test (`POST_CANDIDATE_RE`) matches
-  whose quotes do not parse. Only a call that is positively no post is None.
+  missing body file or one the command writes first, a command the candidate test (`POST_CANDIDATE_RE`, the one
+  list of posting forms) matches whose quotes do not parse or whose post form sits on no command word
+  (`ssh h gh pr comment …`; `_unexplained`). Only a call that is positively no post is None: a read, a post form that
+  types no text, a mention.
   `check_post(post)` is the hook's verdict: `secret` and `attribution` deny (a commit message is checked for those
   two only); a chat send that is not a draft is denied unless the env store's `outbound.chat_send` is `allow`;
   every other hit, a missing session footer on a new PR and a text it could not read are warnings.
@@ -288,12 +290,25 @@ def join_continuations(cmd: str) -> str:
     return "".join(out)
 
 
+_OPS_RE = re.compile(r";;&?|;&|&&|\|\||\|&|[();|&\n]")  # the control operators a merged punctuation token holds
+
+
+def _split_ops(t: str) -> list[str]:
+    """A token made only of `( ) ; | &` and newlines → its operators, longest first: shlex glues adjacent
+    punctuation into one token (`);`, `));`, `&&(`, `)|`), and each part separates on its own. `|&` is a pipe,
+    `;&` and `;;&` end a `case` arm like `;;`. Any other token is returned whole."""
+    if not t or not set(t) <= set("();|&\n") or t in SEP:
+        return [t]
+    return [{"|&": "|", ";&": ";;", ";;&": ";;"}.get(op, op) for op in _OPS_RE.findall(t)]
+
+
 def _raw_tokens(cmd: str) -> list[str]:
-    """Shell words; a newline outside quotes is a separator token (`\\n`). Raises ValueError on unbalanced quotes."""
+    """Shell words; a newline outside quotes is a separator token (`\\n`), and a glued punctuation token is split
+    into its operators (`_split_ops`). Raises ValueError on unbalanced quotes."""
     lx = shlex.shlex(join_continuations(cmd), posix=True, punctuation_chars=_PUNCT)
     lx.whitespace = " \t\r"
     lx.whitespace_split = True
-    return list(lx)
+    return [op for t in lx for op in _split_ops(t)]
 
 
 def _tokens(cmd: str) -> list[str]:
@@ -305,7 +320,8 @@ def _tokens(cmd: str) -> list[str]:
 
 
 def _is_sep(t: str) -> bool:
-    return t in SEP or (bool(t) and set(t) <= set("();|&\n") and ("\n" in t or t in SEP))
+    """A control operator; `_raw_tokens` has already split a glued one (`);`) into its parts."""
+    return t in SEP
 
 
 def _segments_sep(tokens: list[str]) -> list[tuple[list[str], str]]:
@@ -694,13 +710,45 @@ def _bash_posts(cmd: str, cwd: str, depth: int) -> list[dict]:
         p = _bash_post(sc, i, cwd)
         if p:
             posts.append(p)
+        if at is not None and os.path.basename(args[at]) in SHELLS and all(t.startswith("-") for t in args[at + 1:]):
+            text = sc.stdin(i, cwd)  # `bash <<'EOF' … EOF`, `echo '…' | sh`: the script is the stdin
+            if text and POST_CANDIDATE_RE.search(text):
+                posts += _bash_posts(text, cwd, depth + 1)
+                continue
         for t in args:  # `"$(gh pr create …)"`, `` `git commit …` ``: a post inside a quoted command substitution
             live = re.sub(r"\\[`$]", "", t)  # `\`` and `\$` are literal, and so is a single-quoted word
             if ("$(" in live or "`" in live) and f"'{t}'" not in sc.flat and POST_CANDIDATE_RE.search(live):
                 inner = re.findall(r"\$\((.*)\)|`([^`]*)`", live, re.S)
-                found = [q for a, b in inner for q in _bash_posts(a or b, cwd, depth + 1)]
-                posts += found or [_unparsed("a post inside a command substitution")]
+                posts += [q for a, b in inner for q in _bash_posts(a or b, cwd, depth + 1)]  # each level: the rule below
+    if candidate and not posts and _unexplained(sc):
+        return [_unparsed("a post form the parser did not place")]
     return posts
+
+
+# The words after these command words are data, never a command: `echo gh pr comment …`, `grep "git commit" …`
+TEXT_COMMANDS = frozenset({"echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "ack", "sed", "awk", "jq", "cat",
+                           "head", "tail", "wc", "sort", "uniq", "less", "test", "[", "[[", ":", "true", "false"})
+
+
+def _unexplained(sc: Scan) -> bool:
+    """True when the candidate test (`POST_CANDIDATE_RE`, the one list of posting forms) still matches after every
+    place it may match without a post is blanked out: a `gh`/`git` command word (the segment was read: a post, a
+    read verb like `gh pr view`, `git log --grep commit`, or a post form that types no text like `git commit
+    --no-edit`), the arguments of a `TEXT_COMMANDS` word, and any one word that holds the whole match (a quoted
+    mention: `grep "gh pr comment"`). What is left is a post form the parser did not place on a command word (a
+    separator it lost, `ssh h gh pr comment …`, `find -exec git commit …`, an unquoted backtick): "not checked"."""
+    rest = []
+    for args, _, _ in sc.segments:
+        at = _command_at(args)
+        words = list(args)
+        if at is not None:
+            word = os.path.basename(words[at])
+            if word in ("gh", "git"):
+                words[at] = "_"
+            elif word in TEXT_COMMANDS:
+                words[at + 1:] = []
+        rest.append(" ".join("_" if POST_CANDIDATE_RE.search(w) else w for w in words))
+    return bool(POST_CANDIDATE_RE.search("\n".join(rest)))
 
 
 def _value(sc: Scan, label: str, v: str) -> list[tuple[str, str | None]]:

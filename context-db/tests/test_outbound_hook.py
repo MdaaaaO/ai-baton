@@ -334,6 +334,53 @@ class Hook(unittest.TestCase):
                 self.assertEqual(out, "")
                 self.assertFalse(mods & heavy, sorted(mods & heavy))
 
+    # review 3 of PR 837: shlex glues punctuation (`);`, `));`), so a post after a command substitution was lost
+    def test_a_post_after_a_command_substitution_is_read(self):
+        msg = "fix: x\n\n"
+        self.assertIn("attribution", self.denied(bash(f'BR=$(git branch --show-current); git commit -m "{msg}{TRAILER}"')))
+        self.assertEqual(self.passes(bash(f'BR=$(git branch --show-current); git commit -m "{msg}Refs: #1"')), "")
+        for pre in ("x=$(date); ", "n=$((a+1)); "):
+            with self.subTest(pre=pre):
+                self.assertIn("secret", self.denied(bash(f'{pre}gh pr comment 1 -b "key {TOKEN}"')))
+                self.assertEqual(self.passes(bash(f'{pre}gh pr comment 1 -b "key rotated"')), "")
+
+    def test_every_glued_separator_still_separates(self):
+        post = f'gh pr comment 1 -b "key {TOKEN}"'
+        for cmd in (f"true &&({post})", f"false ||({post})", f"{{ {post}; }}", f"( cd sub && {post} )",
+                    f"$(git rev-parse HEAD)|{post}", f"{post} &", f"x=$(date)&&{post}",
+                    f"case $x in a) {post};; esac", f"case $x in a) true;;\nb) {post};; esac",
+                    f"gh pr comment 1 -F - <<< 'key {TOKEN}'", f"(x=$(date); {post})"):
+            with self.subTest(cmd=cmd):
+                self.assertIn("secret", self.denied(bash(cmd)))
+                self.assertEqual(self.passes(bash(cmd.replace(TOKEN, "rotated"))), "")
+
+    def test_a_post_form_the_parser_does_not_place_is_not_checked(self):
+        must_warn = ("ssh build-host gh pr comment 1 -b x", "find . -name m.txt -exec git commit -F {} \\;",
+                     "x=`git commit -m wip`", "parallel gh pr comment {} -b x ::: 1 2",
+                     "watch -n 60 gh issue comment 1 -b x", "doas gh pr create -t x -b y",
+                     "flock lockfile git commit -m x", "unbuffer gh pr review 1 --approve -b x",
+                     "gh pr comment 1 -b 'x", "proxychains gh api repos/o/r/issues/1/comments -f body=x",
+                     "script -q -e out.log gh release create v1 --notes x")
+        for cmd in must_warn:
+            with self.subTest(cmd=cmd):
+                self.assertIn("not checked", self.passes(bash(cmd)))
+        self.assertIn("secret", self.denied(bash(f"bash <<'EOF'\ngh pr comment 1 -b \"{TOKEN}\"\nEOF")))
+        self.assertIn("secret", self.denied(bash(f"echo 'gh pr comment 1 -b {TOKEN}' | sh")))
+        self.assertEqual(self.passes(bash("bash <<'EOF'\ngh pr comment 1 -b rotated\nEOF")), "")
+
+    def test_a_read_stays_silent(self):
+        must_stay_silent = (
+            "gh api -X GET repos/o/r/pulls/5", "gh api --method GET search/issues -f q=x", "gh pr view 5 --comments",
+            "gh pr list --search review", "gh pr checks 5", "gh pr diff 5", "gh issue view 5", "gh issue list -l bug",
+            "gh run view 1 --log-failed", "git log --grep commit", "git show HEAD", "git status; echo commit",
+            "git diff --stat", 'grep -rn "gh pr comment" docs', "echo 'git commit -m x'",
+            "rg 'gh pr (create|comment)' skills", "git commit --amend --no-edit", "gh pr merge 5 --squash",
+            'BR=$(git branch --show-current); echo "$BR"', 'echo "$(git log -1 --grep commit)"',
+            't=$(gh pr view 5 --json title -q .title); echo "$t"', "git log --oneline | grep -c commit")
+        for cmd in must_stay_silent:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.passes(bash(cmd)), "")
+
     def test_the_fast_path_pattern_is_outbound_lints(self):
         mod = self.load()
         self.assertEqual(mod._POST_RE, ol.POST_CANDIDATE_RE.pattern)

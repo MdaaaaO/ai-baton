@@ -116,10 +116,13 @@ the shape lists. It runs in two places:
   - **not checked** (a warning, never clean and never a deny): a call the candidate test matched whose text the hook
     cannot read — a command whose quotes do not parse, a value holding `$VAR`, `$(…)` or a backtick (its typed text is
     still linted), a body from another program's output, a missing or unreadable body file, a file an earlier part
-    of the same command writes (the copy on disk is stale), `gh pr create --fill`, an MCP file content or canvas.
-    Only a call that is positively no post passes silently: a read, a mention (`echo gh pr comment …`, a `grep`).
-  - **not read at all**: a post the candidate test does not see — through `ssh`, a script file, a shell function or
-    alias, a command name in a variable (`"$GH" pr comment`); a mail send; a `gh` call other than the forms above.
+    of the same command writes (the copy on disk is stale), `gh pr create --fill`, an MCP file content or canvas,
+    and a post form the parser does not place on a command word (`ssh host gh pr comment …`, `find -exec git commit`,
+    an unquoted backtick). Only a call that is positively no post passes silently: a read (`gh pr view`, `gh api -X
+    GET`, `git log --grep commit`), a post form that types no text (`git commit --no-edit`), a mention (`echo gh pr
+    comment …`, `grep "git commit"`).
+  - **not read at all**: a post the candidate test does not see — a script file, a shell function or alias, a command
+    name in a variable (`"$GH" pr comment`); a mail send; a `gh` call other than the forms above.
   - **fail open**: an error anywhere in the lint lets the call through and writes one line to the scratch dir's
     `hooks.log`; so does a text it could not read.
 - **After the session**: `session_retro.py` finds the posts with the same parser (`outbound_lint.scan`, `_opts`,
