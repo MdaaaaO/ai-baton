@@ -14,7 +14,8 @@ SKILL = KIT / "skills" / "pr-review" / "SKILL.md"
 RUNNER = KIT / "agents" / "review-runner.md"
 RUNNER_REF = KIT / "skills" / "pr-review" / "reference" / "runner.md"
 AUTO_RUNNER = KIT / "agents" / "auto-runner.md"
-GH_ENV_LINE = 'eval "$(python3 $BATON/context-db/bin/kit_profile.py gh-env)"'
+KGH = "$BATON/bin/kgh"
+GH_ENV_FILES = ("agents/review-runner.md", "agents/auto-runner.md", "skills/pr-review/reference/runner.md")
 
 
 def norm(text: str) -> str:
@@ -69,12 +70,17 @@ class GhEnvBeforeLiveReads(unittest.TestCase):
     the main session spawns it with carry the same setup line `fetch-context.sh` already runs, and an auth
     failure on one of those reads is a `NEEDS` hand-back — never folded into an `unverified` trap."""
 
-    def test_gh_env_is_prefixed_per_command_not_run_once(self):
-        # an export in one Bash call does not reach the next: "once, before the reads" leaves them unauthenticated
-        for rel in ("agents/review-runner.md", "agents/auto-runner.md", "skills/pr-review/reference/runner.md"):
+    def test_live_reads_go_through_kgh_not_a_bare_gh_or_eval_line(self):
+        # #787: the token placeholder is applied inside bin/kgh, once per call, so the prompt carries no eval line
+        # (an export in one Bash call does not reach the next) and no live read that skips the wrapper.
+        for rel in GH_ENV_FILES:
             text = (KIT / rel).read_text(encoding="utf-8")
-            self.assertIn("does not survive into the next Bash call", text, rel)
-            self.assertNotRegex(text, r"gh-env[^\n]*\n?[^\n]*\bonce, before", rel)
+            self.assertIn(KGH, text, f"{rel} does not name {KGH} for its live gh reads")
+            self.assertNotIn("kit_profile.py gh-env", text, f"{rel} still carries a bare gh-env eval line")
+            self.assertNotRegex(text, r"(?m)^\s*(\$ )?(gh (api|pr|issue)\b)", f"{rel} has a bare gh command line")
+            first_kgh = text.index(KGH)
+            for m in re.finditer(r"`gh api repos/", text):
+                self.assertGreater(m.start(), first_kgh, f"{rel}: a live gh read named before {KGH}: {m.group(0)}")
 
     def test_the_auth_line_is_a_named_reason_not_a_fact_handback(self):
         # a line matching kb.NEEDS_HANDBACK is routed to env-init as a missing fact; an auth failure is not one
@@ -86,22 +92,20 @@ class GhEnvBeforeLiveReads(unittest.TestCase):
 
     def test_review_runner_agent_runs_gh_env_before_its_live_reads(self):
         runner = RUNNER.read_text(encoding="utf-8")
-        self.assertIn(GH_ENV_LINE, runner,
-                      "agents/review-runner.md does not eval kit_profile.py gh-env before its live `gh` reads")
+        self.assertIn(KGH, runner, "agents/review-runner.md does not run its live `gh` reads through bin/kgh")
         self.assertIn("NEEDS gh reauth", runner,
                       "agents/review-runner.md does not turn a live-read auth failure into a NEEDS hand-back")
 
     def test_prompt_template_carries_the_same_gh_env_line(self):
         ref = RUNNER_REF.read_text(encoding="utf-8")
-        self.assertIn(GH_ENV_LINE, ref,
-                      "skills/pr-review/reference/runner.md § Prompt template does not carry the gh-env line")
+        template = ref[ref.index("## Prompt template"):]
+        self.assertIn(KGH, template, "skills/pr-review/reference/runner.md § Prompt template does not name bin/kgh")
         self.assertIn("NEEDS gh reauth", ref,
                       "skills/pr-review/reference/runner.md does not document the github.auth NEEDS hand-back")
 
     def test_auto_runner_agent_runs_gh_env_before_its_live_reads(self):
         auto = AUTO_RUNNER.read_text(encoding="utf-8")
-        self.assertIn(GH_ENV_LINE, auto,
-                      "agents/auto-runner.md does not eval kit_profile.py gh-env before its live `gh api` reads")
+        self.assertIn(KGH, auto, "agents/auto-runner.md does not run its live `gh api` reads through bin/kgh")
         self.assertIn("NEEDS gh reauth", auto,
                       "agents/auto-runner.md does not turn a live-read auth failure into a NEEDS hand-back")
 
