@@ -2,7 +2,7 @@
 name: review-runner
 description: "Opus worker for pr-review steps 1-4 plus the modelling-PR checks: writes $CTX/triage.json, returns only the overview block. Use when pr-review spawns a per-PR runner; never posts. Trivial-PR --auto goes to auto-runner."
 metadata:
-  version: "24"
+  version: "25"
   updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "tracker.mcp_tools.search"
@@ -30,8 +30,10 @@ so you spend them on judgment, not on fetching.
 ### Contract: bundle vs. live reads
 
 These steps are pr-review's steps 1–4 (and 4b); `pr-review/SKILL.md` spawns you and keeps none of them. You read
-only the bundle — never `git show`, never CI-log polling, no `gh api` call the bundle already answers. Four reads are
-live because the bundle cannot hold them, each capped to what its step names: a repo's own `CLAUDE.md`/`AGENTS.md`
+only the bundle — never `git show`, never CI-log polling, no `gh api` call the bundle already answers. Five reads are
+live because the bundle cannot hold them, each capped to what its step names: one read of a touched file that
+`skipped.tsv` lists (too big or generated, step 1: grep `diffs/<path>.patch` first, read live only when the diff is not
+enough); a repo's own `CLAUDE.md`/`AGENTS.md`
 review rules when the PR did not touch that file (step 2, else it's the bundle's own `head/<path>`); a base blob
 for a path the PR did not touch (step 4); one named file in an external repo when a convention claim needs settling
 (step 4); and a repo-wide `ref()`/`exposures` search at the head ref for stakeholder impact (step 5). The ticket
@@ -46,10 +48,11 @@ lookup (step 2) is tracker enrichment, not a repo read.
      unresolved threads with their last comment, checks+statuses), `diff.patch` and `diffs/<path>.patch`,
      `head/<path>` (file at the PR head), `base/<path>` (file at the base sha — this IS the baseline),
      `kb-traps.md` (repo KB: any `##`/`###` heading containing "traps" + sections matching touched paths), `threads.json`,
-     `review_comments.json`, `issue_comments.json`.
+     `review_comments.json`, `issue_comments.json`, `skipped.tsv` (touched files left out of `head/` and `base/` and why;
+     their diff is still in `diffs/`).
    Respect `mode`: `full` (no prior review by us: the whole diff) / `follow_up` (build the
    Addressed/Outstanding/Superseded/Reversed ledger of our previous review, `scope.md`, from `reviews.json` +
-   `threads.json` first, then review only the delta — `git`-less: compare the `files.json` patches with our
+   `threads.json` first, then review only the delta — `git`-less: compare `diffs/<path>.patch` (or `diff.patch`) with our
    previous inline comments' `diff_hunk`) / `replies_only` (same head as our review, the author replied in our
    threads: no new findings unless the user asked; the walk is about replies).
    `threads_complete: false` → GraphQL thread state was unavailable: review, and say in `NOTE:` "threads

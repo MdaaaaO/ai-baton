@@ -82,6 +82,44 @@ class BundleBlobCap(unittest.TestCase):
         self.assertIn("+b", (out / "diffs" / "a.txt.patch").read_text())   # built from the patch before it was dropped
 
 
+    def test_a_nested_lockfile_matches_by_basename_and_is_not_counted_against_the_file_cap(self):
+        self.state_dir.joinpath("config.json").write_text(json.dumps({"bundle_max_files": 1, "bundle_max_kb": 200}))
+        files = [file_row("web/package-lock.json"), file_row("svc/go.sum"), file_row("apps/x/pnpm-lock.yaml"),
+                 file_row("src/keep.py")]
+        r, out = self.run_fetch(files)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rows = dict(ln.split("\t") for ln in (out / "skipped.tsv").read_text().splitlines())
+        self.assertEqual(sorted(rows), ["apps/x/pnpm-lock.yaml", "svc/go.sum", "web/package-lock.json"])
+        self.assertTrue(all(v.startswith("glob: ") for v in rows.values()), rows)
+        self.assertTrue((out / "head" / "src" / "keep.py").exists())   # the one file slot went to the real file
+
+    def test_a_configured_glob_list_replaces_the_default(self):
+        self.state_dir.joinpath("config.json").write_text(json.dumps({"bundle_skip_globs": ["*.txt"]}))
+        r, out = self.run_fetch([file_row("a.txt"), file_row("yarn.lock")])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rows = dict(ln.split("\t") for ln in (out / "skipped.tsv").read_text().splitlines())
+        self.assertEqual(list(rows), ["a.txt"])
+        self.assertTrue((out / "head" / "yarn.lock").exists())
+
+    def test_a_malformed_glob_list_or_blob_cap_is_exit_2_not_a_silent_default(self):
+        for cfg in ({"bundle_skip_globs": "*.lock"}, {"bundle_skip_globs": [1]}, {"bundle_blob_max_kb": "big"}):
+            with self.subTest(cfg=cfg):
+                self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
+                r, _out = self.run_fetch([file_row("a.txt")])
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(next(iter(cfg)), r.stderr)
+
+    def test_a_renamed_file_over_the_cap_leaves_a_file_at_its_old_path_alone(self):
+        self.big_gh("huge.yaml")
+        # `old.txt` is another file of the PR: renamed-from path of huge.yaml must not delete head/old.txt
+        ren = file_row("huge.yaml", status="renamed", changes=1)
+        ren["previous_filename"] = "old.txt"
+        r, out = self.run_fetch([ren, file_row("old.txt")])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((out / "head" / "old.txt").exists())
+        self.assertFalse((out / "head" / "huge.yaml").exists())
+
+
 class OrphanSweep(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="kit-orphan-sweep."))
@@ -119,10 +157,44 @@ class OrphanSweep(unittest.TestCase):
         old = self.session("sess-old", age_hours=30)
         fresh = self.session("sess-fresh", age_hours=1)
         own = self.session("sess-own", age_hours=30)
-        removed = kit_profile.sweep_orphan_pr_review(root=self.root, skip=own)
+        removed = kit_profile.sweep_orphan_pr_review(root=self.root, skip=own, owner_live=lambda d: False)
         self.assertEqual([t for t, _n, _w in removed], [old / "pr-review"])
         self.assertTrue((fresh / "pr-review").exists())
         self.assertTrue((own / "pr-review").exists())
+
+    def test_a_live_owner_keeps_its_bundle_however_old(self):
+        live_pid = self.session(f"pid-{os.getpid()}", age_hours=30)
+        with_owner = self.session("sess-live", age_hours=30)
+        no_owner = self.session("sess-dead", age_hours=30)
+        removed = kit_profile.sweep_orphan_pr_review(
+            root=self.root, owner_live=lambda d: d.name == "sess-live")
+        self.assertEqual([t for t, _n, _w in removed], [no_owner / "pr-review"])
+        self.assertTrue((live_pid / "pr-review").exists())
+        self.assertTrue((with_owner / "pr-review").exists())
+
+    def test_the_registry_row_decides_a_session_id_dir(self):
+        ctx = Path(tempfile.mkdtemp(prefix="kit-orphan-ctx."))
+        self.addCleanup(shutil.rmtree, ctx, True)
+        (ctx / "sessions").mkdir()
+        (ctx / "sessions" / "alpha.md").write_text("---\nsession: alpha\nsession_id: sid-alpha\nstatus: active\n---\n")
+        (ctx / "sessions" / "beta.md").write_text("---\nsession: beta\nsession_id: sid-beta\nstatus: ended\n---\n")
+        alive = self.session("sid-alpha", age_hours=30)
+        ended = self.session("sid-beta", age_hours=30)
+        old_env = os.environ.get("CONTEXT_ROOT")
+        os.environ["CONTEXT_ROOT"] = str(ctx)
+        self.addCleanup(lambda: os.environ.pop("CONTEXT_ROOT", None) if old_env is None
+                        else os.environ.__setitem__("CONTEXT_ROOT", old_env))
+        removed = kit_profile.sweep_orphan_pr_review(root=self.root)
+        self.assertEqual([t for t, _n, _w in removed], [ended / "pr-review"])
+        self.assertTrue((alive / "pr-review").exists())
+
+    def test_a_file_rewritten_in_place_keeps_an_old_tree(self):
+        d = self.session("sess-busy", age_hours=30)
+        (d / "pr-review" / "o_r" / "1" / "triage.json").write_text("{}")   # mtime now; no directory mtime moves
+        d2 = self.session("sess-idle", age_hours=30)
+        removed = kit_profile.sweep_orphan_pr_review(root=self.root, owner_live=lambda d: False)
+        self.assertEqual([t for t, _n, _w in removed], [d2 / "pr-review"])
+        self.assertTrue((d / "pr-review").exists())
 
     def test_a_symlinked_subtree_is_never_followed(self):
         victim = Path(tempfile.mkdtemp(prefix="kit-orphan-victim."))
@@ -148,6 +220,45 @@ class OrphanSweep(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("owner process", r.stdout)
         self.assertFalse((base / gone.name / "pr-review").exists())
+
+
+class SweepCallers(unittest.TestCase):
+    """`kit-health.py --sweep-scratch` and `zombie-sweep.sh --kill` both run the orphan sweep."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kit-orphan-callers."))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        (self.tmp / "ctx" / "sessions").mkdir(parents=True)
+        root = self.tmp / "tmp" / f"ai-baton-kit-{os.getuid()}"
+        root.mkdir(parents=True, mode=0o700)
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        self.bundle = root / f"pid-{p.pid}" / "pr-review"
+        self.bundle.mkdir(parents=True)
+        (self.bundle / "x").write_text("x")
+        self.env = {k: v for k, v in os.environ.items()
+                    if k not in ("CLAUDE_JOB_DIR", "KIT_SCRATCH", "XDG_RUNTIME_DIR", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID")}
+        self.env.update(TMPDIR=str(self.tmp / "tmp"), CONTEXT_ROOT=str(self.tmp / "ctx"), CLAUDE_CODE_SESSION_ID="callers-own")
+
+    def test_kit_health_sweep_scratch_removes_the_orphan_bundle(self):
+        r = subprocess.run([sys.executable, str(KIT / "skills" / "kit-health" / "kit-health.py"), "--sweep-scratch"],
+                           env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("orphan pr-review bundle", r.stdout)
+        self.assertFalse(self.bundle.exists())
+
+    @unittest.skipUnless(shutil.which("bash"), "bash needed")
+    def test_zombie_sweep_kill_removes_the_orphan_bundle(self):
+        r = subprocess.run(["bash", str(KIT / "skills" / "session-register" / "zombie-sweep.sh"), "--kill"],
+                           env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("owner process", r.stdout)
+        self.assertFalse(self.bundle.exists())
+        # list mode never deletes
+        self.bundle.mkdir(parents=True)
+        subprocess.run(["bash", str(KIT / "skills" / "session-register" / "zombie-sweep.sh")],
+                       env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertTrue(self.bundle.exists())
 
 
 if __name__ == "__main__":

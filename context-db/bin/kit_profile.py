@@ -671,33 +671,69 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-def _newest_mtime(path: Path, depth: int = 3) -> float:
-    """The newest mtime among `path` and the directories under it down to `depth` levels (the
-    `<repo>/<pr>` snapshot dirs change when a bundle is rewritten; the top dir alone does not)."""
-    newest = os.lstat(path).st_mtime
-    if depth <= 0:
-        return newest
+def _newest_mtime(path: Path) -> float:
+    """The newest modification time of `path` and of every file and directory under it (symlinks not followed). A
+    file's mtime counts, not only a directory's: rewriting `triage.json` in place moves the file and not its dir."""
+    newest = 0.0
+    for dirpath, dirs, files in os.walk(path, followlinks=False):
+        for n in [*dirs, *files]:
+            try:
+                newest = max(newest, os.lstat(os.path.join(dirpath, n)).st_mtime)
+            except OSError:
+                continue
     try:
-        with os.scandir(path) as it:
-            for e in it:
-                if e.is_dir(follow_symlinks=False):
-                    newest = max(newest, _newest_mtime(Path(e.path), depth - 1))
+        newest = max(newest, os.lstat(path).st_mtime)
     except OSError:
         pass
     return newest
 
 
+def _scratch_owner_row_live(d: Path) -> bool:
+    """True when the session whose scratch dir is `d` still has a registry row that is not ended: the name comes from
+    the dir's `session-name` file, else from a live row whose `session_id` (made filename-safe the way `scratch()`
+    keys its dir) is the dir's name. No row, no store or an unreadable one reads as not live (the age rule then
+    decides), so a missing registry never keeps a bundle forever."""
+    try:
+        sess = context_root() / "sessions"
+        if not sess.is_dir():
+            return False
+        names = []
+        try:
+            names.append((d / "session-name").read_text(encoding="utf-8").strip())
+        except OSError:
+            pass
+        rows = [sess / f"{n}.md" for n in names if re.fullmatch(r"[A-Za-z0-9][\w.-]{0,63}", n)]
+        rows += sorted(sess.glob("*.md"))
+        for f in rows:
+            try:
+                head = f.read_text(encoding="utf-8", errors="replace").split("\n---", 2)[0]
+            except OSError:
+                continue
+            sid = re.search(r"^session_id:\s*[\"']?([^\"'\n]+)", head, re.M)
+            st = re.search(r"^status:\s*[\"']?([^\"'\s]+)", head, re.M)
+            mine = f.stem in names or (sid and re.sub(r"[^\w.-]", "_", sid.group(1).strip()) == d.name)
+            if mine:
+                return (st.group(1) if st else "unknown") != "ended"
+    except (OSError, ValueError):
+        return False
+    return False
+
+
 def sweep_orphan_pr_review(root: Path | None = None, max_age_hours: float = 24, now: float | None = None,
-                           skip: Path | None = None) -> list[tuple[Path, int, str]]:
-    """Remove the `pr-review/` subtree of every session scratch dir under the per-user root whose owner is gone: a
-    `pid-<n>` dir whose process no longer runs, or any dir whose `pr-review/` tree has not changed in
-    `max_age_hours` (default 24). Only the `pr-review` subtree goes — `next.md`, `session-name` and the rest of the
-    session dir stay. A symlinked root, session dir or subtree, the `skip` dir (this session's own) and the shared
-    `uid-<uid>` dir (no owner to test: age only) are never followed. Returns (subtree, bytes freed, why) per removal;
-    [] when `root` is None (a fixed scratch dir: nothing shared to sweep) or missing."""
+                           skip: Path | None = None, owner_live=None) -> list[tuple[Path, int, str]]:
+    """Remove the `pr-review/` subtree of a session scratch dir under the per-user root whose owner is gone. Only the
+    `pr-review` subtree goes — `next.md`, `session-name` and the rest of the session dir stay. A live owner always
+    keeps its bundle, whatever its age: a `pid-<n>` dir whose process runs, and a session-id dir whose registry row
+    is not ended (`owner_live(dir) -> bool`, default `_scratch_owner_row_live`). The rest goes when the owner is a
+    `pid-<n>` process that is gone, or when nothing — no file or directory under `pr-review/`, by modification
+    time — changed in `max_age_hours` (default 24). The shared `uid-<uid>` dir has no owner to test: age only.
+    A symlinked root, session dir or subtree and the `skip` dir (this session's own) are never touched. Returns
+    (subtree, bytes freed, why) per removal; [] when `root` is None (a fixed scratch dir: nothing shared to sweep)
+    or missing."""
     root = session_scratch_root() if root is None else root
     if root is None or not root.is_dir() or root.is_symlink():
         return []
+    owner_live = _scratch_owner_row_live if owner_live is None else owner_live
     now = time.time() if now is None else now
     done: list[tuple[Path, int, str]] = []
     for d in sorted(root.iterdir()):
@@ -708,12 +744,16 @@ def sweep_orphan_pr_review(root: Path | None = None, max_age_hours: float = 24, 
             if target.is_symlink() or not target.is_dir():
                 continue
             m = re.fullmatch(r"pid-(\d+)", d.name)
-            if m and not _pid_alive(int(m.group(1))):
+            if m:
+                if _pid_alive(int(m.group(1))):
+                    continue
                 why = f"owner process {m.group(1)} is gone"
-            elif now - _newest_mtime(target) > max_age_hours * 3600:
-                why = f"older than {max_age_hours:g} hours"
             else:
-                continue
+                if d.name != f"uid-{os.getuid()}" and owner_live(d):
+                    continue
+                if now - _newest_mtime(target) <= max_age_hours * 3600:
+                    continue
+                why = f"older than {max_age_hours:g} hours"
             freed = tree_bytes(target)
             shutil.rmtree(target)
             done.append((target, freed, why))

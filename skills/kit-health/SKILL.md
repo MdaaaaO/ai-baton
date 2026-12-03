@@ -38,7 +38,7 @@ A run proves the kit is sound (frontmatter, no environment value in a kit file, 
    anchored `path:value` regex to `skills/kit-health/allow.txt` with a `# reason`; a stale unit is accepted
    by bumping `metadata.reviewed` after re-reading it). A leak's Fix: `kb.py set …`, then the skill
    reads it back. § 4's "ended session(s) left … of scratch" warning: Fix is
-   `python3 $BATON/skills/kit-health/kit-health.py --sweep-scratch` (removes only the listed ended sessions' scratch dirs, plus the `pr-review/` bundles of other sessions whose owner process is gone or that nothing touched for 24 hours);
+   `python3 $BATON/skills/kit-health/kit-health.py --sweep-scratch` (removes only the listed ended sessions' scratch dirs, plus the `pr-review/` bundles of other sessions whose owner process is gone or whose files nothing modified for 24 hours; a live session's bundle stays);
    § 4's "ended session(s) still run a claude process" warning: Fix is
    `bash $BATON/skills/session-register/zombie-sweep.sh --kill` (SIGTERM to the listed owners only; their heartbeats end the rows);
    § 4's "auto-memory over budget": Fix is `/memory-prune` (its own carousel, archive first). A Fix that touches a skill bumps `metadata.version` + `metadata.updated`. **Every edit to a kit
