@@ -31,6 +31,7 @@ it at session start (`docs/context-sync.md`, the `context.sync` config key).
 │   ├── reference/environment.md  # this environment's prose: domains, capabilities, conventions, rules, repo map
 │   ├── memory/              #   harness auto-memory (symlinked from ~/.claude/projects/<slug>/memory)
 │   ├── state/pr-review/     #   pr-scan / pr-review config.json, ledger.jsonl, .submitted/
+│   ├── state/drafts.ndjson  #   the chat-draft ledger (drafts.py): open and closed drafts, one record a line
 │   ├── state/mission-control/ #   the mission-control page build — local, self-ignored by its own .gitignore
 │   └── state/sign-queue/    #   the sign-queue's own runtime jobs + logs (skills/sign-queue/ ships the scripts only)
 ├── CLAUDE.md                # your preamble + `@.claude/WORKSPACE.md` (clone only) + `@.context/reference/environment.md` — NOT in this repo

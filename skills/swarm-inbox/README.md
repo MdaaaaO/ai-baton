@@ -9,7 +9,7 @@ events, due watches and, where `systems.slack` is true, the chat threads of pend
 **Item:** `ITEM <kind> <scope> src=<source> ref=<ref> at=<utc> "<gist>"`, the gist one line of 120 characters at most, except a `line` item, which keeps the swarm line byte for byte.
 Kinds: `line` (a swarm line, byte for byte: `swarm.py apply` takes it as it stands), `delta` (a human comment that adds scope: it waits for a go), `decision` (a human
 question: it goes to the digest's Decisions), `comment`, `pr-event`, `watch`, `chat`, and `draft-sent`, `draft-edited`,
-`draft-pending`, `draft-gone` (a chat draft read back as sent, sent with edits, still pending, or deleted). Bot comments are dropped.
+`draft-pending`, `draft-gone` (a chat draft read back as sent, sent with edits, still pending, or deleted by the user's word). Bot comments are dropped.
 
 **Needs:** nothing for the core. The chat tier needs `systems.slack`.
 

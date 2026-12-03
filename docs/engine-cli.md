@@ -1604,3 +1604,18 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
 ```
+
+## `drafts.py`
+
+```text
+usage: drafts.py [-h] {add,asked,open,close} ...
+
+drafts.py — the ledger of chat drafts: one file of records,
+`<store>/state/drafts.ndjson`.
+
+positional arguments:
+  {add,asked,open,close}
+
+options:
+  -h, --help            show this help message and exit
+```

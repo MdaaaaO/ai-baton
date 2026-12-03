@@ -9,7 +9,7 @@ must never see and prints one line per item:
 kinds: line (a swarm grammar line, byte for byte: the quotes inside stay, the tick applies it; every other kind is
 capped at 120 characters), delta (a human comment that adds scope), decision (a human question),
 comment (any other human comment), pr-event, watch (a ledger watch that is due), chat, draft-sent, draft-edited,
-draft-pending, draft-gone (a draft deleted from the thread). A STOP or HOLD line sorts first, then oldest first. `NO-OP` when there is nothing.
+draft-pending, draft-gone (the user said the draft is gone: src=user, else refused). A STOP or HOLD line sorts first, then oldest first. `NO-OP` when there is nothing.
 
 Usage:
   inbox.py local <key> [--now <iso>]       unread lines of orchestrator/in.ndjson and every worker's out.ndjson (past the
@@ -23,16 +23,16 @@ Usage:
                                            moves that time to --at, never back (state/swarm/<key>/inbox.json), with the ids
                                            read at exactly that time; the main session runs it, the fork never does
   inbox.py chat <key>                      with `systems.slack` false: one line, `swarm-inbox: chat tier not applicable here`
-                                           and exit 0; else one `DRAFT-OPEN` line per draft not yet read back
+                                           and exit 0; else one `DRAFT-OPEN` line per open draft of that key
   inbox.py normalize [-]                   a JSON list of raw items on stdin (kind, scope, src, ref, at, gist, author,
                                            author_type) to ITEM lines: drops a bot (type, `[bot]` login or a configured bot) and the swarm's own
                                            digest comments, collapses a gist to one line of 120 characters at most (a `line` item is kept as it is)
-  inbox.py draft-add --key <key> --channel <c> --thread <ts> --draft-id <id> --gist <text>
+  inbox.py draft-add --key <key> --channel <c> [--thread <ts>] --draft-id <id> --gist <text> [--to <who>] [--about <ref>]
   inbox.py draft-close --key <key> <draft-id> --outcome sent|sent-edited|gone
-                                           the two writers of `state/swarm/<key>/drafts.ndjson`; the main session runs them,
+                                           the two writers; both go through `context-db/bin/drafts.py` (the ledger `state/drafts.ndjson`), with the key. The main session runs them,
                                            the fork never does
 
-The read marks move with `mark` (to what the sweep read); the ACK stays with `swarm_msg.py ack`. Exit codes: 0 ok; 2 bad usage. Stdlib only.
+The read marks move with `mark` (to what the sweep read); the ACK stays with `swarm_msg.py ack`. Exit codes: 0 ok; 2 bad usage, or a draft ledger that cannot be read or written. Stdlib only.
 """
 from __future__ import annotations
 import argparse
@@ -43,6 +43,7 @@ import sys
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "context-db", "bin"))
+import drafts  # noqa: E402
 import fsutil  # noqa: E402
 import kit_profile as profile  # noqa: E402
 import swarm  # noqa: E402
@@ -126,20 +127,6 @@ def local_items(key: str, now: datetime, offsets: dict | None = None) -> list[di
     return order(out)
 
 
-def drafts_path(key: str):
-    return swarm_msg.swarm_dir(key) / "drafts.ndjson"
-
-
-def open_drafts(key: str) -> list[dict]:
-    opened: dict[str, dict] = {}
-    for r in swarm_msg.read_records(drafts_path(key)):
-        if r.get("event") == "open":
-            opened[r["draft_id"]] = r
-        elif r.get("event") == "close":
-            opened.pop(r.get("draft_id"), None)
-    return list(opened.values())
-
-
 def cmd_local(a) -> int:
     now = swarm.parse_time(a.now) if a.now else datetime.now(timezone.utc)
     offsets: dict[str, int] = {}
@@ -221,10 +208,10 @@ def cmd_chat(a) -> int:
     if profile.get("systems.slack") is not True:
         print(CHAT_OFF)
         return 0
-    drafts = open_drafts(a.key)
-    for d in drafts:
-        print(f'DRAFT-OPEN draft={d["draft_id"]} channel={d["channel"]} thread={d["thread_ts"]} at={d["at"]} "{one_line(d["gist"])}"')
-    if not drafts:
+    ds = drafts.open_drafts(a.key, migrate=False, merge_old=True)  # read-only: the fork never writes
+    for d in ds:
+        print(f'DRAFT-OPEN draft={d["draft_id"]} channel={d["channel"]} thread={d.get("thread") or "-"} at={d["created"]} "{one_line(d["gist"])}"')
+    if not ds:
         print("NO-DRAFTS")
     return 0
 
@@ -245,6 +232,10 @@ def cmd_normalize(a) -> int:
         if not isinstance(raw, dict) or raw.get("kind") not in KINDS:
             print(f"inbox: dropped a raw item with kind {raw.get('kind') if isinstance(raw, dict) else raw!r}", file=sys.stderr)
             continue
+        if raw["kind"] == "draft-gone" and raw.get("src") != "user":
+            print(f"inbox: dropped a draft-gone item (ref {raw.get('ref')!r}): it needs src=user, the user's own word; "
+                  "a thread read cannot show an unsent draft gone", file=sys.stderr)
+            continue
         if is_bot(raw, bots):
             continue
         items.append(item(raw["kind"], str(raw.get("scope") or "-"), str(raw.get("src") or "-"), str(raw.get("ref") or "-"),
@@ -255,26 +246,18 @@ def cmd_normalize(a) -> int:
 
 
 def cmd_draft_add(a) -> int:
-    rec = {"event": "open", "draft_id": a.draft_id, "channel": a.channel, "thread_ts": a.thread,
-           "gist": one_line(a.gist), "at": swarm.now_iso()}
-    path = drafts_path(a.key)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with fsutil.locked(str(path)):
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    print(f"draft {a.draft_id} recorded")
+    written, did = drafts.add(a.channel, a.thread, a.draft_id, a.gist, a.to, a.about, a.key, a.session)
+    print(f"draft {did} recorded" if written else (did if did.startswith("id ") else f"exists {did}"))
     return 0
 
 
 def cmd_draft_close(a) -> int:
-    if a.draft_id not in {d["draft_id"] for d in open_drafts(a.key)}:
+    if drafts.close(a.draft_id, a.outcome, a.key):
+        print(f"draft {a.draft_id} closed: {a.outcome}")
+    elif any(d["draft_id"] == a.draft_id and d.get("key") != a.key for d in drafts.open_drafts()):
+        print(f"no change: draft {a.draft_id} is open under another key")
+    else:
         print(f"no change: draft {a.draft_id} is not open")
-        return 0
-    path = drafts_path(a.key)
-    with fsutil.locked(str(path)):
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps({"event": "close", "draft_id": a.draft_id, "outcome": a.outcome, "at": swarm.now_iso()}) + "\n")
-    print(f"draft {a.draft_id} closed: {a.outcome}")
     return 0
 
 
@@ -307,9 +290,12 @@ def main(argv: list[str]) -> int:
     s = sub.add_parser("draft-add")
     s.add_argument("--key", required=True)
     s.add_argument("--channel", required=True)
-    s.add_argument("--thread", required=True)
+    s.add_argument("--thread", default="")
     s.add_argument("--draft-id", required=True)
     s.add_argument("--gist", required=True)
+    s.add_argument("--to", default="")
+    s.add_argument("--about", default="")
+    s.add_argument("--session", default="")
     s.set_defaults(fn=cmd_draft_add)
     s = sub.add_parser("draft-close")
     s.add_argument("--key", required=True)
@@ -319,7 +305,7 @@ def main(argv: list[str]) -> int:
     a = p.parse_args(argv)
     try:
         return a.fn(a)
-    except (swarm_msg.MsgError, swarm.SwarmError) as e:
+    except (swarm_msg.MsgError, swarm.SwarmError, drafts.DraftsError, OSError) as e:
         print(f"inbox: {e}", file=sys.stderr)
         return 2
 

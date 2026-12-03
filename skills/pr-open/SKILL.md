@@ -2,7 +2,7 @@
 name: pr-open
 description: "Checklist for opening a PR: sizing gate, commit and push (sign-queue where signed), body with the diagram set, ## For the operator and ## Verified, text and length checks, labels, reviewers, pr-watch, tracker link, Slack review draft where enabled. Use when writing a PR body and right after `gh pr create`."
 metadata:
-  version: "46"
+  version: "47"
   updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "slack.review-venue,slack.channel,github.review_bot,github.owner_teams,tracker.kind,tracker.mcp_tools.edit,tracker.url_template"
@@ -67,8 +67,8 @@ environment has Slack (`systems.slack`); everything else holds in every environm
    skip the step and say so in one line ("no Slack in this environment — reviewer request on GitHub is the ask").
    Channel = `slack.repo_channels.<owner/repo>` (the env fact `slack.review-venue <owner/repo>`); no entry →
    `/env-init slack.review-venue <owner/repo>` (never type a channel id from memory). Create the draft through
-   `slack-draft`; the user reviews and sends it. **A draft already pending for the same channel gets updated,
-   never duplicated.** Shape and routing: `reference/slack-review-request.md`.
+   `slack-draft`; the user reviews and sends it. Run `python3 $BATON/context-db/bin/drafts.py asked --to <who> --about <ref>` first: no second draft for
+   a pending one, and the tool cannot update it, so say what the user changes (`slack-draft` § 1, § 3). Shape: `reference/slack-review-request.md`.
 7. **Tell the user** in one line: PR link + labels + where the ask went ("review-request draft is in
    #<channel>" or "reviewers requested: …") + the resolved Sizing line from step 0 when a ticket was sized
    ("sizing: `sonnet`, delegate") + step 1's `LENGTH:` line (`LENGTH: over (<n> words, budget <m>)` when over)

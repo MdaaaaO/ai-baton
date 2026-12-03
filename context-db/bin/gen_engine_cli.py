@@ -67,6 +67,7 @@ TOOLS = (
     "gates.py",
     "swarm_msg.py",
     "swarm_budget.py",
+    "drafts.py",
 )
 # Tools without an argument parser: listed by docstring, never executed (running them would do their job, not print
 # help — gen_eval_rules.py would rewrite the eval prompts; transcripts.py and leak_shapes.py are importable

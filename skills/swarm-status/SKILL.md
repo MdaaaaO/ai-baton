@@ -2,8 +2,8 @@
 name: swarm-status
 description: "Posts the swarm digest: what changed in shipped, blocked, decisions open, spend, stalls, next, plus the operator lines, when the ledger changed after swarm.digest_hours and at each wave end. Use when the swarm tick reaches its digest step."
 metadata:
-  version: "4"
-  updated: "2026-12-02"
+  version: "6"
+  updated: "2026-12-03"
   reviewed: "2026-11-05"
 argument-hint: "<epic key> [--wave-end]"
 ---
@@ -27,8 +27,10 @@ Run by the orchestrator at `swarm-run`'s digest step, in the main session. `due`
    with `ctx_log`: the headline, without the marker. The context doc keeps dated one-liners, not the text.
 4. Where `systems.slack` is true, draft the chat form (skill `slack-draft`): `python3 $S/digest.py render <key> --chat` → the headline,
    the Blocked and Decisions open lines, `Do differently:` and a link to the epic; 8 lines at most (past that the section lines give way
-   to a `+<n> more` line with the link; the headline and `Do differently:` stay), every key and PR a link, no marker. Record the draft:
-   `python3 $BATON/skills/swarm-inbox/scripts/inbox.py draft-add --key <key> --channel <c> --thread <t> --draft-id <id> --gist "swarm digest"`.
+   to a `+<n> more` line with the link; the headline and `Do differently:` stay), every key and PR a link, no marker. Before creating, run `python3 $BATON/context-db/bin/drafts.py open --key <key>`: a draft still open in that thread is not
+   doubled, so tell the user in one line what to change in it (`slack-draft` § 1) and create nothing. Record a new draft:
+   `python3 $BATON/skills/swarm-inbox/scripts/inbox.py draft-add --key <key> --channel <c> --thread <t> --draft-id <id> --gist "swarm digest"`;
+   its `exists <id>` or `id <id> is already open …` output (nothing written) means a draft was open after all: the same one-line tell, no second draft.
    With slack false this step is one line and nothing else: `chat tier not applicable here`.
 5. `python3 $S/digest.py posted <key> < $CTX/digest.txt` stores the time, the text and the facts `render` printed for that text (the lines of each section,
    without stall minutes and spend figures), so a row that landed after the render is still to be reported in the ledger directory; the next `due`, `render` and the mission-control swarm panel read
