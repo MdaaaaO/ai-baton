@@ -12,7 +12,7 @@ session keeps only the result. This holds for reading and for **writing code** �
 | A wide read (a directory, a log, a transcript, a long thread) | one read-only subagent; keep its conclusion | the decision it informs |
 | A queue of ≥ 2 independent tickets | one **background** worker per ticket, in parallel | reviewing each diff, the PR, threads, merges, the registry |
 | A review event on your PR (a watch line) | `pr-event-brief` (forked) | the action it recommends |
-| Review findings to fix on an open PR | one worker per PR (fix, test, push, reply, resolve) | a finding that needs a design decision |
+| Review findings to fix on an open PR | one worker per PR (fix, test, push, reply and resolve through `skills/pr-watch/reply.sh`, `skills/pr-watch/reference/rules.md` § Replies) | a finding that needs a design decision |
 | A single small fix you already have the context for | nothing — delegating would cost more than it saves | all of it |
 
 Tickets are *independent* when they touch different files. Two tickets on the same file go to one worker, in sequence,
@@ -88,7 +88,7 @@ agent restates them. A worker outside a swarm gets the same list in its prompt.
    `review_gate.py --base origin/main` is OK after the last commit. Where `systems.signed_commits` is true, commit and
    push go through the sign-queue, and `READY` waits until the branch is on the remote.
 7. **Stop line:** never open a PR, comment, merge, post to the tracker or record a pass (review-thread workers reply and
-   resolve on the PR they were given, nothing else). The orchestrator opens the draft PR from the worker's body file.
+   resolve on the PR they were given, through `skills/pr-watch/reply.sh` and its `reference/rules.md` § Replies, nothing else). The orchestrator opens the draft PR from the worker's body file.
    On `STOP`, finish nothing new, push, and report `BLOCKED <ticket> stop <who> ran="…"`. Never block on a human while
    holding a lease: send `DECISION` and an `Assumed:` line for the default taken.
 8. **Budget (a swarm worker):** the assignment carries four caps: `spend_usd`, `forks`, `minutes` and `split_turns`
