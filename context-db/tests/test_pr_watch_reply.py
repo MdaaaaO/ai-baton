@@ -21,21 +21,26 @@ FOOTER = "session `tester-1`"
 GH_STUB = r"""#!/bin/bash
 echo "$*" >> "$STUB_LOG"
 [ "$1" = api ] || { echo "stub gh: unexpected call: $*" >&2; exit 9; }
-q=""; bodyfile=""
+q=""; bodyfile=""; path=""
 shift
 while [ $# -gt 0 ]; do
   case "$1" in
     -f) case "$2" in query=*) q=${2#query=} ;; esac; shift 2 ;;
-    -F) case "$2" in b=@*) bodyfile=${2#b=@} ;; esac; shift 2 ;;
-    *) shift ;;
+    -F) case "$2" in b=@*) bodyfile=${2#b=@} ;; body=@*) bodyfile=${2#body=@} ;; esac; shift 2 ;;
+    --jq|--paginate) [ "$1" = --jq ] && shift; shift ;;
+    *) [ -z "$path" ] && path=$1; shift ;;
   esac
 done
+case "$path" in
+  repos/o/r/issues/7/comments\?*) printf '%s\n' "$STUB_ISSUE_LOGINS"; exit 0 ;;
+  repos/o/r/issues/7/comments) cp "$bodyfile" "$STUB_POSTED"; echo "https://example.test/o/r/pull/7#issuecomment-1"; exit 0 ;;
+esac
 case "$q" in
   *addPullRequestReviewThreadReply*) cp "$bodyfile" "$STUB_POSTED"; echo "https://example.test/o/r/pull/7#discussion_r1"; exit 0 ;;
   *resolveReviewThread*) echo resolved >> "$STUB_LOG"; exit 0 ;;
-  *PullRequestReviewThread*) printf '%s\n' "$STUB_THREAD_TSV"; exit 0 ;;
+  *PullRequestReviewThread*) printf '%s\n%s\n' "$STUB_RESOLVED" "$STUB_LAST"; exit 0 ;;
 esac
-echo "stub gh: unhandled query" >&2; exit 9
+echo "stub gh: unhandled call" >&2; exit 9
 """
 
 
@@ -60,21 +65,30 @@ class ReplyStub(unittest.TestCase):
         self.log = self.tmp / "gh.log"
         self.posted = self.tmp / "posted.txt"
 
-    def run_reply(self, body: str, *, last: str = "reviewer", flags=(), root: str = "reviewer", session: bool = True):
+    def run_reply(self, body: str | None, *, last: str = "reviewer", flags=(), session: bool = True,
+                  me: str = "tester", resolved: bool = False, comment: bool = False, issue_logins: str = "reviewer"):
         (self.scratch / "session-name").unlink(missing_ok=True)
         if session:
             (self.scratch / "session-name").write_text("tester-1\n")
-        bodyf = self.tmp / "body.txt"
-        bodyf.write_text(body)
         env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "WORKSPACE_GITHUB_LOGIN")}
         env.update(
             PATH=f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
             CONTEXT_ROOT=str(self.tmp / "ws" / ".context"),
             STUB_LOG=str(self.log), STUB_POSTED=str(self.posted),
-            STUB_THREAD_TSV=f"false\t{root}\t{last}\thttps://example.test/c/9",
-            PR_WATCH_SELF="tester", KIT_SCRATCH=str(self.scratch), TMPDIR=str(self.tmp),
+            STUB_RESOLVED="true" if resolved else "false", STUB_LAST=last, STUB_ISSUE_LOGINS=issue_logins,
+            PR_WATCH_SELF=me, KIT_SCRATCH=str(self.scratch), TMPDIR=str(self.tmp),
         )
-        return subprocess.run(["bash", str(SCRIPT), "o/r", "7", "PRRT_x", str(bodyf), *flags],
+        args = ["o/r", "7"]
+        if body is not None:
+            bodyf = self.tmp / "body.txt"
+            bodyf.write_text(body)
+        if comment:
+            args += ["--comment", str(bodyf)]
+        elif body is not None:
+            args += ["PRRT_x", str(bodyf)]
+        else:
+            args += ["PRRT_x"]
+        return subprocess.run(["bash", str(SCRIPT), *args, *flags],
                               env=env, capture_output=True, text=True, timeout=60)
 
     def calls(self) -> str:
@@ -128,6 +142,73 @@ class ReplyStub(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stderr)
         self.assertFalse(self.posted.exists())
 
+    def test_resolve_only_posts_nothing_and_resolves(self):
+        r = self.run_reply(None, last="tester", flags=("--resolve-only",))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self.posted.exists())
+        self.assertIn("resolved", self.calls())
+
+    def test_resolve_only_on_resolved_thread_is_a_noop(self):
+        r = self.run_reply(None, flags=("--resolve-only",), resolved=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("resolveReviewThread", self.calls())
+
+    def test_null_last_author_is_not_ours(self):
+        r = self.run_reply("Fixed in abc1234.", last="")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.posted.exists())
+
+    def test_login_compare_is_case_insensitive_and_ignores_bot_suffix(self):
+        r = self.run_reply("Fixed in abc1234.", last="Tester", me="tester[bot]")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertFalse(self.posted.exists())
+
+    def test_refuses_empty_body(self):
+        r = self.run_reply("  \n\t\n")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("empty", r.stderr)
+        self.assertFalse(self.posted.exists())
+
+    def test_refuses_resolved_thread(self):
+        r = self.run_reply("Fixed in abc1234.", resolved=True)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertFalse(self.posted.exists())
+
+    def test_url_is_alone_on_stdout(self):
+        r = self.run_reply("Fixed in abc1234.")
+        self.assertEqual(r.stdout.strip(), "https://example.test/o/r/pull/7#discussion_r1")
+
+    def test_thread_id_is_a_string_never_a_file(self):
+        self.run_reply("Fixed in abc1234.")
+        self.assertIn("-f t=PRRT_x", self.calls())
+        self.assertNotIn("-F t=", self.calls())
+
+    def test_public_text_check_hit_refuses(self):
+        org = "acme" + "corp"  # assembled at run time: the file holds no environment-specific literal
+        (self.tmp / "ws" / ".context" / "reference" / "env" / "config.json").write_text(json.dumps({
+            "github": {"org": org, "review_bot": "", "sandbox_token_prefix": "", "bots": [], "display_names": {}},
+            "tracker": {"repos": [org + "/widgets" + "-app"]}}))
+        r = self.run_reply(f"Fixed in abc1234, see {org}/widgets-app.")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("public-text-check hits", r.stderr)
+        self.assertFalse(self.posted.exists())
+        self.assertNotIn("addPullRequestReviewThreadReply", self.calls())
+
+    def test_comment_mode_refuses_when_last_is_ours_and_posts_otherwise(self):
+        r = self.run_reply("Fixed in abc1234.", comment=True, issue_logins="reviewer\ntester")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertFalse(self.posted.exists())
+        r = self.run_reply("Fixed in abc1234.", comment=True, issue_logins="tester\nreviewer")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.posted.read_text().rstrip("\n").split("\n")[-1], FOOTER)
+        self.assertEqual(r.stdout.strip(), "https://example.test/o/r/pull/7#issuecomment-1")
+        r = self.run_reply("Fixed in abc1234.", comment=True, issue_logins="tester", flags=("--again",))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_comment_mode_refuses_long_body(self):
+        r = self.run_reply(" ".join(["w"] * 61), comment=True)
+        self.assertEqual(r.returncode, 1, r.stderr)
+
 
 class BriefTemplate(unittest.TestCase):
     def setUp(self):
@@ -140,6 +221,10 @@ class BriefTemplate(unittest.TestCase):
 
     def test_comments_line_in_template(self):
         self.assertRegex(self.template, r"(?m)^COMMENTS: ")
+
+    def test_resolve_action_for_approved_ours_last(self):
+        action = next(l for l in self.template.splitlines() if l.startswith("ACTION:"))
+        self.assertRegex(action, r"(?<!\+)\bRESOLVE\b")
 
     def test_reply_action_in_template(self):
         action = next(l for l in self.template.splitlines() if l.startswith("ACTION:"))

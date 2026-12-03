@@ -3,7 +3,7 @@ name: pr-event-brief
 description: "Forked triage of one pr-watch event: reads reviews, threads, checks and mergeability; returns a ≤10-line brief with one ACTION. Invoke when a pr-watch Monitor emits an actionable event line."
 metadata:
   version: "19"
-  updated: "2026-12-02"
+  updated: "2026-12-03"
   reviewed: "2026-11-04"
   facts: "github.review_bot"
 argument-hint: <owner/repo> <pr_number> "<event line>"
@@ -96,7 +96,7 @@ THREADS: <k unresolved> — <id by login: gist [(ours last)]> ; …
 COMMENTS: <id by login: gist ; …> | none   (a person's top-level comments with no answer)
 HUMANS: <login STATE, …> | none
 DIAGRAMS: <OK | DRIFT | NO MARKER>
-ACTION: <REPLY+RESOLVE | FIX+PUSH | RE-REQUEST-BOT | UPDATE-BRANCH | REPLY | MERGE | WAIT(<who/what>) | INVESTIGATE-CHECK | REDRAW>
+ACTION: <REPLY+RESOLVE | RESOLVE | FIX+PUSH | RE-REQUEST-BOT | UPDATE-BRANCH | REPLY | MERGE | WAIT(<who/what>) | INVESTIGATE-CHECK | REDRAW>
 WHY: <one sentence, the single decisive fact>
 ```
 
@@ -116,12 +116,13 @@ unresolved thread is bot-authored (when a bot-authored thread is open, this rule
 existing FIX+PUSH / REPLY+RESOLVE rules below decide instead, exactly as they would for a human thread);
 `REPLY+RESOLVE` when unresolved threads are the only gate, never for a thread marked `(ours last)` whose opener has not
 approved since (the `WAIT` rule below decides it: that thread is `WAIT(<opener>)`, a second reply is not the action);
-`REPLY` when `COMMENTS:` lists an unanswered top-level comment and no gate above is the more urgent one; `UPDATE-BRANCH` when `mergeable_state` is `behind`; `MERGE`
+`REPLY` when `COMMENTS:` lists an unanswered top-level comment (answered with `reply.sh --comment`) and no gate above is the more urgent one; `UPDATE-BRANCH` when `mergeable_state` is `behind`; `MERGE`
 when `reviewDecision` APPROVED + zero unresolved threads + `clean`, **and** (bot configured: 🟢 on the
 head) or (`BOT: n/a`: no bot condition at all); `WAIT(<login>)` when a
 named human must act — not when that human already approved after our reply (their APPROVED `submitted_at`
 from step 2 is later than our `last` reply's `createdAt` on each of their open threads, step 3): those threads
-are ours to close, so that is `REPLY+RESOLVE`; `INVESTIGATE-CHECK` for a real red check; `FIX+PUSH` when the bot or a human
+are ours to close, so that is `RESOLVE` for a thread marked `(ours last)` (our comment is already the last one: resolve
+only, no second reply) and `REPLY+RESOLVE` for any other; `INVESTIGATE-CHECK` for a real red check; `FIX+PUSH` when the bot or a human
 asked for a code change; `REDRAW` whenever `DIAGRAMS:` reads `DRIFT` on a real `HEAD MOVED` event —
 this overrides every other rule above for that event (`docs/diagrams.md`'s contract), and `WHY` then
 names the check's own `<old> → <new>` (or `<bad> → <new>` on a malformed marker) rather than a fresh

@@ -24,11 +24,14 @@
 
 ## Replies
 
-`reply.sh <o/r> <pr> <thread-id> <file> [--resolve] [--again]` posts a reply on your own PR and enforces these three rules.
+`bash $BATON/skills/pr-watch/reply.sh <o/r> <pr> <PRRT_id> <file> [--resolve] [--again]` replies in a review thread of your own PR;
+`… <o/r> <pr> --comment <file> [--again]` answers a top-level comment; `… <o/r> <pr> <PRRT_id> --resolve-only` resolves without posting.
 
-1. **In the thread, short.** Reply in the review thread, never as a new top-level comment. A fix is exactly `Fixed in <sha7>.`; anything else is an answer of two sentences at most (60 words; the script refuses more). Never restate the diff (no diff fence).
-2. **Never twice in a row.** When the thread's last comment is ours, do not reply again until someone answers; `reply.sh` refuses it unless `--again`. The brief marks such a thread `(ours last)`.
-3. **The footer closes it.** The script appends the session footer as the last line and runs `public-text-check` (the rule above) on the final text before posting; it prints the reply's URL. `--resolve` only where the resolve rule above allows it.
+1. **In the thread, short.** Answer a review thread in that thread (a top-level comment only with `--comment`, for a top-level comment). A fix is exactly `Fixed in <sha7>.`; anything else is an answer of two sentences at most. `reply.sh` refuses an empty body, one over 60 words and one with a diff fence: never restate the diff.
+2. **Never twice in a row.** When the last comment of the thread (of the PR's top-level comments, with `--comment`) is ours, do not reply until someone answers; `reply.sh` refuses it unless `--again`. The brief marks such a thread `(ours last)`. A thread whose opener approved after our reply gets `--resolve-only`, never a second reply.
+3. **The footer closes it.** The script appends the session footer as the last line and runs `public-text-check` (the rule above) on the final text before posting; it prints only the reply's URL on stdout. `--resolve` only where the resolve rule above allows it.
+
+Exits: 0 done; 1 refused (repeat, empty, long or diff body, resolved thread, `public-text-check` hits); 2 usage, unreadable body, no identity or footer (no registered session), a failed `gh` call; 3 `public-text-check` could not run. Nothing is posted on a non-zero exit.
 
 Source of truth for the scripts: this directory — whichever session improves them copies the change back here (no master session since 2026-09-12).
 
