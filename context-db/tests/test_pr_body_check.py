@@ -160,7 +160,7 @@ class PrBodyCheck(unittest.TestCase):
         self.assertIn("'7'", r.stderr)
 
     def test_allow_failed_passes_a_failed_run_and_is_refused_with_pr(self):
-        failed = GOOD.replace("- `make ci` → `Ran 10 tests OK`", "Command: `make ci`\nExit: `1`\n\n```\nboom\n```").replace(f"Head: `{HEAD}`\n", f"Head: `{HEAD}`\n")
+        failed = GOOD.replace("- `make ci` → `Ran 10 tests OK`", "Command: `make ci`\nExit: `1`\n\n```\nboom\n```")
         r = self.run_check(failed)
         self.assertEqual(r.returncode, 3, r.stdout)
         self.assertIn("FAILED EXIT 1", r.stdout)
@@ -179,13 +179,26 @@ class PrBodyCheck(unittest.TestCase):
         self.assertEqual(r.returncode, 3)
         self.assertIn("STALE", r.stdout)
 
-    def test_with_pr_exactly_one_head_line_is_required(self):
-        none = GOOD.replace(f"Head: `{HEAD}`\n", "")
-        r = self.run_check(none, "--pr", "o/r", "7")
-        self.assertEqual(r.returncode, 3, r.stdout)
-        self.assertIn("HEAD:", r.stdout)
+    def test_with_pr_two_head_lines_refuse_but_none_is_fine(self):
         two = GOOD.replace(f"Head: `{HEAD}`\n", f"Head: `{HEAD}`\nHead: `{HEAD}`\n")
-        self.assertEqual(self.run_check(two, "--pr", "o/r", "7").returncode, 3)
+        r = self.run_check(two, "--pr", "o/r", "7")
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("FIX HEAD:", r.stdout)
+        shape2 = GOOD.replace(f"Head: `{HEAD}`\n", "")  # `cmd` -> `output` lines, no declared command
+        self.assertEqual(self.run_check(shape2, "--pr", "o/r", "7").returncode, 0)
+        shape3 = shape2.replace("- `make ci` → `Ran 10 tests OK`", "Not verified locally: docs only")
+        r = self.run_check(shape3, "--pr", "o/r", "7")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_head_line_inside_a_tilde_fence_is_not_counted(self):
+        fenced = GOOD.replace(f"Head: `{HEAD}`\n", f"Head: `{HEAD}`\n~~~\nHead: `{HEAD}`\n~~~\n")
+        r = self.run_check(fenced, "--pr", "o/r", "7")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_an_empty_pr_head_is_could_not_check(self):
+        r = self.run_check(GOOD, "--pr", "o/r", "7", head="")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("could not read the PR head", r.stdout)
 
     def test_diagram_marker_drift_exits_3_and_a_lint_warning_stays_exit_0(self):
         r = self.run_check(GOOD.replace("facets=service", "facets=docs"), "--pr", "o/r", "7")

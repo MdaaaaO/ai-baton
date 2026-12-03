@@ -17,7 +17,7 @@ The length line and the diagram `LINT:` lines are warnings: they never change th
 must be clean before the PR goes ready: an operator-brief warning refuses (exit 3), though `operator_brief.py` itself only warns.
 
 `--allow-failed` is for the draft of a PR whose own verify command failed: it lets a non-zero `Exit:` pass, and is refused
-with `--pr` (the ready gate never allows a failed run). With `--pr` the body must carry exactly one `Head:` line.
+with `--pr` (the ready gate never allows a failed run). With `--pr` the `## Verified` section may carry at most one `Head:` line (none: no stale comparison).
 
 Exit codes: 0 ok (a length or lint warning may still print); 3 fix first (a rule or a sub-check refused);
             2 could not check (no file, no `gh`, an unreadable tracker kind, a sub-check that failed to run).
@@ -45,10 +45,10 @@ CLOSES_RE = re.compile(r"^(?:Closes|Refs)\s+(?:[\w.-]+/[\w.-]+)?#\d+\b")
 FENCE_RE = re.compile(r"^\s*([`~]{3,})")
 
 
-def run(cmd: list[str], stdout_only: bool = False) -> tuple[int, str]:
+def run(cmd: list[str], stdout_only: bool = False, env: dict | None = None) -> tuple[int, str]:
     """(exit code, stdout + stderr, or stdout alone) of a sub-command; 2 and a message when it cannot run or times out."""
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT, env=env)
     except subprocess.TimeoutExpired:
         return 2, f"{Path(cmd[1]).name if len(cmd) > 1 else cmd[0]} timed out after {TIMEOUT}s"
     except OSError as e:
@@ -176,8 +176,8 @@ def main(argv: list[str]) -> int:
         if a.pr:
             vcmd += ["--pr", a.pr[0], a.pr[1]]
             heads = head_line_count(body)
-            if heads != 1:
-                refuse(f"HEAD: with --pr the ## Verified section needs exactly one `Head:` line, found {heads}")
+            if heads > 1:
+                refuse(f"HEAD: the ## Verified section carries {heads} `Head:` lines; keep one (none is fine: no stale comparison)")
         rc, text = run(vcmd)
         if rc == 0:
             out.append("OK VERIFIED" + ("" if not text or text == "verified: ok" else f" ({text})"))
@@ -197,7 +197,7 @@ def main(argv: list[str]) -> int:
             else:
                 broke(f"DIAGRAMS: diagram-plan.py exit {rc}: {text}")
 
-            rc, text = run(["gh", "api", f"repos/{repo}/pulls/{n}", "--jq", "[.labels[].name] | length"])
+            rc, text = run(["gh", "api", f"repos/{repo}/pulls/{n}", "--jq", "[.labels[].name] | length"], env=verified.gh_env())
             if rc != 0 or not text.strip().isdigit():
                 broke(f"LABELS: gh exit {rc}: {text[:200]}")
             elif int(text.strip()) < 1:

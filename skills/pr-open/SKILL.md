@@ -72,7 +72,7 @@ environment has Slack (`systems.slack`); everything else holds in every environm
 
 `pr_body_check.py` runs before `gh pr create` (with `--allow-failed` only when the own verify command failed, § Verified step 1) and after every push this session makes, in the same turn (`verified.py run`,
 then `pr_body_check.py <file> --pr <o>/<r> <n>`). Exit 0 ok, 3 fix first, 2 could not check. The `pr-watch` head-move
-event is for someone else's push only. Rules and output: `reference/body-check.md`.
+event is for someone else's push only. On a draft whose own verify failed, `--pr` runs exit 3 on `FAILED EXIT` until it passes: expected. Rules and output: `reference/body-check.md`.
 
 ## Diagrams — the right set for this PR's content, derived from the diff
 
