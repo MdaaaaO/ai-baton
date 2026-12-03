@@ -652,6 +652,47 @@ class AutoCommentGate(ScanHarness, unittest.TestCase):
         self.assertTrue(row["auto_comment"]["eligible"], row["auto_comment"])
         self.assertIn(" pending_auto=1 ", r.stdout)
 
+    # --- the trivial auto-approve (A) path: the same uncertain head is never an A row either ---
+
+    def _scan_a_path(self, event: str, uncertain_head: str, head: str):
+        self.write_config(prios=[1], max_per_tick=2)
+        cfg = json.loads(self.state_dir.joinpath("config.json").read_text())
+        cfg["auto_approve"] = {"mode": "live", "bot_authors": [], "max_files": 10, "max_lines": 200}
+        self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
+        self.write_ledger([{"repo": REPO, "pr": 502, "head": uncertain_head, "status": "uncertain",
+                            "event": event, "ts": "2026-01-01T00:00:00Z"}])
+        env = self.env(
+            use_py_shim=True,
+            STUB_DIRECT_JSON=json.dumps([direct_entry(502, "alice", "2026-01-03T00:00:00Z")]),
+            STUB_PR_502_JSON=json.dumps(pr_json(502, "alice", head)),
+            STUB_REVIEWS_502_JSON="[]",
+        )
+        r = self.run_scan(env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r
+
+    def test_uncertain_approve_row_is_not_auto_approve_eligible(self):
+        head = "8" * 40
+        r = self._scan_a_path("APPROVE", head, head)
+        row = self.row(502)
+        self.assertFalse(row["auto"]["eligible"], row["auto"])
+        self.assertIn("uncertain", " ".join(row["auto"]["reasons"]))
+        self.assertIn(" auto=0 ", r.stdout)
+        self.assertEqual(row["auto_comment"]["reason"], "uncertain")
+
+    def test_uncertain_comment_row_is_not_auto_approve_eligible(self):
+        head = "8" * 40
+        r = self._scan_a_path("COMMENT", head, head)
+        row = self.row(502)
+        self.assertFalse(row["auto"]["eligible"], row["auto"])
+        self.assertIn(" auto=0 ", r.stdout)
+
+    def test_uncertain_row_on_an_older_head_leaves_the_new_head_auto_approve_eligible(self):
+        r = self._scan_a_path("APPROVE", "8" * 40, "9" * 40)
+        row = self.row(502)
+        self.assertTrue(row["auto"]["eligible"], row["auto"])
+        self.assertIn(" auto=1 ", r.stdout)
+
 
 def my_review(state: str, head: str, review_id: int) -> dict:
     return {"id": review_id, "user": {"login": ME}, "state": state, "body": "", "commit_id": head}

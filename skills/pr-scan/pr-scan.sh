@@ -319,6 +319,12 @@ while IFS= read -r row; do
   # ledger: every status ever recorded for THIS head (order-independent — no grep on serialised key order)
   lset=$(jq -c --arg repo "$repo" --argjson pr "$num" --arg h "$head" '[.[] | select(.repo==$repo and .pr==$pr and .head==$h)]' <<<"$LEDGER_JSON")
   has(){ jq -e --arg s "$1" 'map(.status) | index($s)' >/dev/null <<<"$lset"; }
+  # the one rule for "a post on this head ended uncertain" (submit-review.sh exit 7, any event): neither unattended path
+  # (A: auto-approve, C: auto-comment) starts again on it; it is read AFTER the enrichment cache entry was written, so the cache never holds it
+  post_uncertain=0; has uncertain && post_uncertain=1
+  if [ "$post_uncertain" = 1 ] && [ "$auto" != null ]; then
+    auto=$(jq -c '. + {eligible: false, transient: false, reasons: ["post uncertain on this head"]}' <<<"$auto")
+  fi
   lstatus=$(jq -r 'map(.status) | (if index("reviewed") then "reviewed" elif index("replied") then "replied" elif index("skipped") then "skipped" elif index("auto_approved") then "auto_approved" elif index("auto_approved_clean") then "auto_approved_clean" elif index("shadow_approve") then "shadow_approve" elif index("shadow_approve_clean") then "shadow_approve_clean" elif index("shadow_fallback") then "shadow_fallback" elif index("held") then "held" elif index("shadow_comment") then "shadow_comment" elif index("uncertain") then "uncertain" elif index("surfaced") then "surfaced" else "" end)' <<<"$lset")
   if [ "$my_head" = "$head" ] || has reviewed || has auto_commented; then
     vstate=$(jq -r '.state // ""' <<<"$mine_cur")
@@ -366,7 +372,7 @@ while IFS= read -r row; do
     elif [ "$kind" = "done" ]; then ac_reason="already reviewed"
     elif [ "$kind" = re_review ] && [ "$AUTOC_REREVIEW" != true ]; then ac_reason="re-review"
     elif has held; then ac_reason="held"
-    elif has uncertain; then ac_reason="uncertain"   # exit 7: the review may have landed; no runner posts again (row-state.py 5c)
+    elif [ "$post_uncertain" = 1 ]; then ac_reason="uncertain"   # exit 7: the review may have landed; no runner posts again (row-state.py 5c)
     elif in_list "$author" "$BOTS"; then ac_reason="bot author"
     elif ! jq -ne --argjson p "$prio_val" --argjson list "$AUTOC_PRIOS" '$list | index($p) != null' >/dev/null; then ac_reason="prio $prio_val not in auto_comment.prios"
     elif [ "$ac_count" -ge "$AUTOC_MAX" ]; then ac_reason="max_per_tick reached"
