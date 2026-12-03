@@ -38,7 +38,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-import outbound_lint  # same dir — the one outbound lint's shape lists (#799)
+import outbound_lint  # same dir — the one outbound lint's shape lists
 import commit_style  # same dir — the title / subject check pr-open uses
 import transcripts  # same dir — the shared transcript reader
 
@@ -55,7 +55,7 @@ DENIAL_RE = re.compile(
     r"|denied by (?:the )?(?:user|policy|rule|hook)|blocked by (?:a |the )?(?:hook|policy|rule|permission)"
     r"|hook (?:error|blocked)|pretooluse\S* .*?(?:denied|blocked)", re.I | re.S)
 FOOTER_RE = re.compile(r"session `[^`\n]+`")
-# the attribution pattern and the local-path shapes are outbound_lint.py's (#799): one list for every posting path and
+# the attribution pattern and the local-path shapes are outbound_lint.py's: one list for every posting path and
 # for this after-the-fact finder, so a shape the review lint refuses is the shape the retro reports
 ATTRIBUTION_RE = outbound_lint.ATTRIBUTION_RE
 LEAK_RE = outbound_lint.PATH_RE

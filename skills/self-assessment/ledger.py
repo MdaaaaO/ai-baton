@@ -31,7 +31,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "context-db" / "bin"))
 import kit_profile as profile  # noqa: E402
-from outbound_lint import PATH_RE as LOCAL_PATH_RE  # noqa: E402  the one local-path list (#799)
+from outbound_lint import PATH_RE as LOCAL_PATH_RE  # noqa: E402  the one local-path list
 
 TEMPLATE = HERE / "ledger-template.html"
 DATA_RE = re.compile(r'(<script id="data" type="application/json">)(.*?)(</script>)', re.S)
