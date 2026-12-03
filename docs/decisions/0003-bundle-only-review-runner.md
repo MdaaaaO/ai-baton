@@ -14,8 +14,8 @@ Proposed — the behaviour is implemented; the rationale waits on the owner's co
 `agents/review-runner.md`), not in the main session. `fetch-context.sh` first writes a bundle to a
 context directory (`$CTX`): `manifest.json`, `bundle.json`, `diff.patch` and per-file `diffs/<path>.patch`,
 `head/<path>` and `base/<path>` blobs, `kb-traps.md`, `threads.json`, `review_comments.json`,
-`issue_comments.json`. The runner is told to read only that bundle — `agents/review-runner.md` § Contract lists exactly
-four live reads allowed beyond it (a repo's own `CLAUDE.md`/`AGENTS.md` rules when the PR didn't touch
+`issue_comments.json`, `skipped.tsv` (touched files left out of `head/` and `base/`; their diffs stay). The runner is told to read only that bundle — `agents/review-runner.md` § Contract lists exactly
+five live reads allowed beyond it (one bounded read of a touched file that `skipped.tsv` lists, a repo's own `CLAUDE.md`/`AGENTS.md` rules when the PR didn't touch
 that file, a base blob for a path the PR didn't touch, one named file in an external repo for a
 convention claim, and a repo-wide `ref()`/exposures search) — never `git show`, CI-log polling, or a `gh
 api` call the bundle already answers. The trivial-PR path (`agents/auto-runner.md`) follows the same
@@ -47,10 +47,10 @@ returns a small fixed-shape summary; the diff, per-file patches and thread conte
   `Edit`/`NotebookEdit` are disallowed, no review output can reach GitHub (or the tracker) without first
   passing through the main session's user-approval walk — the approval step is the only path from a
   finding to something posted.
-- Because live reads are limited to four named, narrow cases, the runner's outside-the-bundle activity
+- Because live reads are limited to five named, narrow cases, the runner's outside-the-bundle activity
   stays bounded and auditable rather than open-ended, even when the bundle is missing something.
 - A consequence of never asking: any missing input the runner cannot resolve from the bundle or the
-  four exceptions is reported back (`NEEDS …`) rather than solved by prompting the user mid-run, so the
+  five exceptions is reported back (`NEEDS …`) rather than solved by prompting the user mid-run, so the
   runner completes in one pass or hands back cleanly.
 
 ## Sources

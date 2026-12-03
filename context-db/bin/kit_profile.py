@@ -64,6 +64,7 @@ Usage from shell:       python3 kit_profile.py                # environment name
                                                                #   from identity, the rest from github.* in the store; exit 1
                                                                #   + one stderr line per --need fact that is empty
                         python3 kit_profile.py scratch [--stable] [sub]  # scratch dir, created: per session (0700, $XDG_RUNTIME_DIR/ai-baton-kit/ or <tmp>/ai-baton-kit-<uid>/; KIT_SCRATCH overrides; exit 2 on a symlinked/foreign root), or --stable per user (survives logout)
+                        python3 kit_profile.py scratch --sweep-orphan-pr-review  # remove pr-review/ subtrees of dead owners (a gone pid-<n>; or no live recorded pid, no live registry row, and no file modified for 24 h); exit 2 on a bad scratch root
                         python3 kit_profile.py scratch --sweep-pr-review  # wind-down: remove this session's own pr-review/ scratch subtree only (next.md, session-name stay); exit 2 on a symlinked/escaping one
                         python3 kit_profile.py dir            # deprecated: always "" (kept for old callers)
 Exit: 0 ok · 1 the thing asked about is absent (`get` of an unset key — or, with `--nonempty`, one set to
@@ -80,6 +81,7 @@ import shlex
 import shutil
 import stat
 import sys
+import time
 
 MIN_PYTHON = (3, 9)  # zoneinfo (stdlib, imported below), Path.is_relative_to, str.removeprefix — the kit-wide floor
 
@@ -605,6 +607,21 @@ def scratch(sub: str | None = None, stable: bool = False) -> Path:
     if sub:
         base = base / sub
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if sub and re.split(r"[\\/]", sub)[0] == "pr-review" and job is None and "KIT_SCRATCH" not in os.environ and not stable:
+        # which workspace's registry owns this session: the orphan sweep looks the owner up there. It sits inside the
+        # `pr-review/` subtree it protects, so it goes with the bundle and the session dir holds no extra file.
+        top = base
+        while top.name != "pr-review" and top != top.parent:
+            top = top.parent
+        rec = top / "context-root"
+        if top.name == "pr-review" and is_live_store():   # a fixture or walkthrough store is never recorded
+            owner = _owning_pid()
+            want = str(context_root().resolve()) + "\n" + (f"{owner}\n" if owner else "")
+            try:
+                if not rec.exists() or rec.read_text(encoding="utf-8") != want:
+                    rec.write_text(want, encoding="utf-8")
+            except OSError:
+                pass
     return base
 
 
@@ -654,6 +671,128 @@ def sweep_pr_review() -> tuple[Path, int]:
     freed = tree_bytes(target)
     shutil.rmtree(target)
     return target, freed
+
+
+def _pid_alive(pid: int) -> bool:
+    """True when a process with this pid exists (a pid we may not signal still exists)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return True   # unsure: never read it as gone
+    return True
+
+
+def _newest_mtime(path: Path) -> float:
+    """The newest modification time of `path` and of every file and directory under it (symlinks not followed). A
+    file's mtime counts, not only a directory's: rewriting `triage.json` in place moves the file and not its dir."""
+    newest = 0.0
+    for dirpath, dirs, files in os.walk(path, followlinks=False):
+        for n in [*dirs, *files]:
+            try:
+                newest = max(newest, os.lstat(os.path.join(dirpath, n)).st_mtime)
+            except OSError:
+                continue
+    try:
+        newest = max(newest, os.lstat(path).st_mtime)
+    except OSError:
+        pass
+    return newest
+
+
+def _scratch_owner_row_live(d: Path) -> bool:
+    """True when the session whose scratch dir is `d` may still be running. `scratch()` records in the bundle tree
+    (`pr-review/context-root`) the live store of the session's workspace (the scratch root is shared by every workspace
+    of the user) and the owning claude pid. Order: that pid is alive -> keep; else the recorded store has a registry row
+    that is not ended -> keep; anything unreadable (record, store, row) -> keep. The row is found by the dir's `session-name` file, else by a row
+    whose `session_id` (made filename-safe the way `scratch()` keys its dir) is the dir's name. Anything that cannot
+    be read keeps the bundle (True). False (the age rule then decides) when the dir records no store (made before
+    this file existed, or only ever written under a fixture store), or the store was read and holds no live row."""
+    try:
+        lines = (d / "pr-review" / "context-root").read_text(encoding="utf-8").split("\n")
+    except FileNotFoundError:
+        return False
+    except (OSError, UnicodeDecodeError):
+        return True
+    rec = lines[0].strip()
+    if len(lines) > 1 and lines[1].strip().isdigit() and _pid_alive(int(lines[1].strip())):
+        return True   # the claude process that owns the session still runs, registered or not
+    if not rec:
+        return False
+    store = Path(rec)
+    sess = store / "sessions"
+    if not store.is_dir():
+        return True
+    try:
+        name = (d / "session-name").read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        name = ""
+    except (OSError, UnicodeDecodeError):
+        return True
+    if re.fullmatch(r"[A-Za-z0-9][\w.-]{0,63}", name):
+        return _session_row_live(name, store)
+    try:
+        rows = sorted(sess.glob("*.md"))
+    except OSError:
+        return True
+    for f in rows:
+        try:
+            text = f.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return True   # a row we cannot read may be this session's
+        fm = re.match(r"---\r?\n(.*?)\r?\n---", text, re.S)
+        sid = re.search(r"^session_id:[ \t]*[\"']?([^\"'\r\n]+)", fm.group(1), re.M) if fm else None
+        if sid and re.sub(r"[^\w.-]", "_", sid.group(1).strip()) == d.name:
+            return _row_text_live(text)
+    return False
+
+
+def sweep_orphan_pr_review(root: Path | None = None, max_age_hours: float = 24, now: float | None = None,
+                           skip: Path | None = None, owner_live=None) -> list[tuple[Path, int, str]]:
+    """Remove the `pr-review/` subtree of a session scratch dir under the per-user root whose owner is gone. Only the
+    `pr-review` subtree goes — `next.md`, `session-name` and the rest of the session dir stay. A live owner always
+    keeps its bundle, whatever its age: a `pid-<n>` dir whose process runs, and a session-id dir whose recorded
+    claude pid runs, else whose registry row is not ended in the store its dir recorded (`owner_live(dir) -> bool`,
+    default `_scratch_owner_row_live`; an unreadable record, store or row keeps the bundle; a dir with no recorded store — made before `scratch()` wrote
+    `pr-review/context-root` — has no owner to find and falls to the age rule). The rest goes when the owner is a
+    `pid-<n>` process that is gone, or when nothing — no file or directory under `pr-review/`, by modification
+    time — changed in `max_age_hours` (default 24). The shared `uid-<uid>` dir has no owner to test: age only.
+    A symlinked root, session dir or subtree and the `skip` dir (this session's own) are never touched. Returns
+    (subtree, bytes freed, why) per removal; [] when `root` is None (a fixed scratch dir: nothing shared to sweep)
+    or missing."""
+    root = session_scratch_root() if root is None else root
+    if root is None or not root.is_dir() or root.is_symlink():
+        return []
+    owner_live = _scratch_owner_row_live if owner_live is None else owner_live
+    now = time.time() if now is None else now
+    done: list[tuple[Path, int, str]] = []
+    for d in sorted(root.iterdir()):
+        try:
+            if d.is_symlink() or not d.is_dir() or (skip is not None and d.resolve() == skip.resolve()):
+                continue
+            target = d / "pr-review"
+            if target.is_symlink() or not target.is_dir():
+                continue
+            m = re.fullmatch(r"pid-(\d+)", d.name)
+            if m:
+                if _pid_alive(int(m.group(1))):
+                    continue
+                why = f"owner process {m.group(1)} is gone"
+            else:
+                if d.name != f"uid-{os.getuid()}" and owner_live(d):
+                    continue
+                if now - _newest_mtime(target) <= max_age_hours * 3600:
+                    continue
+                why = f"older than {max_age_hours:g} hours"
+            freed = tree_bytes(target)
+            shutil.rmtree(target)
+            done.append((target, freed, why))
+        except OSError:
+            continue   # a dir that vanished or will not go: the next sweep tries again
+    return done
 
 
 class ScratchError(RuntimeError):
@@ -956,20 +1095,25 @@ FOOTER = "session `{}`"  # the bare self-identifier — no AI attribution anywhe
 _STALE_WARNED: set = set()
 
 
-def _session_row_live(name: str) -> bool:
-    """False only when the store was read and has no `sessions/<name>.md`, or its frontmatter `status` is `ended`.
-    True when the row is active — and when the store cannot be read (a transient error must not make the footer
-    disappear)."""
-    root = context_root()
+def _row_text_live(text: str) -> bool:
+    """False only when a session row's frontmatter `status` is `ended`."""
+    m = re.match(r"---\r?\n(.*?)\r?\n---", text, re.S)
+    st = re.search(r"^status:[ \t]*[\"']?([^\"'\s#]*)", m.group(1), re.M) if m else None
+    return not (st and st.group(1) == "ended")
+
+
+def _session_row_live(name: str, root: Path | None = None) -> bool:
+    """False only when the store (`root`, default the workspace's) was read and has no `sessions/<name>.md`, or its
+    frontmatter `status` is `ended`. True when the row is active — and when the store cannot be read (a transient
+    error must not make the footer disappear)."""
+    root = context_root() if root is None else root
     try:
         text = (root / "sessions" / f"{name}.md").read_text(encoding="utf-8")
     except FileNotFoundError:
         return not root.is_dir()  # no store at all = unreadable, not "no row"
     except (OSError, UnicodeDecodeError):
         return True
-    m = re.match(r"---\r?\n(.*?)\r?\n---", text, re.S)
-    st = re.search(r"^status:[ \t]*[\"']?([^\"'\s#]*)", m.group(1), re.M) if m else None
-    return not (st and st.group(1) == "ended")
+    return _row_text_live(text)
 
 
 def session_name() -> str:
@@ -1242,6 +1386,17 @@ def main(argv: list[str]) -> int:
     elif cmd == "template":
         t = template(argv[2])
         print(t or "")
+    elif cmd == "scratch" and "--sweep-orphan-pr-review" in argv[2:]:
+        try:
+            own = scratch()
+            gone = sweep_orphan_pr_review(skip=own)
+        except (ScratchError, OSError) as e:
+            print(f"kit_profile: {e}", file=sys.stderr)
+            return 2
+        for t, freed, why in gone:
+            print(f"removed {t} ({freed} bytes): {why}")
+        if not gone:
+            print("no orphan pr-review scratch to remove")
     elif cmd == "scratch" and "--sweep-pr-review" in argv[2:]:
         try:
             gone, freed = sweep_pr_review()
