@@ -49,10 +49,11 @@ STRICT_SURFACES = frozenset({"review", "reply"})  # a local path or a bare key b
 # scripts' jq regexes, the retro's finder, the self-assessment check). The lookbehinds are ASCII-only, so a name
 # glued to a word (`foo.claude/`) stays out while `..claude/` or `\u00e9.context/` is still caught; the store shape
 # ignores case. The home shape is an absolute path whose segment is a home root: it starts at a `/` not glued to a
-# word, `.` or `~` (so `app/users/x.py`, `docs/home/x` and `./home/x` pass), `/home/` in any case, `/Users/`
+# word, `.` or `~` (so `app/users/x.py`, `docs/home/x` and `./home/<user>` pass), `/home/` in any case, `/Users/`
 # as macOS and Windows write it, lowercase `/users/` only under a WSL mount (`/mnt/c/users/`); a `/` after `:` or
-# `/` still counts, so `file:///home/x`, `ssh://h/home/x` and `C:/Users/x` are refused. One deliberate exemption:
-# a home shape wholly inside an http(s) URL (`https://host/home/x`) is a web path — `path_hits` drops it.
+# `/` still counts, so `file:///home/<user>`, `ssh://h/home/<user>` and `C:/Users/<user>` are refused. The one
+# deliberate exemption: a home shape wholly inside an http(s) URL (`https://host/home/x`) is a web path, and
+# `path_hits` drops it.
 PATH_SHAPES: list[tuple[str, str]] = [
     (r"(?<![A-Za-z0-9_])(?i:\.context/)", "the workspace store"),
     (r"(?i:\.worktrees/)", "a worktree dir"),
@@ -116,7 +117,7 @@ def tracker_rule() -> tuple[re.Pattern, str] | None:
 
 def path_hits(line: str) -> list[str]:
     """Every local-path match in one line, minus a home shape wholly inside a web URL (the one exemption, see
-    PATH_SHAPES): a match that runs past the URL (`(https://e.com)/home/x`) is still a hit."""
+    PATH_SHAPES): a match that runs past the URL (`(https://e.com)/home/<user>`) is still a hit."""
     urls = [m.span() for m in URL_RE.finditer(line)]
     out = []
     for m in PATH_RE.finditer(line):
