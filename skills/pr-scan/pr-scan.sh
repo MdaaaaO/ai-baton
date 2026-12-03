@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # pr-scan.sh [--days N] [--limit N] [--repo owner/name]... [--quiet] [--no-cache] [--brief [--mark]]
 # pr-scan.sh --mark-only --run <dir>
-# --limit N caps how many candidates get enriched (the 3 per-candidate gh calls below), not how many
+# --limit N caps how many candidates get enriched (up to 3 per-candidate gh calls below; a cache hit makes fewer but takes a slot), not how many
 # rows are shown or counted new — `max_rows` in config.json trims the table itself.
 # Builds the user's review queue: direct requests > team (CODEOWNERS) requests > sweep of configured repos.
 # Read-only against GitHub AND against the ledger — the sweep writes only its files (candidates.jsonl, queue.json,
@@ -26,13 +26,17 @@
 # where the brief goes straight to the session that shows it. `--mark-only --run` marks a run's `printed.json`
 # when the run has one, else the shown rows of its `queue.json` (`pr-scan-monitor.sh` runs it after its wake line).
 # Enrichment cache (#786): a candidate's fetched inputs (pull, reviews, threads, the trivial-check result) are kept in
-# `$BASE_OUT/enrich-cache.json`, keyed by `repo#n` + the `updatedAt` the list/search call gave. The next sweep reuses them
-# while that `updatedAt` is unchanged and makes no per-candidate gh call; everything derived from the ledger (kind, prio,
-# surfaced, C) and the bot verdict (no network: it reads the cached reviews) is recomputed every sweep. An A-row (trivial-check
-# eligible) re-runs trivial-check.py every sweep, since `updatedAt` does not move when a check run ends. Only a clean
-# enrichment is cached (no failed or degraded call). The entries are keyed by a fingerprint of the facts and auto_approve
-# settings that shape them; a changed fingerprint, an unreadable file or `--no-cache` means a full enrichment. The sweep
-# alone writes the file (atomic rename, under `.scan.lock`).
+# `$PR_REVIEW_HOME/enrich-cache.json` (per workspace, beside `.scan.lock`, which the sweep holds while it writes), keyed by
+# `repo#n` + the `updatedAt` the list/search call gave. While that `updatedAt` is unchanged a hit reuses them: no pull call,
+# no reviews call. Everything derived from the ledger (kind, prio, surfaced, C) and the bot verdict (no network: it reads
+# the cached reviews) is recomputed every sweep. A hit still makes these calls, and only these: (1) trivial-check.py (about
+# eight gh calls) for a direct or team row inside the size pre-filter whose cached result is eligible (an A-row — `updatedAt`
+# does not move when a check run ends), is missing (null), or failed only on CI reasons (it may turn A when CI ends);
+# (2) the one threads GraphQL call for a row we already reviewed on this head or whose cached `threads.mine` is above 0
+# (a thread resolved without `updatedAt` moving must not leave a stale follow_up). A hit still takes an `--limit` slot.
+# Only a clean enrichment is cached (no failed or degraded call, no unparseable or errored trivial-check). A fingerprint of the
+# facts, the auto_approve settings and the checksums of this script and trivial-check.py drops every entry when one
+# changes; a changed fingerprint, an unreadable file or `--no-cache` means a full enrichment. Atomic rename.
 # Exits: 0 clean; 1 a gh call failed after its retry (errors=); 2 usage/config; 3 another sweep holds the lock
 # (`--brief` still prints NO-OP); 4 the ledger is not valid JSONL; 5 (--mark-only) no finished run;
 # 6 (--brief) brief.py could not render; 7 (--brief --mark) the brief printed but the mark failed.
@@ -229,8 +233,8 @@ total=$(wc -l < "$OUT/union.jsonl")
 threads_q1='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{isResolved opener:comments(first:1){nodes{author{login}}} last:comments(last:1){nodes{author{login}}}}}}}}'
 threads_q2='query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$c){pageInfo{hasNextPage endCursor} nodes{isResolved opener:comments(first:1){nodes{author{login}}} last:comments(last:1){nodes{author{login}}}}}}}}'
 # the enrichment cache (header): $OUT/cache.json is the one this sweep reads; $OUT/enrich.jsonl collects the entries it keeps
-CACHE_FILE=$BASE_OUT/enrich-cache.json; : > "$OUT/enrich.jsonl"
-CACHE_FP=$(printf '%s' "v1|$ME|$OWNER|$BOTS|$AUTO_MODE|$AUTO_BOTS|$AUTO_MAXF|$AUTO_MAXL" | cksum | cut -d' ' -f1)
+CACHE_FILE=$ROOT/enrich-cache.json; : > "$OUT/enrich.jsonl"
+CACHE_FP=$(printf '%s' "v1|$ME|$OWNER|$BOTS|$AUTO_MODE|$AUTO_BOTS|$AUTO_MAXF|$AUTO_MAXL|$(cksum < "$TRIVIAL")|$(cksum < "$0")" | cksum | cut -d' ' -f1)
 if [ "$NO_CACHE" = 0 ] && jq -e --arg fp "$CACHE_FP" '.fp==$fp and (.entries|type=="object")' "$CACHE_FILE" >/dev/null 2>&1; then
   cp "$CACHE_FILE" "$OUT/cache.json"
 else echo '{"entries":{}}' > "$OUT/cache.json"; fi
@@ -255,10 +259,20 @@ while IFS= read -r row; do
   # Bot authors listed in auto_approve.bot_authors (dependabot/renovate) are kept ONLY when eligible; other bots drop.
   # Auto-approve is scoped to PRs the user was asked to review (direct or via github.owner_teams) — sweep rows never run the gate.
   auto='null'; [ -n "$hit" ] && auto=$(jq -c .auto <<<"$hit")
-  # a cached A-row (eligible) is re-checked every sweep; a cached non-eligible result stands while `updatedAt` stands
-  if { [ -z "$hit" ] || [ "$(jq -r '.eligible // false' <<<"$auto")" = true ]; } && [ "$AUTO_MODE" != off ] && [ "$src" != sweep ] && [ "$(jq -r .changed_files <<<"$pr")" -le "$AUTO_MAXF" ] && [ "$(jq -r '.additions+.deletions' <<<"$pr")" -le $((AUTO_MAXL*4)) ]; then
+  gate=0
+  if [ "$AUTO_MODE" != off ] && [ "$src" != sweep ] && [ "$(jq -r .changed_files <<<"$pr")" -le "$AUTO_MAXF" ] && [ "$(jq -r '.additions+.deletions' <<<"$pr")" -le $((AUTO_MAXL*4)) ]; then gate=1; fi
+  # the gate runs on a miss, and on a hit whose cached result is eligible (A-row: CI moves without `updatedAt`), missing (null: first
+  # seen as a sweep row), or failed only on CI reasons (`ci_only`: it may turn A when CI ends); any other cached result stands
+  rerun=0
+  if [ "$gate" = 1 ]; then
+    if [ -z "$hit" ]; then rerun=1
+    elif [ "$(jq -r 'if .==null then "yes" elif (.eligible // false) or (.ci_only // false) then "yes" else "no" end' <<<"$auto")" = yes ]; then rerun=1; fi
+  fi
+  if [ "$rerun" = 1 ]; then
     auto_raw=$(python3 "$TRIVIAL" "$repo" "$num" 2>>"$ERR.raw" || true)   # exit 1 = gh/API failure, exit 3 = config/setup problem; both still print a JSON with reasons
-    auto=$(jq -c '{eligible: (.eligible // false), class, reasons: ((.reasons // [])[:3]), packages: [.packages[]? | "\(.name) \(.from)→\(.to)"], error: (.error // false)}' <<<"$auto_raw" 2>/dev/null) \
+    auto=$(jq -c '{eligible: (.eligible // false), class,
+      ci_only: (((.reasons // []) | length) > 0 and .class != null and all((.reasons // [])[]; test("^(required checks not green|check-runs not green|no check-runs|combined status)")) and ((.error // false) | not)),
+      reasons: ((.reasons // [])[:3]), packages: [.packages[]? | "\(.name) \(.from)→\(.to)"], error: (.error // false)}' <<<"$auto_raw" 2>/dev/null) \
       || { auto='null'; FAILS=$((FAILS+1)); echo "FAIL trivial-check $key: unparseable output: $(head -c 160 <<<"$auto_raw" | tr '\n' ' ')" >> "$ERR"; }
     [ "$(jq -r '.error // false' <<<"$auto")" = true ] && { FAILS=$((FAILS+1)); echo "FAIL trivial-check $key: $(jq -r '.reasons[0] // ""' <<<"$auto")" >> "$ERR"; }
   fi
@@ -282,12 +296,19 @@ while IFS= read -r row; do
   approved=$(jq -r '[.[] | select(.state=="APPROVED")] | length' <<<"$humans")
   changes=$(jq -r '[.[] | select(.state=="CHANGES_REQUESTED")] | length' <<<"$humans")
   threads='{"open":null,"mine":null}'
-  if [ -n "$hit" ]; then threads=$(jq -c .threads <<<"$hit")
+  refetch=0
+  if [ -n "$hit" ]; then
+    threads=$(jq -c .threads <<<"$hit")
+    # a thread resolved without `updatedAt` moving: re-read the threads of a row we reviewed on this head or that holds our open thread
+    { [ "$my_head" = "$head" ] || [ "$(jq -r '.mine // 0' <<<"$threads")" != 0 ]; } && refetch=1
+  fi
+  if [ -n "$hit" ] && [ "$refetch" = 0 ]; then :
   elif fetch_threads "$repo" "$num" "$key"; then
     threads=$(jq -c --arg me "$ME" '[.[] | select(.isResolved|not)] | {open: length, mine: ([.[] | select(.opener.nodes[0].author.login==$me and .last.nodes[0].author.login!=$me)] | length)}' <<<"$RESP")
   else deg=$(jq -c '. + ["threads"]' <<<"$deg"); fi
   # keep a clean enrichment for the next sweep (before the ledger can drop the row: a done row costs gh calls too)
-  if [ "$deg" = '[]' ] && [ "$(jq -r '.error // false' <<<"$auto")" != true ]; then
+  # not cached: a degraded fetch, an errored or unparseable trivial-check, or a missing result where the gate applied
+  if [ "$deg" = '[]' ] && [ "$(jq -r '.error // false' <<<"$auto")" != true ] && { [ "$gate" = 0 ] || [ "$auto" != null ]; }; then
     printf '%s\n%s\n' "$pr" "$reviews" | jq -sc --arg k "$key" --arg u "$rowupd" --argjson threads "$threads" --argjson auto "$auto" \
       '{key:$k, updated:$u, complete:true, pr:.[0], reviews:.[1], threads:$threads, auto:$auto}' >> "$OUT/enrich.jsonl"
   fi

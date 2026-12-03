@@ -6,7 +6,7 @@ metadata:
   updated: "2026-12-03"
   reviewed: "2026-12-03"
   facts: "github.display_names"
-argument-hint: "[--monitor [--every SECONDS] | --fork] [--days N] [--limit N (enrich cap, not row count — max_rows caps rows)] [--repo owner/name]"
+argument-hint: "[--monitor [--every SECONDS] | --fork] [--days N] [--limit N (enrich cap, not row count — max_rows caps rows)] [--repo owner/name] [--no-cache]"
 ---
 
 # pr-scan — the user's review queue in one shell call
@@ -32,7 +32,7 @@ mode flags appended:
 bash $BATON/skills/pr-scan/pr-scan.sh --brief --mark <arguments>
 ```
 
-The sweep keeps each candidate's fetched inputs in `enrich-cache.json` beside the run dirs, keyed by PR and `updatedAt`: an unchanged PR costs no per-PR `gh` call on the next sweep, a trivial-PR (A) row re-runs its trivial check every sweep, and `--no-cache` forces a full enrichment.
+The sweep keeps each candidate's fetched inputs in `enrich-cache.json` in the pr-review state dir, keyed by PR and `updatedAt`. An unchanged PR skips its pull and reviews calls. Three cases still call `gh`: a trivial-PR (A) row, or a direct/team row that failed only on CI, re-runs its trivial check; a row you already reviewed on this head, or with your open thread, re-reads its threads. `--no-cache` forces a full enrichment.
 
 Decide **NO-OP vs brief**: if it prints `NO-OP` and exits 0 (the summary says `new=0` **and** `pending_auto=0`), answer with the single word `NO-OP` and nothing else. Then by exit code:
 
@@ -114,7 +114,7 @@ summary goes to stderr and the run dir also holds `brief.md` and `printed.json`.
   included), surfaced or not, so a deferred request wakes the tick again. Direct and team rows are taken in the order
   first surfaced (oldest first), then never-surfaced rows by the PR's `updatedAt` (oldest first, not the
   review-request time), so the cap defers the newest.
-- `--limit N` caps how many candidates get *enriched* (the 3 per-candidate `gh` calls); it is not a cap on rows shown
+- `--limit N` caps how many candidates get *enriched* (up to 3 per-candidate `gh` calls; a cache hit makes fewer but still takes a slot); it is not a cap on rows shown
   or counted as new. `max_rows` in `config.json` trims the table (`.[:$m]` in `queue.json`: the shown rows in prio
   order, then the rows cut off; a `C`-eligible row that holds a `max_per_tick` slot is among the shown rows whatever
   `auto_comment.prios` holds, unless more slot holders than `max_rows` exist — the cut ones still count in
