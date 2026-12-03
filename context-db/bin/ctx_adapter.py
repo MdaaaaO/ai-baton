@@ -88,7 +88,13 @@ or found, or when anything in the adapter itself fails, so a machine that has no
                        whose lane holds the lease `<scope>`, or of a session that works the epic `<scope>` unless its row says `role: orchestrator` (a subagent always),
                        while `state/swarm/STOP-<scope>` exists (`lease.py stop`) → deny with the reason; the outbox
                        send, inbox drain, ack, lease release and ending a task stay allowed. With no STOP file a
-                       call that is not a file write exits before any store read
+                       call that is not a file write exits before any store read. A post (`gh pr|issue|api`, `git
+                       commit`, a GitHub or Slack MCP tool) is linted before it leaves (outbound_lint.py
+                       `extract` + `check_post`): a secret shape, an AI attribution line or a chat send that is
+                       not a draft (unless `outbound.chat_send` is `allow`) → deny naming the rule, never the
+                       token; a local path, a bare tracker key, a missing session footer on a new PR, a chat
+                       format hit or an unreadable body → `additionalContext` warnings, the call goes through;
+                       any error in the lint → the call goes through and one hooks.log line
   post-tool-use        a Write/Edit under the content root → `ctx validate --changed --adopt`; a finding (exit 3)
                        comes back as `{"systemMessage": …}`; any exit but 0 or
                        NO_STORE (or a timeout) comes back as `ctx validate did not run: …`. Also run after a write
@@ -187,6 +193,26 @@ import sys
 _RAW_STDIN: str | None = None  # the hook input the fast path below already read, for `_payload` to reuse
 
 
+def _post_candidate(data: dict) -> bool:
+    """One cheap test on the tool name or the command text: could this call post something (`gh api`, a `gh pr|issue`
+    create/comment/edit/review/merge, a `git commit`, a GitHub or Slack MCP tool)? A false yes costs the full hook's start; a false no lets a
+    post through unlinted, so the test is wide and `outbound_lint.extract` decides. `re` is loaded by `json`."""
+    import re
+    name = data.get("tool_name")
+    if not isinstance(name, str):
+        return False
+    if name.startswith("mcp__"):
+        low = name.lower()
+        return "github" in low or "slack" in low
+    if name != "Bash":
+        return False
+    ti = data.get("tool_input")
+    cmd = ti.get("command") if isinstance(ti, dict) else None
+    return isinstance(cmd, str) and bool(re.search(
+        r"(?<![\w.-])gh\s+(?:api\b|(?:pr|issue)\s+(?:[^\n;&|]*\s)?(?:create|comment|edit|review|merge)\b)"
+        r"|(?<![\w.-])git\b[^\n]*?\bcommit\b", cmd))
+
+
 def _fast_pre_tool_use() -> None:
     """The PreToolUse hook runs on every work call, so its no-STOP path must cost little more than the interpreter's
     start. Before any heavy import: when the tool writes no file and no `state/swarm/STOP-*` file exists, exit 0 with
@@ -202,6 +228,8 @@ def _fast_pre_tool_use() -> None:
         data = json.loads(_RAW_STDIN or "{}")
         if not isinstance(data, dict) or data.get("tool_name") in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
             return
+        if _post_candidate(data):
+            return  # a post: the full hook lints it (outbound_lint.py)
         root = os.environ.get("CONTEXT_ROOT", "").strip()
         if not root:
             kit = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
@@ -1170,6 +1198,43 @@ def _stop_deny(payload: dict) -> str:
                                               "permissionDecisionReason": reason}})
 
 
+def _outbound(payload: dict) -> str:
+    """The outbound lint on a post this call makes (outbound_lint.py `extract` and `check_post`): a deny with the
+    rules it broke (never the token), else the warnings as `additionalContext` the model reads, else nothing.
+    Any error — in extract, the lint, the env store — lets the call through and writes one line to hooks.log; so
+    does a body it could not read, which is also a warning."""
+    name = payload.get("tool_name")
+    if not isinstance(name, str) or not (name == "Bash" or name.startswith("mcp__")):
+        return ""
+    post = None
+    try:
+        sys.path.insert(0, str(BIN))
+        import outbound_lint  # same dir
+        cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else ""
+        post = outbound_lint.extract(name, payload.get("tool_input"), cwd)
+        if post is None:
+            return ""
+        verdict = outbound_lint.check_post(post)
+    except BaseException as e:  # noqa: BLE001 — SystemExit too (a broken store): the lint fails open, logged
+        what = post["what"] if isinstance(post, dict) else name
+        _log(f"outbound lint did not run on {what} ({type(e).__name__}) — the call went through unchecked")
+        return ""
+    if verdict["unchecked"]:
+        _log(f"outbound lint: {post['what']}: not checked — {', '.join(verdict['unchecked'])} unreadable")
+    if verdict["deny"]:
+        reason = (f"outbound lint refused `{post['what']}` (docs/architecture.md § Outbound lint): "
+                  + "; ".join(verdict["deny"]) + ". Fix what it names and run the call again.")
+        if verdict["warn"]:
+            reason += " Also: " + "; ".join(verdict["warn"])
+        return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                  "permissionDecisionReason": reason}})
+    if verdict["warn"]:
+        note = (f"outbound lint warnings on `{post['what']}` (the call went through; fix and edit the post if they "
+                "matter): " + "; ".join(verdict["warn"]))
+        return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": note}})
+    return ""
+
+
 def _log(line: str) -> None:
     """One line to the scratch dir's hooks.log (the SessionStart hook's log); never raises."""
     try:
@@ -1547,8 +1612,10 @@ def hook(name: str) -> str:
     payload = _payload()
     if name == "pre-tool-use":
         stop = _stop_deny(payload)  # first: a STOP needs no ctx, and with no STOP file this reads nothing
-        if stop or payload.get("tool_name") not in FILE_WRITE_TOOLS:
-            return stop  # only a file write can be a doc write: any other tool is never checked against the store
+        if stop:
+            return stop
+        if payload.get("tool_name") not in FILE_WRITE_TOOLS:
+            return _outbound(payload)  # only a file write can be a doc write; a post is linted before it leaves
     ctx, _ = resolve()
     if name == "post-tool-use-async":
         root = _context_root()

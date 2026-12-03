@@ -90,3 +90,23 @@ flowchart TB
   plugin's `mcpServers` entry, or on a clone the workspace root's `.mcp.json` (`setup.sh` adds it,
   `settings.json` approves it); both start `ctx_adapter.py mcp`, which runs the pinned `ctx mcp` on the content root. A plugin install has no `sync.sh`: the kit moves with
   `claude plugin update` (`docs/sync.md`).
+
+## Outbound lint
+
+Every text that leaves the workspace goes through one lint, `context-db/bin/outbound_lint.py`; its docstring holds
+the shape lists. It runs in two places:
+
+- **Before a post leaves**: the `PreToolUse` hook (`ctx_adapter.py hook pre-tool-use`) lets a call that may post
+  (`gh api`, `gh pr|issue create|comment|edit|review|merge`, `git commit`, a GitHub or Slack MCP tool) past its fast
+  path; any other call still exits there, before any import. `extract()` reads the post's surface and text, a body
+  file written by a heredoc in the same command included; `check_post()` judges it:
+  - **deny**, through the hook's deny output, naming the rule and never the token: a secret shape, an AI attribution
+    line (in a post or a commit message), and a chat send that is not a draft unless the env store's
+    `outbound.chat_send` is `allow` (default `deny`; any other value or an unreadable store keeps the deny and says so).
+    A shape quoted inside a code fence is still a hit: the text leaves with it.
+  - **warn**, as `additionalContext` the model reads, the call goes through: a local path, a bare tracker key on a
+    tracker that is not GitHub, a missing `session `<name>`` footer on a new PR, a chat format hit, a body it could
+    not read ("not checked", never clean). A commit message is checked for the deny rules only.
+  - **fail open**: an error anywhere in the lint lets the call through and writes one line to the scratch dir's
+    `hooks.log`; so does a body it could not read.
+- **After the session**: `session_retro.py` finds the same posts with the same parser and reports them as candidates.
