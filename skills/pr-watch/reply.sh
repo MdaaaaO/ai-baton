@@ -46,10 +46,10 @@ footer=$(python3 "$KIT/context-db/bin/kit_profile.py" footer 2>/dev/null) || foo
 Q='query($t:ID!){node(id:$t){... on PullRequestReviewThread{isResolved first:comments(first:1){nodes{author{login}}} last:comments(last:1){nodes{author{login} url}}}}}'
 out=$(gh api graphql -f query="$Q" -F t="$TID" --jq '.data.node | [.isResolved, (.first.nodes[0].author.login // ""), (.last.nodes[0].author.login // ""), (.last.nodes[0].url // "")] | @tsv' 2>"$ERRF"); rc=$?
 if [ $rc -ne 0 ] || [ -z "$out" ]; then echo "reply.sh: thread $TID lookup failed (exit $rc): $(head -1 "$ERRF")" >&2; exit 2; fi
-IFS=$'\t' read -r isres root last lasturl <<<"$out"
+IFS=$'\t' read -r _ _ last lasturl <<<"$out"
 [ -n "$last" ] || { echo "reply.sh: thread $TID has no comments or is not a review thread" >&2; exit 2; }
 if [ "$last" = "$me" ] && [ $again -eq 0 ]; then
-  echo "reply.sh: refused — the last comment in $TID is ours ($lasturl); a second reply waits for an answer (--again overrides)" >&2; exit 1
+  echo "reply.sh: refused — the last comment in $TID on $R#$PR is ours ($lasturl); a second reply waits for an answer (--again overrides)" >&2; exit 1
 fi
 
 # 4. Final text: body, blank line, footer last; public-text-check on exactly that text.
