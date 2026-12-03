@@ -39,7 +39,7 @@ tool), the top option marked `(Recommended)`.
 
 ## Notes
 
-- The digest is deterministic for one ledger, one clock and one last posted digest: re-running `render` posts nothing and changes nothing.
+- The digest is deterministic for one ledger, one clock and one last posted digest: re-running `render` posts nothing and changes nothing in the ledger; it only rewrites the pending record (`digest-pending.json`).
 - A ticket re-blocked with the very same reason line reads as unchanged: change the reason, or the digest stays silent on it.
 - Spend moving alone posts no digest, on purpose; `swarm.py show <key>` and the mission-control swarm panel show it meanwhile.
 - Spend with no reading is named under Not covered, never shown as zero.
