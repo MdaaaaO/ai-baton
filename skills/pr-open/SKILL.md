@@ -43,7 +43,7 @@ environment has Slack (`systems.slack`); everything else holds in every environm
    on this PR), run `python3 $BATON/context-db/bin/kit_profile.py public-text-check <file> --repo <o>/<r>` —
    exit 0 → post; exit 1 → rewrite the hits generically and re-check; exit 3 → do not post (the env store could
    not be loaded; fix it or check the file by hand); a no-op when `<o>/<r>` is one of `tracker.repos` or not
-   public. Then run the one body check, `python3 $BATON/skills/pr-open/pr_body_check.py <file>` (`reference/body-check.md`): it
+   public. Then run the one body check, `python3 $BATON/skills/pr-open/pr_body_check.py <file> --repo <o>/<r>` (`reference/body-check.md`; `--repo` applies the repo's `length.repos` budget): it
    runs `operator_brief.py check`, `verified.py check` and `length_check.py --surface pr`, and refuses a footer that is
    not last and a missing `Closes #<n>`/`Refs #<n>` line on a GitHub tracker. Exit 3 → fix first; the `LENGTH:` line
    is a warning (step 7), never a blocker; a long template overrides the budget via `length.repos.<o>/<r>.pr_words`.

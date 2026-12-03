@@ -4,11 +4,12 @@ makes. It prints one block and exits on one contract.
 
 Usage:
   pr_body_check.py <file> [--pr <owner/repo> <n>] [--tracker-kind github|jira|...] [--allow-failed]
+                    [--repo <owner/repo>] [--footer <text>]
 
 On a file alone it runs `operator_brief.py check`, `verified.py check` and `length_check.py --surface pr`, plus
-two rules of its own: FOOTER (the last line that is not an HTML comment is the session footer, `session `<name>``)
+two rules of its own: FOOTER (skipped when no session is registered, `kit_profile.py footer` empty; else the last line that is not an HTML comment is the session footer, `session `<name>``)
 and CLOSES (a `Closes #<n>` or `Refs #<n>` line, where the tracker is GitHub: `--tracker-kind`, else
-`kit_profile.py get tracker.kind`). With `--pr` it adds the diagram marker check (`diagram-plan.py --check`), at
+`kit_profile.py get tracker.kind`; an absent key, exit 1, means no tracker and no rule). With `--pr` it adds the diagram marker check (`diagram-plan.py --check`), at
 least one label on the PR, and `verified.py check --pr` (a recorded `Head:` older than the PR's head prints
 `STALE <old> → <new>`).
 
@@ -71,6 +72,16 @@ def unfenced(text: str) -> list[str]:
     return out
 
 
+def session_footer(flag: str | None) -> tuple[str | None, str]:
+    """(footer, "") — "" when no session is registered (nothing to append, nothing to check) — or (None, why)."""
+    if flag is not None:
+        return flag.strip(), ""
+    rc, out = run([sys.executable, str(BIN / "kit_profile.py"), "footer"], stdout_only=True)
+    if rc != 0:
+        return None, f"could not read the session footer (exit {rc})"
+    return out.strip(), ""
+
+
 def rule_footer(body: str) -> str | None:
     lines = [l.strip() for l in HTML_COMMENT.sub("", body).splitlines() if l.strip()]
     if not lines:
@@ -96,14 +107,18 @@ def head_line_count(body: str) -> int:
 
 
 def tracker_kind(flag: str | None) -> tuple[str | None, str]:
+    """(kind, "") · ("", "") when the key is absent (kit_profile.py get exit 1: no tracker) · (None, why) on any
+    other failure (exit 2: an unreadable store) or an empty --tracker-kind."""
     if flag is not None:
         if not flag.strip():
             return None, "--tracker-kind needs a value"
         return flag.strip().lower(), ""
     rc, out = run([sys.executable, str(BIN / "kit_profile.py"), "get", "tracker.kind"], stdout_only=True)
-    if rc != 0 or not out.strip():
+    if rc == 1:
+        return "", ""
+    if rc != 0:
         return None, "could not read tracker.kind (exit %d); pass --tracker-kind" % rc
-    return out.strip().splitlines()[-1].strip().lower(), ""
+    return (out.strip().splitlines() or [""])[-1].strip().lower(), ""
 
 
 def main(argv: list[str]) -> int:
@@ -112,10 +127,18 @@ def main(argv: list[str]) -> int:
     ap.add_argument("file", help="the PR body file, or - for stdin")
     ap.add_argument("--pr", nargs=2, metavar=("OWNER/REPO", "N"), help="also check the live PR: diagram marker, labels, Head")
     ap.add_argument("--tracker-kind", help="github or another kind; default is `kit_profile.py get tracker.kind`")
+    ap.add_argument("--footer", help="the session footer; default `kit_profile.py footer`; empty means none (the rule is skipped)")
+    ap.add_argument("--repo", help="<owner>/<repo> for the length budget before create (with --pr it must match the PR's)")
     ap.add_argument("--allow-failed", action="store_true", help="draft of a PR whose own verify command failed; refused with --pr")
     a = ap.parse_args(argv[1:])
     if a.pr and not re.fullmatch(r"[\w.-]+/[\w.-]+", a.pr[0]):
         print(f"pr_body_check: --pr needs an <owner>/<repo> slug, got {a.pr[0]!r}", file=sys.stderr)
+        return 2
+    if a.repo is not None and not re.fullmatch(r"[\w.-]+/[\w.-]+", a.repo):
+        print(f"pr_body_check: --repo needs an <owner>/<repo> slug, got {a.repo!r}", file=sys.stderr)
+        return 2
+    if a.pr and a.repo is not None and a.repo != a.pr[0]:
+        print(f"pr_body_check: --repo {a.repo!r} differs from the --pr slug {a.pr[0]!r}", file=sys.stderr)
         return 2
     if a.pr and a.allow_failed:
         print("pr_body_check: --allow-failed is refused with --pr: the ready gate never allows a failed run", file=sys.stderr)
@@ -150,12 +173,20 @@ def main(argv: list[str]) -> int:
         out.append(f"COULD NOT CHECK {line}")
 
     try:
-        msg = rule_footer(body)
-        refuse(msg) if msg else out.append("OK FOOTER")
+        footer, err = session_footer(a.footer)
+        if footer is None:
+            broke(f"FOOTER: {err}")
+        elif not footer:
+            out.append("OK FOOTER (no session footer)")
+        else:
+            msg = rule_footer(body)
+            refuse(msg) if msg else out.append("OK FOOTER")
 
         kind, err = tracker_kind(a.tracker_kind)
         if kind is None:
             broke(f"CLOSES: {err}")
+        elif kind == "":
+            out.append("OK CLOSES (no tracker)")
         elif kind == "github":
             msg = rule_closes(body)
             refuse(msg) if msg else out.append("OK CLOSES")
@@ -206,7 +237,7 @@ def main(argv: list[str]) -> int:
                 out.append(f"OK LABELS ({text.strip()})")
 
         rc, text = run([sys.executable, str(BIN / "length_check.py"), path, "--surface", "pr"]
-                       + (["--repo", a.pr[0]] if a.pr else []))
+                       + (["--repo", a.pr[0] if a.pr else a.repo] if (a.pr or a.repo) else []))
         if rc != 0:
             broke(f"LENGTH: length_check.py exit {rc}: {text}")
         else:

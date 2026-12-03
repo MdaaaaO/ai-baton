@@ -69,7 +69,7 @@ class PrBodyCheck(unittest.TestCase):
                    STUB_LABEL_JSON='"enhancement"' if labels != "0" else "",
                    STUB_BODY=body.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n"))
         env.pop("XDG_RUNTIME_DIR", None)
-        return subprocess.run([sys.executable, str(SCRIPT), str(f), "--tracker-kind", "github", *extra],
+        return subprocess.run([sys.executable, str(SCRIPT), str(f), "--tracker-kind", "github", "--footer", "session `kit-test`", *extra],
                               capture_output=True, text=True, env=env)
 
     def test_a_clean_body_exits_0(self):
@@ -96,7 +96,7 @@ class PrBodyCheck(unittest.TestCase):
         self.assertEqual(self.run_check(GOOD.replace("Closes #803", "Refs #803")).returncode, 0)
         f = self.tmp / "b.md"
         f.write_text(GOOD.replace("Closes #803\n", "Overview.\n"))
-        r = subprocess.run([sys.executable, str(SCRIPT), str(f), "--tracker-kind", "jira"], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(SCRIPT), str(f), "--tracker-kind", "jira", "--footer", "session `kit-test`"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_missing_file_and_empty_tracker_kind_exit_2(self):
@@ -145,14 +145,67 @@ class PrBodyCheck(unittest.TestCase):
         r = self.run_check(GOOD + "\nTrailing.\n", "--pr", "o/r", "7", fail_labels="1")
         self.assertEqual(r.returncode, 3, r.stdout)
 
-    def test_an_unreadable_tracker_kind_exits_2(self):
+    def _profile_run(self, config, *extra, body=GOOD):
+        """Run without --tracker-kind against a temp store; `config` is config.json's text, None for no store."""
+        root = self.tmp / "ctx"
+        if config is not None:
+            (root / "reference" / "env").mkdir(parents=True)
+            (root / "reference" / "env" / "config.json").write_text(config)
         f = self.tmp / "b.md"
-        f.write_text(GOOD)
-        env = dict(os.environ, CONTEXT_ROOT=str(self.tmp / "empty"))
+        f.write_text(body)
+        env = dict(os.environ, CONTEXT_ROOT=str(root))
         env.pop("XDG_RUNTIME_DIR", None)
-        r = subprocess.run([sys.executable, str(SCRIPT), str(f)], capture_output=True, text=True, env=env)
+        return subprocess.run([sys.executable, str(SCRIPT), str(f), "--footer", "session `kit-test`", *extra],
+                              capture_output=True, text=True, env=env)
+
+    def test_an_absent_tracker_key_means_no_tracker_not_could_not_check(self):
+        for config in (None, "{}"):
+            r = self._profile_run(config, body=GOOD.replace("Closes #803\n", "Overview.\n"))
+            self.assertEqual(r.returncode, 0, f"{config!r}: {r.stdout}{r.stderr}")
+            self.assertIn("OK CLOSES (no tracker)", r.stdout)
+
+    def test_an_unreadable_store_exits_2_naming_tracker_kind(self):
+        r = self._profile_run("{not json")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("tracker.kind", r.stdout)
+
+    def test_an_empty_session_footer_skips_the_rule(self):
+        no_footer = GOOD.replace("\nsession `kit-test`\n", "\n")
+        r = self.run_check(no_footer, "--footer", "")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("OK FOOTER (no session footer)", r.stdout)
+        self.assertEqual(self.run_check(no_footer).returncode, 3)  # a registered footer still must be last
+
+    def test_the_default_footer_read_of_an_empty_store_skips_the_rule(self):
+        f = self.tmp / "b.md"
+        f.write_text(GOOD.replace("\nsession `kit-test`\n", "\n"))
+        env = dict(os.environ, CONTEXT_ROOT=str(self.tmp / "ctx2"), KIT_SCRATCH=str(self.tmp / "scr"))
+        env.pop("XDG_RUNTIME_DIR", None)
+        r = subprocess.run([sys.executable, str(SCRIPT), str(f), "--tracker-kind", "github"],
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("OK FOOTER (no session footer)", r.stdout)
+
+    def test_repo_reaches_length_check_and_is_validated(self):
+        self.assertEqual(self.run_check(GOOD, "--repo", "o/r").returncode, 0)
+        r = self.run_check(GOOD, "--repo", "nope")
+        self.assertEqual((r.returncode, "'nope'" in r.stderr), (2, True))
+        r = self.run_check(GOOD, "--repo", "x/y", "--pr", "o/r", "7")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("differs", r.stderr)
+        # the override applies: a budget of 5 words makes the body over
+        root = self.tmp / "ctx3"
+        (root / "reference" / "env").mkdir(parents=True)
+        (root / "reference" / "env" / "config.json").write_text('{"length": {"repos": {"o/r": {"pr_words": 5}}}}')
+        f = self.tmp / "b.md"
+        f.write_text(GOOD)
+        env = dict(os.environ, CONTEXT_ROOT=str(root))
+        env.pop("XDG_RUNTIME_DIR", None)
+        base = [sys.executable, str(SCRIPT), str(f), "--tracker-kind", "github", "--footer", "session `kit-test`"]
+        over = subprocess.run(base + ["--repo", "o/r"], capture_output=True, text=True, env=env)
+        self.assertIn("LENGTH: over", over.stdout)
+        plain = subprocess.run(base, capture_output=True, text=True, env=env)
+        self.assertIn("LENGTH: ok", plain.stdout)
 
     def test_a_bad_repo_slug_exits_2_and_names_it(self):
         r = self.run_check(GOOD, "--pr", "7", "o/r")
