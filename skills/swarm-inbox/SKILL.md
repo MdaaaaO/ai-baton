@@ -2,8 +2,8 @@
 name: swarm-inbox
 description: "Forked sweep of every swarm channel: outboxes, orchestrator inbox, peers, tracker comments, PR events, due watches, chat. Returns ITEM lines or NO-OP; never writes. Use when the swarm tick drains its inbox."
 metadata:
-  version: "2"
-  updated: "2026-12-02"
+  version: "3"
+  updated: "2026-12-03"
   reviewed: "2026-11-05"
 argument-hint: "<epic key> [peer lines]"
 context: fork
@@ -27,7 +27,7 @@ state change rides a trailer the main session runs. Item grammar and the
    keep it for the `MARK` trailer, it is not an item.
 2. Peer lines from `$ARGUMENTS` are `ITEM line <scope> src=peer`, each verbatim.
 3. Tracker: `SINCE=$(python3 $S/inbox.py since <key>)`. For the epic and every ticket of `python3
-   $BATON/context-db/bin/swarm.py show <key>`, read comments created at or after `SINCE` (`gh api`, paginated; skill `gh-cli`), skipping the ids `python3 $S/inbox.py
+   $BATON/context-db/bin/swarm.py show <key>`, read comments created at or after `SINCE` (`$BATON/bin/kgh api`, paginated; skill `gh-cli`), skipping the ids `python3 $S/inbox.py
    since <key> --refs` prints (already taken at that very time),
    and for every row with an open PR its new reviews and failed checks (`pr-event-brief` is the deeper read, never run here).
    Classify each human comment:

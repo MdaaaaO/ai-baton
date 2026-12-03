@@ -9,7 +9,7 @@
 
 ## Body
 The body repeats nothing the inline comments and GitHub already show. The rule, in order:
-1. **Empty** when every finding is anchored and the event is COMMENT. `submit-review.sh` adds the invisible snapshot marker and allows an empty body when inline comments exist. With no finding at all the body is the one-line scope line ("Checked: <what>, <axis>."), because `submit-review.sh` refuses an empty COMMENT with no inline comment. The same line is the one-line COMMENT that a permanent gate refusal posts (`runner.md` § 2a).
+1. **Empty** when every finding is anchored and the event is COMMENT. `submit-review.sh` adds the invisible snapshot marker and allows an empty body when inline comments exist. With no finding at all the body is the one-line scope line ("Checked: <what>, <axis>."), because `submit-review.sh` refuses an empty COMMENT with no inline comment. The same line is the one-line COMMENT that a permanent gate refusal posts (`scripts/submit-review.sh` header).
 2. **One line** only when it carries a decision the inline comments do not ("Blocking: X."). On APPROVE, the scope line ("Checked: <what>, <axis>."), plus the NIT under rule 10; never a blanket "LGTM".
 3. **Findings in the body** only when they have no anchor.
 4. **"Not checked"** only for a risk the author must own. Never pending or red CI.

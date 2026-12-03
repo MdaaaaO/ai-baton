@@ -80,11 +80,13 @@ which every swarm skill and agent cites instead of restating it.
 
 ## Agents
 
-The forked workers that skills run under, and the swarm's verifier. Where they fit is shown in `docs/architecture.md`.
+The forked workers that skills run under, the lens worker `review-runner` fans out to, and the swarm's verifier and builder. Where they fit is shown in `docs/architecture.md`.
 
 - **triage** — cheap read-only worker (Haiku) that summarises. It never posts.
 - **review-runner** — Opus worker that runs `pr-review` steps 1–4 for one PR — the only place those steps and
   the bundle-vs-live-read contract are written.
+- **review-lens** — read-only Opus worker (tools `Read`, `Grep`, `Glob`) that `review-runner` fans out to for `--deep`,
+  one per lens over the bundle. It returns claims, never posts, and `review-runner` verifies each one.
 - **auto-runner** — Sonnet worker for the auto-approve path on trivial PRs.
 - **verifier** — Opus worker, started fresh by the swarm's orchestrator, that checks a ticket's `READY` head, its merged
   commit and an epic's agent gates. It never wrote the change, and only it records a pass.

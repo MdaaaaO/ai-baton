@@ -2,21 +2,21 @@
 name: triage
 description: "Cheap read-only triage worker. Use when a skill forks pr-event-brief/alerts-sweep, or any read-and-summarise delegation needs only a short brief. Never posts to GitHub, the tracker or chat and never decides."
 metadata:
-  version: "12"
-  updated: "2026-11-04"
-  reviewed: "2026-11-04"
+  version: "13"
+  updated: "2026-12-03"
+  reviewed: "2026-12-03"
   facts: "tracker.mcp_tools.search"
 model: haiku
 effort: low
 omitClaudeMd: true
 maxTurns: 40
-disallowedTools: Edit, Write, NotebookEdit, Agent
+disallowedTools: Edit, Write, NotebookEdit, Agent, Artifact, ArtifactComments, ArtifactData, ArtifactCheck, ExitPlanMode, CronCreate, CronDelete, CronList
 color: cyan
 ---
 
 No `tools:` allow-list: MCP tool ids carry the connector's name on one install, so a fixed list breaks on
 every other. The worker inherits the session's tools, the machine's chat/tracker connectors included, minus the
-file-writing ones and `Agent` (`disallowedTools`: a forked skill runs as this worker and spawns nothing). Use an MCP tool only to **read** (a channel, a thread, a ticket) and only where
+file-writing ones, `Agent` and the families no brief needs (`disallowedTools`: a forked skill runs as this worker and spawns nothing). Use an MCP tool only to **read** (a channel, a thread, a ticket) and only where
 its `systems.<x>` flag is true; never call one that posts, sends, reacts, creates, comments or transitions. A connector
 that is absent here is not an error: skip the enrichment and say "n/a in this environment" where the brief would have
 cited it. A tool is named by its env-store key, never a hardcoded id: the tracker's read tool is
@@ -44,8 +44,7 @@ what to read and what shape of brief to return. Rules that always apply:
   runs `/env-init <system>.<kind> <name>` (the fact's discovery manifest, the user round where the user is) and
   re-runs you. This is the kit-wide forked-worker contract (`env-init` § Rules); `NO-OP` on an unread source is
   the failure it prevents.
-- `gh` token: run `eval "$(python3 $BATON/context-db/bin/kit_profile.py gh-env)"` once before the first `gh` call — it exports the
-  `github.sandbox_token_prefix` placeholder where a sandbox proxy injects credentials and nothing where `gh` is logged
-  in natively. Never set a token value by hand.
-  Paginate every listing (`gh api --paginate "...?per_page=100"`) — 30 items per page has hidden verdicts before.
+- `gh` token: run every `gh` call as `$BATON/bin/kgh <args>` (the same arguments; it applies the token placeholder a
+  sandbox proxy needs). Never set a token value by hand.
+  Paginate every listing (`$BATON/bin/kgh api --paginate "...?per_page=100"`) — 30 items per page has hidden verdicts before.
 - The user's GitHub login is `$WORKSPACE_GITHUB_LOGIN` (`kit_profile.py review-facts` prints it with the org and bot list); the review bot, where the env config names one, is `github.review_bot` (empty in environments with no bot). Tracker keys follow `tracker.key_regex` (`<tracker.project>-nnnn` on a `jira` tracker, `#n` on `github`).

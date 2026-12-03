@@ -636,7 +636,7 @@ BODY_MAX_LINES = 300  # the hard cap — errors past this for every unit, allow-
 # allow-listed body cannot grow without bound.
 BODY_LINES_ALLOW = {
     "session-handoff": "step 10's full handoff-prompt text (the `### Since last handoff` block, the "
-                 "first-handoff fallback, the ≤12-line full-state cap and its fields) is quoted verbatim, "
+                 "first-handoff fallback, the ≤25-line full-state cap and its fields) is quoted verbatim, "
                  "substring-for-substring, by tests/test_diff_shaped.py — extracting it to reference/ broke "
                  "that contract, so it stays inline rather than risk another drift",
     "review-runner": "pr-review's steps 1-4 (bundle, trap KB, review pass, verification, stakeholder impact) "
@@ -646,10 +646,11 @@ BODY_LINES_ALLOW = {
     "session-register": "the numbered startup sequence (orient, narrate-back/carousel, register, re-arm "
                "PR-watch), the heartbeat and the on-end steps are the one ordered procedure every session runs, "
                "not reference material to split out",
-    "pr-scan": "the numbered sweep steps and the exact five-section Answer template (incl. the "
-               "self-executing MARK trailer) are the one procedure the fork reads top to bottom each run, "
-               "not reference material to split out; column rules and the two owner-decision gates' full "
-               "detail already moved to reference/answer-format.md and reference/auto-paths.md",
+    "pr-scan": "the sweep steps (a bulleted `## The sweep`: one `pr-scan.sh --brief --mark` call in the main session) "
+               "and the tick-loop table are the one procedure a tick reads top to bottom each run, "
+               "not reference material to split out; the brief's layout and column rules and the two "
+               "owner-decision gates' full detail already moved to reference/answer-format.md and "
+               "reference/auto-paths.md",
 }
 # a backticked path a unit cites inside its own directory: `scripts/x.sh …`, `references/y.md`, `.claude/skills/<name>/scripts/x`
 # `skills/<x>/SKILL.md` or a bare `skills/<x>/` in a body: another skill referenced by PATH. The contract is by name
@@ -851,6 +852,147 @@ def duplicated_steps(body: str) -> list[str]:
         elif line.startswith("#") or (line.strip() and not line[0].isspace()):
             nums, texts = {}, {}  # a heading or a paragraph ends the list
     return out
+
+
+# One home per rule (#787): a prose paragraph of RULE_PARA_MIN_WORDS words or more that appears word for word in two
+# places (two units' bodies, a body and a reference file, a body and a script's header comment) is a copy that will
+# drift. Keep it in one file and point to it. A list item is its own paragraph; markup (asterisks, backticks, link
+# syntax), case and spacing do not count. Fenced blocks, headings, tables and short lines are not paragraphs.
+# Near copies (reworded, but most of the 6-word runs shared) are only a warning: see near_duplicate_paragraphs.
+RULE_PARA_MIN_WORDS = 20
+RULE_NEAR_SHINGLE = 6          # words per shingle
+RULE_NEAR_MIN_SHARED = 30      # shingles two paragraphs share before a pair is reported
+RULE_NEAR_MIN_SHARE = 0.15     # and the share of the smaller paragraph's shingles (the three pairs the review named sit at 0.18 to 0.51)
+# A file whose copies stay for now, with the reason; the entry is dropped when the copy moves. Key: the file, then the
+# first words of the paragraph that stays (so a new copy elsewhere in the file still fails). The paragraph is still read
+# as the first home, so a third copy elsewhere fails.
+RULE_PARA_ALLOW = {
+    ("skills/ticket-pickup/SKILL.md", "pick the adapter first"): "the same paragraph as ticket-open's; both units are "
+        "outside #787's area, follow-up",
+}
+RULE_PARA_SCAN = ("agents/*.md", "skills/*/SKILL.md", "skills/*/reference/*.md", "skills/*/references/*.md",
+                  "skills/*/scripts/*")
+_LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+
+
+def _plain(text: str) -> str:
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"[*`_]", "", text)
+    return " ".join(text.split()).lower()
+
+
+def rule_paragraphs(text: str, script: bool = False) -> list[tuple[int, str]]:
+    """(first line, normalised text) of every prose paragraph with at least RULE_PARA_MIN_WORDS words; frontmatter,
+    fenced code, headings and table rows are skipped, each list item is a paragraph, markup does not count.
+    `script`: the text is a script, only its comment lines are read (the header block states rules too)."""
+    lines = text.split("\n")
+    start = 0
+    if script:
+        head: list[str] = []
+        for ln in lines:  # the leading comment block only: a script's own code comments are not rule text
+            if ln.startswith("#!") or not ln.strip():
+                head.append("")
+            elif ln.lstrip().startswith("#"):
+                head.append(re.sub(r"^\s*#+ ?", "", ln))
+            else:
+                break
+        lines = head
+    elif lines and lines[0].strip() == "---":
+        for i in range(1, len(lines)):
+            if lines[i].strip() == "---":
+                start = i + 1
+                break
+    out: list[tuple[int, str]] = []
+    cur: list[str] = []
+    first = 0
+    fenced = False
+
+    def flush() -> None:
+        if cur:
+            words = _plain(" ".join(cur))
+            if len(words.split()) >= RULE_PARA_MIN_WORDS:
+                out.append((first, words))
+        cur.clear()
+
+    for n in range(start, len(lines)):
+        line = lines[n]
+        if line.lstrip().startswith("```"):
+            flush()
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        if not line.strip() or line.lstrip().startswith(("#", "|")):
+            flush()
+            continue
+        if _LIST_ITEM.match(line):
+            flush()
+        if not cur:
+            first = n + 1
+        cur.append(_LIST_ITEM.sub("", line))
+    flush()
+    return out
+
+
+def _allowed(rel: str, para: str) -> bool:
+    return any(rel == f and para.startswith(w) for (f, w) in RULE_PARA_ALLOW)
+
+
+def duplicated_rule_paragraphs(files: dict[str, str]) -> list[str]:
+    """One error per rule paragraph found in more than one file of `files` (relative path -> text)."""
+    seen: dict[str, tuple[str, int]] = {}
+    errors: list[str] = []
+    for rel in sorted(files):
+        mine: set[str] = set()
+        for n, para in rule_paragraphs(files[rel], script="/scripts/" in rel):
+            if para in mine:
+                errors.append(f"{rel}:{n}: a rule paragraph repeated in the same file ({para[:60]}...) — keep one")
+            elif para in seen and seen[para][0] != rel and not _allowed(rel, para):
+                first_rel, first_n = seen[para]
+                errors.append(f"{rel}:{n}: the same rule paragraph as {first_rel}:{first_n} ({para[:60]}...) — one home "
+                              "per rule: keep it in one file and point to it from the other (#787)")
+            mine.add(para)
+            seen.setdefault(para, (rel, n))
+    return errors
+
+
+def near_duplicate_paragraphs(files: dict[str, str]) -> list[str]:
+    """Warnings, never errors: two paragraphs in different files that share RULE_NEAR_MIN_SHARED or more 6-word runs and
+    at least RULE_NEAR_MIN_SHARE of the smaller one's runs are a reworded copy (a pair already reported as an exact
+    copy is left out)."""
+    k = RULE_NEAR_SHINGLE
+    items: list[tuple[str, int, str, frozenset]] = []
+    for rel in sorted(files):
+        for n, para in rule_paragraphs(files[rel], script="/scripts/" in rel):
+            w = para.split()
+            sh = frozenset(tuple(w[i:i + k]) for i in range(len(w) - k + 1))
+            if sh:
+                items.append((rel, n, para, sh))
+    out: list[str] = []
+    for i, (ra, na, pa, sa) in enumerate(items):
+        for rb, nb, pb, sb in items[i + 1:]:
+            if ra == rb or pa == pb or _allowed(rb, pb) or _allowed(ra, pa):
+                continue
+            common = len(sa & sb)
+            if common >= RULE_NEAR_MIN_SHARED and common >= RULE_NEAR_MIN_SHARE * min(len(sa), len(sb)):
+                out.append(f"{rb}:{nb}: near copy of {ra}:{na} ({common} shared {k}-word runs) — one home per rule (#787)")
+    return out
+
+
+def _rule_files(kit: Path) -> dict[str, str]:
+    files: dict[str, str] = {}
+    for pattern in RULE_PARA_SCAN:
+        for p in sorted(kit.glob(pattern)):
+            if p.is_file():
+                files[str(p.relative_to(kit))] = p.read_text(encoding="utf-8", errors="replace")
+    return files
+
+
+def check_rule_homes(errors: list[str], kit: Path = KIT, warn: list[str] | None = None) -> None:
+    files = _rule_files(kit)
+    errors += duplicated_rule_paragraphs(files)
+    if warn is not None:
+        warn += near_duplicate_paragraphs(files)
 
 
 # Dated history in a body: the body states the current rule; when and why it changed lives in git and in
@@ -1127,6 +1269,7 @@ def main(argv: list[str] | None = None) -> int:
             check_make_targets(errors)
             check_issue_refs(errors)
             check_loading_table_drift(errors)
+            check_rule_homes(errors, warn=warn)
         desc_total = 0
         desc_sizes: list[tuple[int, str]] = []
         today = date.today()

@@ -2,9 +2,9 @@
 name: auto-runner
 description: "Sonnet worker for the trivial-PR auto-approve path: writes $CTX/auto.json, returns AUTO approve/fallback lines only. Use when trivial-check.py routes a PR here. Any doubt is a fallback; never posts."
 metadata:
-  version: "9"
-  updated: "2026-12-02"
-  reviewed: "2026-11-04"
+  version: "10"
+  updated: "2026-12-03"
+  reviewed: "2026-12-03"
 model: sonnet
 effort: medium
 omitClaudeMd: true
@@ -24,16 +24,13 @@ gate's output object. Do this:
    `bash $BATON/skills/pr-review/scripts/fetch-context.sh <owner/repo> <pr>` (it prints `context: $CTX`).
    Non-zero exit, or `manifest.json.head != HEAD` → `AUTO: fallback — head moved / fetch failed`.
    Everything you need is under `$CTX`: `head/<path>` (file at head), `base/<path>`, `diffs/`, `bundle.json`.
-2. First `eval "$(python3 $BATON/context-db/bin/kit_profile.py gh-env)"` — the same line `fetch-context.sh`
-   already runs, exporting `github.sandbox_token_prefix` where a sandbox needs it and nothing where `gh` is
-   logged in natively — in the same Bash command as each live `gh api` read below (`eval "$(…gh-env)" &&
-   gh api …`: an export does not survive into the next Bash call).
+2. Run each live `gh api` read below as `$BATON/bin/kgh api …` (it applies the token placeholder; `kgh` exit 3 means its `gh-env` failed: a `NEEDS gh reauth`, like an auth failure).
    **docs**: every path, command, flag, table, DAG id or model name the changed text names must exist at
-   the head ref — grep `head/` first, then at most 5 `gh api repos/<o>/<r>/contents/<path>?ref=<HEAD>`
+   the head ref — grep `head/` first, then at most 5 `$BATON/bin/kgh api repos/<o>/<r>/contents/<path>?ref=<HEAD>`
    existence checks for paths outside the bundle. No statement may contradict the code it describes; no
    secret-shaped strings; links must resolve (WebFetch HEAD, ≤ 5). Generated files (badges) are fine.
    **patch-bump**: for each package in `trivial.json.packages`, read the release notes between `from` and
-   `to` (`gh api repos/<owner>/<repo>/releases` when the package is a GitHub project, else the PyPI/npm
+   `to` (`$BATON/bin/kgh api repos/<owner>/<repo>/releases` when the package is a GitHub project, else the PyPI/npm
    project page via WebFetch) and look for "breaking", "behaviour", "deprecat", "security", "migration";
    confirm lockfile ↔ manifest consistency in `diffs/` (`uv.lock` ↔ `pyproject.toml`, `package-lock.json` ↔
    `package.json`); confirm `bundle.json.checks` has no red or pending run.

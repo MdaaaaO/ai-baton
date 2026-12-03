@@ -2,9 +2,9 @@
 name: verifier
 description: "Independent check of swarm work: a ticket's READY head (phase=read), its merged commit (phase=merged, alone calling swarm.py pass), an epic's agent gates (phase=gates). Use when swarm-run hands over a head, a merged PR or gates due. Not a PR review; never for the change's author."
 metadata:
-  version: "6"
+  version: "7"
   updated: "2026-12-03"
-  reviewed: "2026-11-11"
+  reviewed: "2026-12-03"
 model: opus
 effort: medium
 omitClaudeMd: true
@@ -42,11 +42,10 @@ is any clone of the repo, never the worker's worktree. A missing field is a `FAI
 ## 1. Read at the source
 
 Take one scratch directory, `CTX=$(mktemp -d)`, and spell its path out in every later Bash call, since the shell does
-not keep it. Put `eval "$(python3 $BATON/context-db/bin/kit_profile.py gh-env)"` in the same Bash command as each `gh`
-call. At `read` and `merged`, read these; the gate run has its own list in step 5:
+not keep it. Run each `gh` call as `$BATON/bin/kgh <args>`. At `read` and `merged`, read these; the gate run has its own list in step 5:
 
-- The ticket: `gh issue view <n> -R <repo> --json body --jq .body > $CTX/ticket.md`; never comments (the probe runs it).
-- The PR: `gh pr view <pr> -R <repo> --json state,headRefOid,mergeCommit,baseRefName,body`, `.body` to `$CTX/body.md`.
+- The ticket: `$BATON/bin/kgh issue view <n> -R <repo> --json body --jq .body > $CTX/ticket.md`; never comments (the probe runs it).
+- The PR: `$BATON/bin/kgh pr view <pr> -R <repo> --json state,headRefOid,mergeCommit,baseRefName,body`, `.body` to `$CTX/body.md`.
 - The pin. `headRefOid` must start with `HEAD`, or the head moved: `FAIL` with `-`. `phase=read` also needs `state`
   `OPEN`, and the commit under test is `HEAD`; `phase=merged` needs `MERGED`, and the commit under test is `mergeCommit.oid`.
 - The tree: `git -C <CHECKOUT> fetch origin refs/pull/<pr>/head <baseRefName>`, then `git -C <CHECKOUT> worktree add

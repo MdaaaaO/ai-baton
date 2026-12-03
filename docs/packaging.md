@@ -18,6 +18,7 @@ Setting up the plugin path, step by step: [`plugin-setup.md`](plugin-setup.md).
 |---|---|---|
 | `skills/<name>/` | plugin skills, invoked as `/ai-baton:<name>` (or `/<name>` when unambiguous) | discovered from `.claude/skills/` |
 | `agents/*.md` | plugin agents | discovered from `.claude/agents/` |
+| `bin/` (`kgh`, the `gh` wrapper) | ships inside the plugin root; agents call it by the full path `$BATON/bin/kgh`, nothing relies on it being on `PATH` | `.claude/bin/kgh`, called as `$BATON/bin/kgh` |
 | `evals/` | the eval dir, named by `plugin.json` `"experimental": {"evals": "evals"}` — `claude plugin eval .` (`make -C context-db eval`) | same files, same command |
 | `context-db/` (engine, discovery manifests, templates) | ships inside the plugin root; scripts find the kit from their own location | `.claude/context-db/` |
 | `hooks/` (`pre-push`, `commit-msg`) | **git** hooks, not Claude Code hooks — not a plugin component | installed by `setup.sh` / `sync.sh` (`core.hooksPath`) |

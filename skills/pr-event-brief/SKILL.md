@@ -2,7 +2,7 @@
 name: pr-event-brief
 description: "Forked triage of one pr-watch event: reads reviews, threads, checks and mergeability; returns a ≤10-line brief with one ACTION. Invoke when a pr-watch Monitor emits an actionable event line."
 metadata:
-  version: "19"
+  version: "20"
   updated: "2026-12-03"
   reviewed: "2026-11-04"
   facts: "github.review_bot"
@@ -23,8 +23,8 @@ Not for a `PR <n> LOOKUP FAILED: …` or `ERROR <repo> startup: …` line — th
 PR event; there is nothing on the PR to triage. The main session handles it directly (a one-off recovers on
 its own; `(still failing)` → stop the watch or fix auth), never forking this skill for it.
 
-You are read-only. Gather the facts below with `gh api …` — run `eval "$(python3 $BATON/context-db/bin/kit_profile.py gh-env)"` once first
-(the `github.sandbox_token_prefix` placeholder where a sandbox needs one, nothing where `gh` is logged in; skill `gh-cli`) (paginate every
+You are read-only. Gather the facts below with `$BATON/bin/kgh api …`, every `gh` call that way (it applies the
+`github.sandbox_token_prefix` placeholder where a sandbox needs one, nothing where `gh` is logged in; skill `gh-cli`) (paginate every
 listing with `--paginate` and `per_page=100`), then answer in the template. Do not post, resolve,
 re-request or merge anything — the main session does that.
 
@@ -53,7 +53,7 @@ re-request or merge anything — the main session does that.
 3. Unresolved threads **and** `reviewDecision` in one GraphQL call (the MERGE rule below needs
    `reviewDecision`; no REST call above returns it):
    ```
-   gh api graphql -f query='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewDecision reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved comments(first:1){nodes{databaseId author{__typename login} body}} last:comments(last:1){nodes{author{login} createdAt}}}}}}}' -F o=<owner> -F r=<repo> -F n=$pr
+   $BATON/bin/kgh api graphql -f query='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewDecision reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved comments(first:1){nodes{databaseId author{__typename login} body}} last:comments(last:1){nodes{author{login} createdAt}}}}}}}' -F o=<owner> -F r=<repo> -F n=$pr
    ```
    Thread count, and for up to 5 unresolved ones `<databaseId> by <login>: <≤12 words>`, followed by `(ours last)`
    when the `last` comment's `author.login` is own (step 4's resolution); `last` is the thread's
@@ -71,7 +71,7 @@ re-request or merge anything — the main session does that.
 4. `repos/$repo/issues/$pr/comments` — top-level comments by a person (not own, not a bot) that have no answer: no
    later comment by own login. These are the `COMMENTS:` line. Also human comments newer than the event, if any (`$WORKSPACE_GITHUB_LOGIN`
    = own, skip; if it is unset in this fork's shell — it is a `settings.local.json` value the watcher's
-   shell has, not necessarily exported here — resolve it via `gh api user --jq .login` instead of assuming
+   shell has, not necessarily exported here — resolve it via `$BATON/bin/kgh api user --jq .login` instead of assuming
    it is exported).
 5. `repos/$repo/commits/<head.sha>/check-runs` → not-green completed runs by name (a check
    cancelled right after a draft toggle is normal; say so).

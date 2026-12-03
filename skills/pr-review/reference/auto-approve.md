@@ -3,7 +3,7 @@
 The one home of the trivial-PR auto-approve rules (owner's standing decision 2026-09-19 — `shadow` until
 `auto_approve.shadow_review_due`). `pr-review` (`--auto`), `pr-scan` (the `A` flag) and `reference/runner.md` point
 here; none of them restates it. It is the one sanctioned exception to `scope.md` "APPROVE is never inferred" beside
-the clean-sheet APPROVE of the unattended path (`reference/runner.md` § `--unattended` 2a, a separate contract).
+the clean-sheet APPROVE of the unattended path (the `scripts/submit-review.sh` header, a separate contract).
 
 ## Classes
 

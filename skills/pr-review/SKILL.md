@@ -2,7 +2,7 @@
 name: pr-review
 description: "Reviews another's PR as the user: snapshot, trap KB, Opus pass, walks findings, posts one review, replies in threads, writes notes back to the KB and self-assessment; a trivial PR auto-approves via Sonnet. Use when reviewing a PR pr-scan surfaces or the user names; the user's own only on their explicit ask."
 metadata:
-  version: "55"
+  version: "56"
   updated: "2026-12-03"
   reviewed: "2026-11-04"
   facts: "systems.jira,systems.datalake,systems.slack,tracker.mcp_tools.search,datalake.mcp_tools.probe"
@@ -17,7 +17,7 @@ Skip rhythm of `notion-page-review`). `--post` (or "review and post") skips that
 STOP finding; APPROVE / REQUEST_CHANGES are always the user's explicit call.
 
 References in `reference/`: `runner.md` (where each step runs, spawn, return), `walk.md` (steps 5–7 in
-full), `scope.md` (classes, STOP/WARN/NIT, event policy, follow-up ledger), `review-writing.md`, `slop.md`,
+full), `scope.md` (classes, event policy, follow-up ledger; severity is `agents/review-runner.md` step 3), `review-writing.md`, `slop.md`,
 `verify.md`, `stakeholder-impact.md`, `kb-writeback.md`, `auto-approve.md`. State: `.context/state/pr-review/`
 (config, ledger, `.submitted/`; override with `PR_REVIEW_HOME`). GitHub facts (login, `github.org`,
 `github.bots`) come from the env store via `kit_profile.py review-facts`, never from `config.json`.
@@ -81,7 +81,7 @@ them `A`). The whole contract: `reference/auto-approve.md`.
 For PRs `pr-scan` flags `C` (`auto_comment` in `config.json`, `mode` off by default): steps 1–4 run unchanged,
 only the walk and the Submit prompt are skipped, and only for a `COMMENT` with no STOP finding — or an `APPROVE`
 on a clean sheet when `auto_comment.approve_on_clean` is `live` (`shadow` posts the COMMENT and ledgers the
-verdict). Clean-sheet definition: `reference/runner.md` § `--unattended` 2a; spawn, `on_stop`, modes, logging,
+verdict). Clean-sheet definition: the header of `scripts/submit-review.sh`; spawn, `on_stop`, modes, logging,
 kill switch: `reference/runner.md` § `--unattended`.
 
 **The user's own PRs** never arrive as `C` rows (`pr-scan` excludes them) and the submit refuses them (exit 8) —

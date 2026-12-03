@@ -2,7 +2,7 @@
 name: pr-scan
 description: "Review-queue sweep: direct and team requests, then open PRs minus bots, drafts and seen heads. A script renders the <=8-row brief or NO-OP in one call, no fork; hand a row to `pr-review`. Use when sweeping the queue, often armed with `/loop 2h /pr-scan` (`--monitor`, `--fork` options)."
 metadata:
-  version: "32"
+  version: "33"
   updated: "2026-12-03"
   reviewed: "2026-12-03"
   facts: "github.display_names"
@@ -137,7 +137,7 @@ alone is not done — its head leaves only through the `auto_commented` row of t
 `STATE` = `.state_label` from `queue.json` (`row-state.py`, no `gh` call): the row's state and the brief section it
 renders in. A ledger `clean_pending` on the head (the `approve_on_clean` gate refused only for checks still running)
 shows as `approve pending checks (retry gate)` in New: the session runs the gate again, no new runner
-(`pr-review/reference/runner.md` 2a).
+(`pr-review/reference/runner.md` step 2; the gate's semantics are the `submit-review.sh` header).
 
 ## Answer
 
@@ -153,12 +153,9 @@ Rows flagged `A` follow the one contract in `pr-review/reference/auto-approve.md
 
 ## Unattended auto-COMMENT (opt-in — off by default)
 
-Rows the sweep flags `C` (config block `auto_comment` in `config.json`) are eligible for `pr-review`'s unattended
-auto-COMMENT path — a deterministic, gh-call-free pre-filter computed inline in `pr-scan.sh`. The brief only reports
-eligibility in the `**AUTO-COMMENT**` line — the scan never spawns a runner or decides anything.
-Full pre-filter rules: `reference/auto-paths.md` § Unattended auto-COMMENT; the full contract (what the main
-session does with an eligible row, the `on_stop` policy, the ledger status): `pr-review/SKILL.md` § Unattended
-auto-COMMENT path for direct review requests.
+Rows flagged `C` follow one contract: the pre-filter in `reference/auto-paths.md` § Unattended auto-COMMENT, and what
+the main session does with an eligible row in `pr-review/SKILL.md` § Unattended auto-COMMENT path. The brief only
+reports eligibility in the `**AUTO-COMMENT**` line; the scan never spawns a runner or decides anything.
 
 ## Skip / tune (the user's call, main session executes)
 
