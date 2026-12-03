@@ -38,8 +38,8 @@ import tempfile
 from pathlib import Path
 
 import outbound_lint  # same dir — the one outbound lint's shape lists and its command parser
-from outbound_lint import (GIT_COMMIT_VALUES, _gh, _opts, _segments, _tokens, _unheredoc, read_body,  # noqa: F401
-                           scan, split_heredocs, value_flags)
+from outbound_lint import (GIT_COMMIT_VALUES, _gh, _opts, _unheredoc, read_body, scan, split_heredocs,
+                           value_flags)
 import commit_style  # same dir — the title / subject check pr-open uses
 import transcripts  # same dir — the shared transcript reader
 
