@@ -335,8 +335,9 @@ class Extract(unittest.TestCase):
         (self.tmp / "b.md").write_text("from disk")
         self.assertIn(("body", "from disk"), self.ex("gh issue comment 3 -F b.md")["texts"])
         self.assertIn(("body", "from disk"), self.ex("cd / && gh issue comment 3 -F " + str(self.tmp / "b.md"))["texts"])
-        self.assertIn(("body", None), self.ex("gh issue comment 3 -F missing.md")["texts"])
-        self.assertIn(("body", None), self.ex("gh pr comment 3 --body-file -")["texts"])
+        self.assertIn(("body (a missing or unreadable file)", None), self.ex("gh issue comment 3 -F missing.md")["texts"])
+        self.assertIn(("body (stdin from another program)", None),
+                      self.ex("python3 gen.py | gh pr comment 3 --body-file -")["texts"])
 
     def test_each_command_form(self):
         cases = [  # (command, surface, what, a (label, text) it must carry)

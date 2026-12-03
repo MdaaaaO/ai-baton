@@ -163,7 +163,7 @@ class Hook(unittest.TestCase):
     def test_a_new_pr_without_the_footer_is_a_warning(self):
         warn = self.passes(bash('gh pr create -t "feat: x (#1)" --body "Closes #1"'))
         self.assertIn("missing-footer", warn)
-        self.assertEqual(self.passes(bash('gh pr create -t "feat: x (#1)" --body "Closes #1\n\nsession `lane-a`"')), "")
+        self.assertEqual(self.passes(bash('gh pr create -t "feat: x (#1)" --body "Closes #1\n\nsession \\`lane-a\\`"')), "")
         self.assertEqual(self.passes(bash('gh pr comment 5 --body "done"')), "")  # a comment needs no footer
 
     # DW-5
@@ -227,13 +227,118 @@ class Hook(unittest.TestCase):
         cmds = ['gh pr comment 5 --body "x"', 'gh issue create -t "x" -b "y"', 'gh pr review 5 --approve -b "y"',
                 "gh api repos/o/r/issues/1/comments -f body=x", 'git commit -m "feat: x"', 'git -C d commit -m "x"',
                 'cd sub && gh pr edit 5 --body "x"', '/usr/bin/gh pr create -t "x" -b "y"',
-                'gh pr merge 5 --squash --body "x"', "cat > b <<'EOF'\nx\nEOF\ngh pr create -t x -F b"]
+                'gh pr merge 5 --squash --body "x"', "cat > b <<'EOF'\nx\nEOF\ngh pr create -t x -F b",
+                'gh pr create \\\n  -t x \\\n  -b "y"', 'git -C d \\\n  commit -m "x"', 'timeout 9 git commit -m "x"',
+                'gh pr close 5 -c "x"', 'gh issue reopen 5 --comment "x"', 'gh release create v1 --notes "x"',
+                "gh api graphql -f query='mutation { x }'", "gh api repos/o/r/pulls/5/reviews --input r.json",
+                "bash -c 'gh pr comment 5 --body x'", 'git commit -m "x" --trailer "K: v"']
         for cmd in cmds:
             with self.subTest(cmd=cmd):
                 self.assertIsNotNone(ol.extract("Bash", {"command": cmd}, str(self.t)))
                 self.assertTrue(mod._post_candidate(bash(cmd)))
-        for name in ("mcp__github__create_pull_request", "mcp__slack__slack_send_message"):
+        for name in ("mcp__github__create_pull_request", "mcp__slack__slack_send_message",
+                     "mcp__github__merge_pull_request", "mcp__github__add_issue_comment",
+                     "mcp__slack__slack_send_message_draft", "mcp__github__create_or_update_file"):
             self.assertTrue(mod._post_candidate({"tool_name": name, "tool_input": {}}))
+
+    # review 1 of PR 837: every form below passed silently at bc3628e; now each is denied or "not checked"
+    def test_a_value_that_starts_with_a_dash_or_is_attached_is_read(self):  # S1
+        for cmd in (f'gh pr comment 5 --body "- first point\n- the key is {TOKEN}"',
+                    f'gh issue create -t x -b "-- note: {TOKEN}"', f'gh pr comment 5 -b"{TOKEN}"'):
+            with self.subTest(cmd=cmd):
+                self.assertIn("secret", self.denied(bash(cmd)))
+        for cmd in (f'git commit -m "- tidy\n\n{TRAILER}"', f'git commit -m"x\n\n{TRAILER}"'):
+            with self.subTest(cmd=cmd):
+                self.assertIn("attribution", self.denied(bash(cmd)))
+        for cmd in ('gh pr comment 5 --body "- first point\n- the key is rotated"', 'git commit -m "- tidy"',
+                    'gh pr create -t x -b "- one\n- two\n\nsession \\`a\\`"'):  # no false missing-footer either
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.passes(bash(cmd)), "")
+
+    def test_a_heredoc_on_stdin_is_the_body(self):  # S2
+        for cmd, rule in ((f"gh pr comment 5 --body-file - <<'EOF'\nkey {TOKEN}\nEOF", "secret"),
+                          (f"cat <<'EOF' | gh pr comment 5 -F -\nkey {TOKEN}\nEOF", "secret"),
+                          (f"git commit -F - <<'EOF'\nfeat: x\n\n{TRAILER}\nEOF", "attribution")):
+            with self.subTest(cmd=cmd):
+                self.assertIn(rule, self.denied(bash(cmd)))
+                self.assertEqual(self.passes(bash(cmd.replace(TOKEN, "rotated").replace(TRAILER, "Refs: #1"))), "")
+        self.assertIn("not checked", self.passes(bash("python3 gen.py | gh pr comment 5 -F -")))  # stdin elsewhere
+
+    def test_a_line_continuation_keeps_the_command_whole(self):  # S3
+        self.assertIn("secret", self.denied(bash(f'gh pr create \\\n  --title "feat: x" \\\n  --body "key {TOKEN}"')))
+        self.assertIn("attribution", self.denied(bash(f'git -C repo \\\n  commit -m "x\n\n{TRAILER}"')))
+        self.assertEqual(self.passes(bash('gh pr create \\\n  --title "feat: x" \\\n  --body "x\n\nsession \\`a\\`"')),
+                         "")
+        self.assertEqual(self.passes(bash('git -C repo \\\n  commit -m "feat: x"')), "")
+
+    def test_a_quote_inside_a_cat_heredoc_substitution_does_not_cut_the_message(self):  # W1
+        cmd = f"git commit -m \"$(cat <<'EOF'\nRevert \"feat: x\"\n\n{TRAILER}\nEOF\n)\""
+        self.assertIn("attribution", self.denied(bash(cmd)))
+        self.assertEqual(self.passes(bash(cmd.replace(TRAILER, "Refs: #1"))), "")
+        self.assertIn("not checked", self.passes(bash('gh pr comment 5 --body "unbalanced')))
+
+    def test_an_expansion_or_a_file_written_first_is_not_checked(self):  # W2
+        for cmd in ('gh pr comment 5 --body "$(cat body.md)"', 'gh pr comment 5 --body "$BODY"',
+                    'gh pr comment 5 --body "`cat body.md`"', "python3 gen.py > c.md && gh pr comment 5 -F c.md"):
+            with self.subTest(cmd=cmd):
+                self.assertIn("not checked", self.passes(bash(cmd)))
+        (self.t / "c.md").write_text(f"stale {TOKEN}")  # a stale file with a token is no false deny
+        self.assertIn("not checked", self.passes(bash("python3 gen.py > c.md && gh pr comment 5 -F c.md")))
+        self.assertIn("secret", self.denied(bash(f'gh pr comment 5 --body "$BODY {TOKEN}"')))  # typed text still counts
+        for cmd in ("gh pr comment 5 --body 'costs $5'", 'gh pr comment 5 --body "costs \\$5"'):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.passes(bash(cmd)), "")
+
+    def test_the_other_post_forms_are_read(self):  # W3
+        for cmd, rule in ((f'git commit -m "feat: x" --trailer "{TRAILER}"', "attribution"),
+                          (f'timeout 60 git commit -m "x\n\n{TRAILER}"', "attribution"),
+                          (f'env X=1 git commit -m "x\n\n{TRAILER}"', "attribution"),
+                          (f"bash -c 'gh pr comment 5 --body \"{TOKEN}\"'", "secret"),
+                          (f'gh pr close 5 --comment "{TOKEN}"', "secret"),
+                          (f'gh issue close 5 -c "{TOKEN}"', "secret"),
+                          (f'gh release create v1 --notes "{TOKEN}"', "secret"),
+                          (f"gh api repos/o/r/pulls/5/reviews -f 'comments[][body]={TOKEN}'", "secret"),
+                          (f"gh api graphql -f query='mutation {{ addComment(input:{{body:\"{TOKEN}\"}}) {{ x }} }}'",
+                           "secret"),
+                          (f"cat > r.json <<'EOF'\n{{\"body\": \"{TOKEN}\"}}\nEOF\n"
+                           "gh api repos/o/r/pulls/5/reviews --input r.json", "secret")):
+            with self.subTest(cmd=cmd):
+                self.assertIn(rule, self.denied(bash(cmd)))
+        for cmd in ('git commit -m "feat: x" --trailer "Reviewed-by: A <a@example.org>"', "gh pr close 5",
+                    'gh release create v1 --notes "first cut"', "gh api graphql -f query='query { viewer { login } }'",
+                    "gh api repos/o/r/pulls/5/reviews -f event=APPROVE", 'bash -c "ls -la"'):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.passes(bash(cmd)), "")
+        self.assertIn("not checked", self.passes(bash("gh api repos/o/r/pulls/5/reviews --input review.json")))
+
+    def test_a_mention_is_no_post(self):  # N2
+        self.assertEqual(self.passes(bash(f'echo gh pr comment 5 --body "{TOKEN}"')), "")
+        self.assertEqual(self.passes({"tool_name": "mcp__github__get_issue", "tool_input": {"title": TOKEN}}), "")
+        self.assertIn("secret", self.denied(bash(f'echo x && gh pr comment 5 --body "{TOKEN}"')))
+        for cmd in ('git commit -m "docs: run \\`gh pr create\\` first"', "git commit -m 'docs: run `gh pr create` first'"):
+            with self.subTest(cmd=cmd):  # a post that mentions a post shape in literal backticks
+                self.assertEqual(self.passes(bash(cmd)), "")
+
+    def test_an_mcp_text_it_does_not_read_is_not_checked(self):  # N3
+        warn = self.passes({"tool_name": "mcp__github__create_or_update_file",
+                            "tool_input": {"message": "docs: x", "content": "text"}})
+        self.assertIn("not checked", warn)
+
+    def test_a_read_call_exits_in_the_fast_path(self):  # N1
+        heavy = {"outbound_lint", "kit_profile", "argparse", "subprocess"}
+        for payload in (bash("gh api repos/o/r/pulls/5 --jq .title"),
+                        {"tool_name": "mcp__github__get_file_contents", "tool_input": {"path": "x"}},
+                        {"tool_name": "mcp__slack__slack_read_channel", "tool_input": {"channel_id": "C1"}}):
+            with self.subTest(payload=payload):
+                mods, out = self.imported(payload)
+                self.assertEqual(out, "")
+                self.assertFalse(mods & heavy, sorted(mods & heavy))
+
+    def test_the_fast_path_pattern_is_outbound_lints(self):
+        mod = self.load()
+        self.assertEqual(mod._POST_RE, ol.POST_CANDIDATE_RE.pattern)
+        self.assertEqual(mod._MCP_WRITE, ol.MCP_WRITE_RE.pattern)
+
 
 
 if __name__ == "__main__":

@@ -541,13 +541,16 @@ or found, or when anything in the adapter itself fails, so a machine that has no
                        whose lane holds the lease `<scope>`, or of a session that works the epic `<scope>` unless its row says `role: orchestrator` (a subagent always),
                        while `state/swarm/STOP-<scope>` exists (`lease.py stop`) → deny with the reason; the outbox
                        send, inbox drain, ack, lease release and ending a task stay allowed. With no STOP file a
-                       call that is not a file write exits before any store read. A post (`gh pr|issue|api`, `git
-                       commit`, a GitHub or Slack MCP tool) is linted before it leaves (outbound_lint.py
-                       `extract` + `check_post`): a secret shape, an AI attribution line or a chat send that is
-                       not a draft (unless `outbound.chat_send` is `allow`) → deny naming the rule, never the
-                       token; a local path, a bare tracker key, a missing session footer on a new PR, a chat
-                       format hit or an unreadable body → `additionalContext` warnings, the call goes through;
-                       any error in the lint → the call goes through and one hooks.log line
+                       call that writes no file and is no post candidate exits before any store read. A post
+                       candidate (`gh pr|issue` create/comment/edit/review/merge/close/reopen, a `gh api` write,
+                       `gh release create|edit`, `git commit`, a GitHub or Slack MCP tool that writes) is linted
+                       before it leaves (outbound_lint.py `extract` + `check_post`): a secret shape, an AI
+                       attribution line or a chat send that is not a draft (unless `outbound.chat_send` is
+                       `allow`) → deny naming the rule, never the token; a local path, a bare tracker key, a
+                       missing session footer on a new PR, a chat format hit, or a text it could not read (a
+                       body from another program's output, `$VAR`/`$(…)`, a missing file, a command that does
+                       not parse) → `additionalContext` warnings ("not checked"), the call goes through; any
+                       error in the lint → the call goes through and one hooks.log line
   post-tool-use        a Write/Edit under the content root → `ctx validate --changed --adopt`; a finding (exit 3)
                        comes back as `{"systemMessage": …}`; any exit but 0 or
                        NO_STORE (or a timeout) comes back as `ctx validate did not run: …`. Also run after a write
@@ -1341,9 +1344,13 @@ Classes: `secret` and `attribution` are `block` on every surface; `local-path` a
 
 Posts from a tool call (the PreToolUse hook, `ctx_adapter.py hook pre-tool-use`, and `session_retro.py`):
   `extract(tool_name, tool_input, cwd)` returns the post a call makes — `gh pr|issue create|comment|edit|review`,
-  `gh pr merge` (its subject and body), `gh api` `body`/`title` fields, `git commit -m|-F`, a GitHub MCP write, a
-  chat send or draft (a Slack MCP tool told by its name) — or None. A body file is read from a heredoc in the same
-  command first, then from disk; a body it cannot read is None in the post's texts: "not checked", never clean.
+  `gh pr|issue close|reopen --comment`, `gh pr merge` (its subject and body), `gh release create|edit --notes`,
+  `gh api` fields whose key ends in body/title/message, a `graphql` query and `--input`, `git commit -m|-F|--trailer`,
+  a GitHub MCP write, a chat send or draft (a Slack MCP tool told by its name) — or None. `scan()` reads the command
+  whole (continuations, heredocs, stdin, `$(cat <<'EOF' …)`, wrappers, `bash -c`). A text it cannot read is None in
+  the post's texts: "not checked", never clean — a value holding `$X`/`$(…)`/a backtick, stdin from a program, a
+  missing body file or one the command writes first, a command the candidate test (`POST_CANDIDATE_RE`) matches
+  whose quotes do not parse. Only a call that is positively no post is None.
   `check_post(post)` is the hook's verdict: `secret` and `attribution` deny (a commit message is checked for those
   two only); a chat send that is not a draft is denied unless the env store's `outbound.chat_send` is `allow`;
   every other hit, a missing session footer on a new PR and a text it could not read are warnings.

@@ -97,17 +97,31 @@ flowchart TB
 Every text that leaves the workspace goes through one lint, `context-db/bin/outbound_lint.py`; its docstring holds
 the shape lists. It runs in two places:
 
-- **Before a post leaves**: the `PreToolUse` hook (`ctx_adapter.py hook pre-tool-use`) lets a call that may post
-  (`gh api`, `gh pr|issue create|comment|edit|review|merge`, `git commit`, a GitHub or Slack MCP tool) past its fast
-  path; any other call still exits there, before any import. `extract()` reads the post's surface and text, a body
-  file written by a heredoc in the same command included; `check_post()` judges it:
+- **Before a post leaves**: the `PreToolUse` hook (`ctx_adapter.py hook pre-tool-use`) lets a post candidate past
+  its fast path: a `gh pr|issue` create, comment, edit, review, merge, close or reopen, a `gh api` write (`-f`/`-F`,
+  `--input`, `-X`, `graphql`), `gh release create|edit`, a `git commit`, a GitHub or Slack MCP tool whose name says
+  it writes. Any other call, a `gh api` read and an MCP read included, still exits there, before any import.
+  `extract()` reads the command whole: line continuations joined, a value that starts with `-` or is attached
+  (`-mTEXT`), a body on stdin (`-F -`, `--body-file -`, `--input -` from a heredoc, `<<<`, `< file` or a piped `cat`,
+  `echo` or `printf`), a body file a heredoc in the same command writes, a `$(cat <<'EOF' … EOF)` body with quotes in
+  it, `--trailer`, the wrappers `timeout`, `env`, `nice`, `sudo`, `xargs`, `command`, `bash -c` and `eval`, and the
+  `gh api` fields whose key ends in `body`, `title` or `message` plus a `graphql` query. `check_post()` judges it:
   - **deny**, through the hook's deny output, naming the rule and never the token: a secret shape, an AI attribution
-    line (in a post or a commit message), and a chat send that is not a draft unless the env store's
+    line (in a post, a commit message or a commit trailer), and a chat send that is not a draft unless the env store's
     `outbound.chat_send` is `allow` (default `deny`; any other value or an unreadable store keeps the deny and says so).
     A shape quoted inside a code fence is still a hit: the text leaves with it.
   - **warn**, as `additionalContext` the model reads, the call goes through: a local path, a bare tracker key on a
-    tracker that is not GitHub, a missing `session `<name>`` footer on a new PR, a chat format hit, a body it could
-    not read ("not checked", never clean). A commit message is checked for the deny rules only.
+    tracker that is not GitHub, a missing `session `<name>`` footer on a new PR, a chat format hit. A commit message is
+    checked for the deny rules only.
+  - **not checked** (a warning, never clean and never a deny): a call the candidate test matched whose text the hook
+    cannot read — a command whose quotes do not parse, a value holding `$VAR`, `$(…)` or a backtick (its typed text is
+    still linted), a body from another program's output, a missing or unreadable body file, a file an earlier part
+    of the same command writes (the copy on disk is stale), `gh pr create --fill`, an MCP file content or canvas.
+    Only a call that is positively no post passes silently: a read, a mention (`echo gh pr comment …`, a `grep`).
+  - **not read at all**: a post the candidate test does not see — through `ssh`, a script file, a shell function or
+    alias, a command name in a variable (`"$GH" pr comment`); a mail send; a `gh` call other than the forms above.
   - **fail open**: an error anywhere in the lint lets the call through and writes one line to the scratch dir's
-    `hooks.log`; so does a body it could not read.
-- **After the session**: `session_retro.py` finds the same posts with the same parser and reports them as candidates.
+    `hooks.log`; so does a text it could not read.
+- **After the session**: `session_retro.py` finds the posts with the same parser (`outbound_lint.scan`, `_opts`,
+  `_gh`) and reports them as candidates; it reads `gh pr|issue|api` and `git commit` as it did before, and it also
+  looks for `gh` past the command word, a finder that may over-find.

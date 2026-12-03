@@ -38,7 +38,8 @@ import tempfile
 from pathlib import Path
 
 import outbound_lint  # same dir — the one outbound lint's shape lists and its command parser
-from outbound_lint import _gh, _opts, _segments, _tokens, _unheredoc, read_body, split_heredocs  # noqa: F401
+from outbound_lint import (GIT_COMMIT_VALUES, _gh, _opts, _segments, _tokens, _unheredoc, read_body,  # noqa: F401
+                           scan, split_heredocs, value_flags)
 import commit_style  # same dir — the title / subject check pr-open uses
 import transcripts  # same dir — the shared transcript reader
 
@@ -295,7 +296,7 @@ class Retro:
                 continue
             cmd = inp.get("command", "")
             cwd = c["cwd"]
-            segs = _segments(_tokens(split_heredocs(cmd)[0]))
+            segs = scan(cmd).words()
             for si, seg in enumerate(segs):
                 if seg[0] == "cd" and len(seg) > 1:  # later segments of this command run there
                     cwd = os.path.normpath(os.path.join(cwd, os.path.expanduser(seg[1])))
@@ -318,7 +319,7 @@ class Retro:
                 if is_merge:
                     merges.append(c)
                 if seg and seg[0] == "git" and "commit" in seg:
-                    pre, o = seg[1: seg.index("commit")], _opts(seg[seg.index("commit") + 1:])
+                    pre, o = seg[1: seg.index("commit")], _opts(seg[seg.index("commit") + 1:], GIT_COMMIT_VALUES)
                     m = o.get("--message") or next((v for k, v in o.items() if re.fullmatch(r"-[a-zA-Z]*m", k)), None)
                     msg = _unheredoc(m[0]) if m else (body_of(o, inline=(), files=("-F", "--file")) or "")
                     subject = msg.strip().splitlines()[0] if msg.strip() else ""
@@ -338,7 +339,7 @@ class Retro:
                 if g is None:
                     continue
                 kind, verb, rest = g
-                o = _opts(rest)
+                o = _opts(rest, value_flags(kind, verb))
                 if kind == "api":
                     fields = [v for k in ("-f", "-F", "--field", "--raw-field") for v in o.get(k, [])]
                     if any(re.search(r"/(?:issues|pulls)/\d+/labels/?$", p) for p in rest if not p.startswith("-")):

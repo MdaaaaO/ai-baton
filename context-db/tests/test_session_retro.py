@@ -176,6 +176,20 @@ class RuleChecks(RetroCase):
             "git commit -qm \"$(cat <<'EOF'\nfix(sync): release the lock\n\nCo-Authored-By: Claude <noreply@example.invalid>\nEOF\n)\"")
         self.assertIn("attribution-leak", self.rules(commit))
 
+    def test_a_multi_line_or_dash_body_post_is_found(self):
+        # #800 review: a `\` + newline continuation, a value that starts with `-` and a `"` inside `$(cat <<'EOF' …)`
+        trailer = "Co-" + "Authored-By: Claude <noreply@example.invalid>"
+        multi = Builder().user("go").bash("gh pr create -R acme/widgets \\\n  --title 'feat(widgets): add it' \\\n"
+                                          "  --body 'Closes #5' -l x")
+        self.assertIn("pr-no-footer", self.rules(multi))
+        dash = Builder().user("go").bash(f'git commit -m "- tidy\n\n{trailer}"')
+        self.assertIn("attribution-leak", self.rules(dash))
+        quoted = Builder().user("go").bash(f"git commit -m \"$(cat <<'EOF'\nRevert \"feat: x\"\n\n{trailer}\nEOF\n)\"")
+        self.assertIn("attribution-leak", self.rules(quoted))
+        clean = Builder().user("go").bash("gh pr create -R acme/widgets \\\n  --title 'feat(widgets): add it' \\\n"
+                                          f"  --body '- one\n\n{FOOTER}' -l x")
+        self.assertNotIn("pr-no-footer", self.rules(clean))
+
     def test_store_write_from_worktree_without_context_root(self):
         wt = "/work/.worktrees/kit_x"
         hit = Builder(cwd=wt).user("go").bash("python3 context-db/bin/kb.py set github.person x y --from user")

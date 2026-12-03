@@ -88,13 +88,16 @@ or found, or when anything in the adapter itself fails, so a machine that has no
                        whose lane holds the lease `<scope>`, or of a session that works the epic `<scope>` unless its row says `role: orchestrator` (a subagent always),
                        while `state/swarm/STOP-<scope>` exists (`lease.py stop`) → deny with the reason; the outbox
                        send, inbox drain, ack, lease release and ending a task stay allowed. With no STOP file a
-                       call that is not a file write exits before any store read. A post (`gh pr|issue|api`, `git
-                       commit`, a GitHub or Slack MCP tool) is linted before it leaves (outbound_lint.py
-                       `extract` + `check_post`): a secret shape, an AI attribution line or a chat send that is
-                       not a draft (unless `outbound.chat_send` is `allow`) → deny naming the rule, never the
-                       token; a local path, a bare tracker key, a missing session footer on a new PR, a chat
-                       format hit or an unreadable body → `additionalContext` warnings, the call goes through;
-                       any error in the lint → the call goes through and one hooks.log line
+                       call that writes no file and is no post candidate exits before any store read. A post
+                       candidate (`gh pr|issue` create/comment/edit/review/merge/close/reopen, a `gh api` write,
+                       `gh release create|edit`, `git commit`, a GitHub or Slack MCP tool that writes) is linted
+                       before it leaves (outbound_lint.py `extract` + `check_post`): a secret shape, an AI
+                       attribution line or a chat send that is not a draft (unless `outbound.chat_send` is
+                       `allow`) → deny naming the rule, never the token; a local path, a bare tracker key, a
+                       missing session footer on a new PR, a chat format hit, or a text it could not read (a
+                       body from another program's output, `$VAR`/`$(…)`, a missing file, a command that does
+                       not parse) → `additionalContext` warnings ("not checked"), the call goes through; any
+                       error in the lint → the call goes through and one hooks.log line
   post-tool-use        a Write/Edit under the content root → `ctx validate --changed --adopt`; a finding (exit 3)
                        comes back as `{"systemMessage": …}`; any exit but 0 or
                        NO_STORE (or a timeout) comes back as `ctx validate did not run: …`. Also run after a write
@@ -194,29 +197,38 @@ _RAW_STDIN: str | None = None  # the hook input the fast path below already read
 
 
 def _post_candidate(data: dict) -> bool:
-    """One cheap test on the tool name or the command text: could this call post something (`gh api`, a `gh pr|issue`
-    create/comment/edit/review/merge, a `git commit`, a GitHub or Slack MCP tool)? A false yes costs the full hook's start; a false no lets a
-    post through unlinted, so the test is wide and `outbound_lint.extract` decides. `re` is loaded by `json`."""
+    """One cheap test on the tool name or the command text: could this call post something (a `gh api` write, a
+    `gh pr|issue` create/comment/edit/review/merge/close/reopen, `gh release create|edit`, a `git commit`, a GitHub
+    or Slack MCP tool whose name says it writes)? A false yes costs the full hook's start; a false no lets a post
+    through unlinted, so the test is wide and `outbound_lint.extract` decides: a matched call is a post it reads,
+    positively no post, or "not checked". The pattern is outbound_lint's `POST_CANDIDATE_RE` and `MCP_WRITE_RE`
+    (a test holds them equal), copied so a call that is no post imports nothing. `re` is loaded by `json`."""
     import re
     name = data.get("tool_name")
     if not isinstance(name, str):
         return False
     if name.startswith("mcp__"):
         low = name.lower()
-        return "github" in low or "slack" in low
+        return ("github" in low or "slack" in low) and bool(re.search(_MCP_WRITE, low.rsplit("__", 1)[-1]))
     if name != "Bash":
         return False
     ti = data.get("tool_input")
     cmd = ti.get("command") if isinstance(ti, dict) else None
-    return isinstance(cmd, str) and bool(re.search(
-        r"(?<![\w.-])gh\s+(?:api\b|(?:pr|issue)\s+(?:[^\n;&|]*\s)?(?:create|comment|edit|review|merge)\b)"
-        r"|(?<![\w.-])git\b[^\n]*?\bcommit\b", cmd))
+    return isinstance(cmd, str) and bool(re.search(_POST_RE, cmd.replace("\\\n", "")))
+
+
+_POST_RE = (r"(?<![\w.-])gh\s+(?:api\b[^\n]*?(?:\s-[fFX]|\s--(?:field|raw-field|input|method)\b|\bgraphql\b)"
+            r"|(?:pr|issue)\s+(?:[^\n;&|]*\s)?(?:create|comment|edit|review|merge|close|reopen)\b"
+            r"|release\s+(?:create|edit)\b)"
+            r"|(?<![\w.-])git\b[^\n]*?\bcommit\b")
+_MCP_WRITE = (r"(?:^|_)(?:create|add|update|submit|send|post|reply|push|merge|schedule|comment|edit|"
+              r"write|draft|review)(?:_|$)")
 
 
 def _fast_pre_tool_use() -> None:
     """The PreToolUse hook runs on every work call, so its no-STOP path must cost little more than the interpreter's
-    start. Before any heavy import: when the tool writes no file and no `state/swarm/STOP-*` file exists, exit 0 with
-    no output. Anything it cannot settle from the environment (an unusual content-root layout, bad input) falls
+    start. Before any heavy import: when the tool writes no file, is no post candidate (`_post_candidate`) and no
+    `state/swarm/STOP-*` file exists, exit 0 with no output. Anything it cannot settle from the environment (an unusual content-root layout, bad input) falls
     through to the full hook, which decides the same way. The root rule below is the cheap cases of
     `kit_profile.context_root()`: `CONTEXT_ROOT`, the `.context/` beside the kit, `CLAUDE_PROJECT_DIR`."""
     global _RAW_STDIN
