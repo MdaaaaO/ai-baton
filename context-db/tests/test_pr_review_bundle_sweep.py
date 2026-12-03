@@ -104,7 +104,7 @@ class BundleBlobCap(unittest.TestCase):
     def test_a_malformed_glob_list_or_blob_cap_is_exit_2_not_a_silent_default(self):
         for cfg in ({"bundle_skip_globs": "*.lock"}, {"bundle_skip_globs": [1]}, {"bundle_blob_max_kb": "big"},
                     {"bundle_blob_max_kb": "256"}, {"bundle_blob_max_kb": 0}, {"bundle_blob_max_kb": "08"},
-                    {"bundle_blob_max_kb": 1.5}):
+                    {"bundle_blob_max_kb": 1.5}, {"bundle_blob_max_kb": False}):
             with self.subTest(cfg=cfg):
                 self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
                 r, _out = self.run_fetch([file_row("a.txt")])
@@ -183,10 +183,10 @@ class OrphanSweep(unittest.TestCase):
                 f"---\nsession: {name}\nsession_id: {sid}\nstatus: {status}\n---\n")
         return ctx
 
-    def record(self, d, ctx):
+    def record(self, d, ctx, pid=None):
         rec = d / "pr-review" / "context-root"
         t = (d / "pr-review").stat().st_mtime   # as old as the bundle it was written with
-        rec.write_text(f"{ctx}\n")
+        rec.write_text(f"{ctx}\n" + (f"{pid}\n" if pid else ""))
         os.utime(rec, (t, t))
         os.utime(d / "pr-review", (t, t))
 
@@ -227,15 +227,51 @@ class OrphanSweep(unittest.TestCase):
         self.assertEqual([t for t, _n, _w in removed], [old / "pr-review"])
         self.assertTrue((fresh / "pr-review").exists())
 
-    def test_scratch_records_its_store(self):
-        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_JOB_DIR", "KIT_SCRATCH", "XDG_RUNTIME_DIR")}
-        parent = Path(tempfile.mkdtemp(prefix="kit-orphan-rec."))
-        self.addCleanup(shutil.rmtree, parent, True)
-        env.update(TMPDIR=str(parent), CLAUDE_CODE_SESSION_ID="rec-test", CONTEXT_ROOT=str(parent / "store"))
+    def scratch_run(self, parent=None, **extra):
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("CLAUDE_JOB_DIR", "KIT_SCRATCH", "XDG_RUNTIME_DIR", "CONTEXT_ROOT", "CLAUDE_PID")}
+        if parent is None:
+            parent = Path(tempfile.mkdtemp(prefix="kit-orphan-rec."))
+            self.addCleanup(shutil.rmtree, parent, True)
+        env.update(TMPDIR=str(parent), CLAUDE_CODE_SESSION_ID="rec-test", **extra)
         r = subprocess.run([sys.executable, str(KIT / "context-db" / "bin" / "kit_profile.py"), "scratch", "pr-review"],
                            env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual((Path(r.stdout.strip()) / "context-root").read_text().strip(), str(parent / "store"))
+        want = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import kit_profile as k; "
+                               "print(k.context_root().resolve())", str(KIT / "context-db" / "bin")],
+                              env=env, capture_output=True, text=True, timeout=30).stdout.strip()
+        return Path(r.stdout.strip()), want
+
+    def test_scratch_records_the_live_store_and_the_owning_pid(self):
+        top, want = self.scratch_run(CLAUDE_PID=str(os.getpid()))
+        self.assertEqual((top / "context-root").read_text(), f"{want}\n{os.getpid()}\n")
+
+    def test_scratch_rewrites_the_record_when_it_differs(self):
+        parent = Path(tempfile.mkdtemp(prefix="kit-orphan-rec."))
+        self.addCleanup(shutil.rmtree, parent, True)
+        top, want = self.scratch_run(parent, CLAUDE_PID="111")
+        (top / "context-root").write_text("/old/store\n99\n")
+        top, _w = self.scratch_run(parent, CLAUDE_PID="222")
+        self.assertEqual((top / "context-root").read_text(), f"{want}\n222\n")
+
+    def test_a_fixture_store_is_never_recorded(self):
+        top, _want = self.scratch_run(CONTEXT_ROOT=str(Path(tempfile.mkdtemp(prefix="kit-fixture-store."))), CLAUDE_PID="111")
+        self.assertFalse((top / "context-root").exists())
+
+    def test_a_live_recorded_pid_keeps_an_old_unregistered_bundle(self):
+        ctx = self.store([])
+        d = self.session("sid-never-registered", age_hours=30)
+        self.record(d, ctx, pid=os.getpid())
+        removed = kit_profile.sweep_orphan_pr_review(root=self.root)
+        self.assertEqual(removed, [])
+        self.assertTrue((d / "pr-review").exists())
+
+    def test_a_dead_recorded_pid_with_no_row_falls_to_the_age_rule(self):
+        ctx = self.store([])
+        d = self.session("sid-gone", age_hours=30)
+        self.record(d, ctx, pid=self.dead_pid())
+        removed = kit_profile.sweep_orphan_pr_review(root=self.root)
+        self.assertEqual([t for t, _n, _w in removed], [d / "pr-review"])
 
     def test_a_file_rewritten_in_place_keeps_an_old_tree(self):
         d = self.session("sess-busy", age_hours=30)

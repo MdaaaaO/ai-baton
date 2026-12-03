@@ -29,7 +29,7 @@ BMAXF=$(jq -r '.bundle_max_files // 60' "$ROOT/config.json"); BMAXKB=$(jq -r '.b
 # generated); the diff stays in diffs/ and diff.patch. A config.json that sets the key replaces the default list.
 # A malformed value is exit 2 like an unparsable config.json — never a silent fallback that turns the guard off.
 # A glob is matched against the whole path and against the basename (so `go.sum` also skips `svc/go.sum`).
-BLOBKB=$(jq -r '(.bundle_blob_max_kb // 256) | if type=="number" and . >= 1 and . == floor then tostring else "bad" end' "$ROOT/config.json")
+BLOBKB=$(jq -r 'if has("bundle_blob_max_kb") then .bundle_blob_max_kb else 256 end | if . == null then 256 else . end | if type=="number" and . >= 1 and . == floor then (floor | tostring) else "bad" end' "$ROOT/config.json")
 case $BLOBKB in bad|''|*[!0-9]*) echo "fetch-context.sh: bundle_blob_max_kb in $ROOT/config.json must be a whole number of KB, 1 or more (a JSON number, not a string)" >&2; exit 2;; esac
 SKIPGLOBS=$(jq -r '(.bundle_skip_globs // ["package-lock.json","pnpm-lock.yaml","yarn.lock","*.lock","go.sum","*.min.*","*.snap","*/__snapshots__/*","*.generated.*","*_pb2.py","*.pb.go"]) | if type=="array" and all(.[]; type=="string") then .[] else error("bundle_skip_globs must be a list of strings") end' "$ROOT/config.json" 2>&1) \
   || { echo "fetch-context.sh: bundle_skip_globs in $ROOT/config.json must be a list of strings ($(printf '%s' "$SKIPGLOBS" | head -1))" >&2; exit 2; }
@@ -197,7 +197,8 @@ if [ "$bundle" = 1 ]; then
     for f in "$BLOBERR"/*; do
       ln=$(cat "$f")
       p=$(printf '%s\n' "$ln" | sed -E 's/^blob [^:]+:(.*) failed after [0-9]+ attempts:.*/\1/')
-      [ "$p" != "$ln" ] && [ -n "$p" ] && { printf '%s\tfetch-failed: after retries, see errors.txt\n' "$p" >> "$out/skipped.tsv"; skipped=$((skipped+1)); }
+      [ "$p" != "$ln" ] && [ -n "$p" ] && { case "$ln" in *" failed after 0 attempts:"*) why="fetch-failed: over cap, skip not recorded";; *) why="fetch-failed: after retries, see errors.txt";; esac
+        printf '%s\t%s\n' "$p" "$why" >> "$out/skipped.tsv"; skipped=$((skipped+1)); }
       echo "$ln" >> "$ERR"
     done
   fi

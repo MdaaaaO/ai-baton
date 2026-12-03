@@ -182,7 +182,7 @@ else python3 "$KITDIR/context-db/bin/session.py" retire --dry-run 2>/dev/null ||
 [ "$retire_rc" = 0 ] || echo "standby retire did not run (exit $retire_rc)"
 # Review bundles (pr-review/ scratch) of sessions that ended without a handoff: --kill removes those of a gone
 # `pid-<n>` owner, and those with no live registry row (in the store the dir recorded) and no file modified for 24 h
-# (kit_profile.py scratch --sweep-orphan-pr-review); a live or unreadable owner keeps its bundle. List mode skips it.
+# (kit_profile.py scratch --sweep-orphan-pr-review); a live recorded pid, a live registry row or anything unreadable keeps its bundle. List mode skips it.
 if [ "$kill_mode" = 1 ]; then
   bundle_rc=0; bundle_out=$(python3 "$KITDIR/context-db/bin/kit_profile.py" scratch --sweep-orphan-pr-review 2>/dev/null) || bundle_rc=$?
   [ "$bundle_rc" = 0 ] || echo "review bundle sweep did not run (exit $bundle_rc)"
