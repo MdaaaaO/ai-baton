@@ -34,6 +34,24 @@ whole PR for the owner. Two outcomes per PR:
 `review-runner` with `model: sonnet`; otherwise its own model. A few-line fix needs no deep pass to find what its
 `DW-` ids already prove. The miss check (`docs/miss-check.md`) runs on the body file before ready either way.
 
+## Hosted CI
+
+`swarm.ci_command` (default `make -C context-db ci`) is the repo's CI command and `swarm.ci_workflow` (default `ci`)
+the hosted workflow that runs every gate of it; set them together. `docs/swarm.md` § Hosted CI as evidence has the
+rules; the calls, each in a clone and with the `gh-env` line:
+
+- Before `gh pr ready`: `python3 $BATON/context-db/bin/ci_evidence.py check --repo <owner/repo> --sha <full head sha>`
+  prints `CI: pass …` and exits 0. Exit 3 (pending): wait for it. Any other exit: no ready on that head; exit 1 is a
+  re-brief, exit 4, 5, 6 or 7 sends the gate to the local run.
+- A moved head after a `PASS … phase=read`: `python3 $BATON/context-db/bin/ci_evidence.py merge-only --repo-dir <clone>
+  --from <read head> --to <new head> --base origin/<base>`. Exit 0 and a `check` pass at the new head → the read
+  carries over to it. Exit 1 (a hand edit, a conflict, any other commit) → a new `READY` and a new read.
+- Fix rounds: after `swarm.fix_rounds` (default 2) re-briefs with findings, only a `BLOCK`, a failed check or a
+  finding that loses or exposes data starts another; each other finding is answered in the thread and listed as a
+  follow-up in the close comment and the digest.
+- Two open PRs of the epic on the same file: the one nearer its merge is readied first; the other merges the base
+  before its read.
+
 ## The verifier's input
 
 Spawn it fresh by name, in the background, every run (`docs/swarm.md` § Lifecycle). `model: sonnet` when every `DW-<n>`

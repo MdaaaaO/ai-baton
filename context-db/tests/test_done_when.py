@@ -369,6 +369,25 @@ class Probe(unittest.TestCase):
             p = run("probe", "--ticket", "-", "--repo-dir", td, stdin=ticket)
             self.assertEqual(p.stdout.strip(), "DW-1 passing")
 
+    def test_a_skipped_id_is_never_run_and_reads_skipped(self):
+        # the verifier leaves the CI-command id out when the hosted run passed at the pinned sha (#831)
+        with tempfile.TemporaryDirectory() as td:
+            ticket = ("## Done when\n\n- [ ] DW-1 marker · check: `touch ran`\n"
+                      "- [ ] DW-2 gates · check: `touch ci-ran`\n")
+            p = run("probe", "--ticket", "-", "--repo-dir", td, "--skip", "DW-2", stdin=ticket)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(p.stdout.splitlines(), ["DW-1 passing", "DW-2 skipped"])
+            self.assertTrue((Path(td) / "ran").exists())
+            self.assertFalse((Path(td) / "ci-ran").exists())
+
+    def test_a_skip_the_ticket_does_not_define_is_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            ticket = "## Done when\n\n- [ ] DW-1 marker · check: `touch ran`\n"
+            p = run("probe", "--ticket", "-", "--repo-dir", td, "--skip", "DW-7", stdin=ticket)
+            self.assertEqual((p.returncode, p.stdout), (2, ""))
+            self.assertIn("DW-7", p.stderr)
+            self.assertFalse((Path(td) / "ran").exists())
+
 
 class Close(unittest.TestCase):
     def _run(self, comment: str):

@@ -141,6 +141,36 @@ sequenceDiagram
   end
 ```
 
+### Hosted CI as evidence
+
+The repo's CI command (config `swarm.ci_command`, default `make -C context-db ci`) is the slowest check a ticket has,
+and the hosted workflow (config `swarm.ci_workflow`, default `ci`) runs the same gates on every push to a PR, drafts
+included, on a second OS too. The two keys are set together: the workflow must cover every gate of the command, or
+its pass is not evidence for it. `ci_evidence.py check --repo <o/r> --sha <full sha>` reads the hosted run at exactly
+that commit: exit 0 `CI: pass` only for a completed, successful run there; pending, failed, no run, another sha and
+`not available` each print their own line and exit non-zero, and the caller then runs the command locally, as before.
+
+- **First `READY`:** no PR exists yet, so the worker's full local run of `swarm.ci_command` is its evidence.
+- **Fix round:** the worker runs the test files it touched, pushes, and sends `READY` only on a `ci_evidence.py check`
+  pass at the pushed head.
+- **The verifier:** for the `DW-<n>` whose check is `swarm.ci_command`, a `ci_evidence.py check` pass at the pinned
+  commit (`phase=read`: the PR head; `phase=merged`: the merge commit) is the evidence, and `done_when.py probe --skip
+  DW-<n>` leaves it out. Not a pass: the local run. Every other check it runs itself; the worker's line is never this
+  evidence.
+
+The orchestrator keeps four rules:
+
+1. **Ready on a hosted pass.** Before `gh pr ready`, `ci_evidence.py check` passes at the head.
+2. **A merge-only head keeps its read.** A head that `ci_evidence.py merge-only --repo-dir <clone> --from <read head>
+   --to <new head> --base <base>` finds merge-only (every commit between is a conflict-free merge of the base, its tree
+   git's own merge) against a head with a `phase=read` pass keeps that pass once `ci_evidence.py check` passes at the
+   new head. A hand-resolved conflict or any other commit needs a new read.
+3. **Fix rounds are bounded.** After `swarm.fix_rounds` (default 2) re-briefs with findings, only a `BLOCK`, a failed
+   check or a finding that loses or exposes data starts another round. The rest is answered in the PR thread and
+   listed as follow-ups in the close comment and the digest, never dropped.
+4. **Overlapping PRs are readied in order.** When two open PRs of the epic touch the same file, the one nearer its
+   merge is readied first, and the other merges the base before its read.
+
 ## Authority matrix
 
 Who decides what. A *decision line* is one line in the grammar of `docs/carousel.md` § After the answer, written when
@@ -435,7 +465,7 @@ out; the order is fixed here.
 | 4 | Assignment | Assigns the next ready tickets of the current wave, up to `swarm.max_workers` (default 4), each with an assignment file and its own worktree, all spawned in one message with the model the Sizing line names. Never before the plan is approved, past the epic budget or under a `STOP`. Before any assignment to a peer it probes liveness: `ListAgents`, by ref, not heartbeat age. Where the harness has no peer list, the registry row's heartbeat is the probe. Right after the spawn it records each worker's ref with `swarm.py progress <key> <ticket> --ref <ref>`, which moves no row; `assign` ran before the ref existed. An incident lane may start past the plan (§ Authority matrix) and pre-empts the queue. |
 | 5 | Stalls | Stall and failover rules apply only to `assigned` and `claimed` rows. Rows in `pr`, `ready-to-merge`, `blocked`, `parked` or under a `HOLD` are exempt and have their own watches: the PR watch, the owner's decision, the hold's releaser. A worker with no new commit, status or comment past `swarm.stall_minutes` (default 90) has stalled. At two stalls it gets one re-brief, then the ticket is reassigned or parked, with a task ledger entry. An assignment whose worker is `unreachable`, whose registry row is `⚠ STALE`, that ended with no return or that lost its background task returns here: `swarm.py resume` shows whether to drive a PR it finds to merge, respawn it in place or reassign it. |
 | 6 | Budget | Reads spend per worker and per epic against the caps (`swarm_budget.py`); `swarm.py tick` runs the sweep itself. Past the epic cap it spawns nothing and the digest says so. A hard stop writes the STOP file. An epic cap with no orchestrator reading refuses the next spawn and closes the pool (`no_assign`, `assignable` empty): the sweep reads the orchestrator's session from `--session-id <id>`, or, without it, from this session only when its registry row says `role: orchestrator` on this epic. A cap that does not parse, a stop not written and a sweep that raises close the pool the same way. `swarm.py budget <key> --epic-usd none` (or `--worker-usd none`, with its decision line) removes the ledger's cap; the config default (`swarm.budget.epic_usd`, `swarm.budget.worker_usd`), if set, then applies. |
-| 7 | Integration | For a `READY` with no PR yet, or a peer's `PR`: a draft PR from the worker's body file, then the `review-runner` overview. Findings go back to the owning worker as `ASSIGN … rebrief=1`, carried inline; a clean review needs no wake. Owners per touched path come from the live code-owner rules; a path whose only reachable owner is the author is reported as `needs owner of <path>` at PR open, before any `READY` head counts toward the merge gate. With the overview back the orchestrator marks the PR ready and arms `pr-watch`; where a repo's own auto-merge could fire, the PR stays a draft until the verifier's read is back too. When the gates hold at that head the orchestrator moves the row to `ready-to-merge`. The merge is one standalone `pr-merge.sh` call pinned to the head the `READY` line carried. A moved head, a branch updated from its base included, needs a new `READY`, and the gates run again for it. Protected paths wait for the owner. |
+| 7 | Integration | For a `READY` with no PR yet, or a peer's `PR`: a draft PR from the worker's body file, then the `review-runner` overview. Findings go back to the owning worker as `ASSIGN … rebrief=1`, carried inline; a clean review needs no wake. Owners per touched path come from the live code-owner rules; a path whose only reachable owner is the author is reported as `needs owner of <path>` at PR open, before any `READY` head counts toward the merge gate. With the overview back and a `ci_evidence.py check` pass at the head, the orchestrator marks the PR ready and arms `pr-watch`; where a repo's own auto-merge could fire, the PR stays a draft until the verifier's read is back too. When the gates hold at that head the orchestrator moves the row to `ready-to-merge`. The merge is one standalone `pr-merge.sh` call pinned to the head the `READY` line carried. A moved head, a branch updated from its base included, needs a new `READY`; the gates run again for it unless it is merge-only against a read head and its hosted run passes (§ Hosted CI as evidence). Protected paths wait for the owner. |
 | 8 | Verify | Hands the verifier each `READY` head before its merge and each merged PR after it, and the epic's gates due: once every child has its passes, or, where the plan orders its gates in steps, each step's once the children that step names as merged first have theirs. A `PASS` with `phase=read` opens the merge gate for the head it names, at the next tick; a `FAIL` with `phase=read` goes back as a re-brief. A `FAIL` with `phase=merged` moves the row from `merged` to `blocked`, and the fix is a new assignment on a new branch. A `FAIL` with `phase=gates` leaves the gates it names open and sends the epic back to Run. |
 | 9 | Digest | At the first digest and every wave end, and once `swarm.digest_hours` (default 4) have passed when the ledger changed, as the tick's `digest` line says (`digest due (first\|wave-end\|window)`, `digest not-due next=<iso>` or `digest not-due unchanged`, and `digest` in `--json`; `digest.py due` gives the same answer). The digest prints only the sections with a new or changed line (shipped, blocked with who must act, decisions open, spend against caps, stalls, next), Blocked and Decisions open in full while not empty; `swarm-status` owns the form. |
 | 10 | Flush | Writes the task ledger, renders the `## Swarm` table and `prs.tsv`, updates the context doc and the registry row. |

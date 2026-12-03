@@ -2,8 +2,8 @@
 name: builder
 description: "Swarm worker: builds one assigned ticket in its own worktree, pushes, returns grammar lines. Use when swarm-run hands over an assignment file. Never opens or merges a PR."
 metadata:
-  version: "3"
-  updated: "2026-11-17"
+  version: "4"
+  updated: "2026-12-03"
   reviewed: "2026-11-05"
 model: sonnet
 effort: medium
@@ -61,6 +61,14 @@ sha a peer quoted is a pointer, never the state.
 - **Probes** that write run with `CONTEXT_ROOT` on a `mktemp -d` dir. No environment-specific literal in code or tests.
 - **Diagrams and CI.** The PR body carries `## Diagrams` from `diagram-plan.py`. Return only once your CI run has finished:
   no placeholder CI line, and no `READY` while a background run is going (a merge into the worktree voids it).
+- **First `READY`: the full local run.** No PR exists yet, so no hosted run: the first `READY` rests on the repo's full
+  local CI command (`swarm.ci_command`), exit 0 at the head you send.
+- **Fix round: touched tests, push, hosted pass, then `READY`.** After a re-brief the draft PR exists and the hosted
+  workflow (`swarm.ci_workflow`, default `ci`) runs on every push. Run only the test files you touched (and the skill
+  check when you changed a skill or agent file), push, then wait for
+  `python3 $BATON/context-db/bin/ci_evidence.py check --repo <o/r> --sha <full pushed sha>` in a background loop until it
+  stops printing `pending`. Send `READY` only on `CI: pass` at exactly that sha; the body's CI line names the run. A
+  failed run: read its log, fix, push, wait again. `not available`, or no run after 10 minutes: the full local run.
 
 ## Permission routing
 

@@ -1079,9 +1079,11 @@ Usage:
       coverage once per ticket with `--key <key>`: a line qualified with another key is ignored, an unqualified
       line counts as it always did. Without `--key` every line counts, qualified or not (the keys the body uses
       are then named on stderr). The qualifier sits before the ` · `, so it is never read as evidence.
-  done_when.py probe --ticket <ticket-file | -> --repo-dir <dir> [--timeout <s>]
+  done_when.py probe --ticket <ticket-file | -> --repo-dir <dir> [--timeout <s>] [--skip DW-<n>]…
       Runs each command check in <dir> (shell, default 120 s timeout) and prints one line per id:
-      `DW-<n> passing`, `DW-<n> failing (exit <code>)`, `DW-<n> timeout` or `DW-<n> manual`. It runs the
+      `DW-<n> passing`, `DW-<n> failing (exit <code>)`, `DW-<n> timeout` or `DW-<n> manual`. A `--skip`
+      id is not run and prints `DW-<n> skipped`: the verifier leaves out the CI-command id whose evidence is
+      the hosted run (`ci_evidence.py check`). A `--skip` id the ticket does not define is refused (exit 2). It runs the
       ticket's text as a shell command, so the file is the issue BODY only — never comments, which anyone can
       post — and a file holding more than one `## Done when` section is refused (exit 2). A timeout kills the
       check's whole process group.
@@ -1112,6 +1114,57 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
+```
+
+## `ci_evidence.py`
+
+```text
+usage: ci_evidence.py [-h] {check,merge-only} ...
+
+ci_evidence.py — the hosted CI run as gate evidence, and whether a moved head only merged its base.
+
+A swarm ticket used to re-run the repo's CI command on one machine at every read. The hosted workflow runs the same
+gates on every push to a PR; this tool reads its result at one exact commit, and tells a head that only took
+conflict-free merges of the base from one that changed anything else (docs/swarm.md § Hosted CI as evidence).
+
+Usage:
+  ci_evidence.py check --repo <owner/repo> --sha <full sha> [--workflow <name>]
+      Asks `gh run list` for the runs of the workflow (`--workflow`, else config `swarm.ci_workflow`, default `ci`)
+      at exactly that commit and prints one line. The newest run at the sha decides:
+        `CI: pass <workflow> run <id> at <sha>`                         exit 0 — completed, conclusion success
+        `CI: failed <workflow> run <id> at <sha> (<conclusion>)`        exit 1 — completed, any other conclusion
+        `CI: pending <workflow> run <id> at <sha> (<status>)`           exit 3 — queued, in progress, waiting
+        `CI: no run of <workflow> at <sha>`                             exit 4
+        `CI: other sha — run <id> of <workflow> is at <sha'>, not <sha>` exit 5 — gh answered with another commit
+        `CI: not available — <why>`                                     exit 6 — no gh, or no such workflow here
+        `CI: error — <why>`                                             exit 7 — gh failed otherwise, or bad JSON
+      The sha must be the full 40 (or 64) hex characters: a short one is refused (exit 2), never matched by prefix.
+      Any exit but 0 means the caller runs the CI command locally, as before.
+  ci_evidence.py merge-only --repo-dir <clone> --from <read sha> --to <head> --base <ref>
+      Whether <head> differs from the already read <from> only by conflict-free merges of <base>: every commit on
+      the first-parent chain from <from> (exclusive) to <head> is a two-parent merge whose second parent is in
+      <base> and whose tree equals git's own merge of its parents (`git merge-tree --write-tree`).
+        `MERGE-ONLY: yes — <n> merge(s) of <base> from <from7> to <to7>`  exit 0 (n is 0 when the two are equal)
+        `MERGE-ONLY: no — <commit7> <why>`                                  exit 1 — a hand edit, a conflict, a
+                                                                             non-merge commit, a merge of another
+                                                                             branch, or <from> not on the chain
+        `MERGE-ONLY: error — <why>`                                         exit 7 — a git call failed
+      A ref that does not resolve to a commit is exit 2.
+
+Exit 2: bad usage, a bad value (a short sha, an empty workflow name, a `swarm.ci_workflow` that is not a non-empty
+string), or a ref that does not resolve. Stdlib only; `gh` and `git` are the only programs it runs.
+
+positional arguments:
+  {check,merge-only}
+    check             did the hosted CI workflow pass at exactly this commit
+                      (exit 0 pass · 1 failed · 2 bad call · 3 pending · 4 no
+                      run · 5 other sha · 6 not available · 7 gh error)
+    merge-only        does the head differ from a read head only by conflict-
+                      free merges of the base (exit 0 yes · 1 no · 2 bad call
+                      or ref · 7 git error)
+
+options:
+  -h, --help          show this help message and exit
 ```
 
 ## `length_check.py`

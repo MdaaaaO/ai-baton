@@ -2,8 +2,8 @@
 name: swarm-run
 description: "The swarm orchestrator's tick: assigns an approved epic's tickets, drains returns, integrates and verifies PRs, writes the digest. Use when running or resuming an epic's swarm, or on its tick wake-up. Not for one ticket (`ticket-pickup`) or a PR you own alone (`pr-watch`)."
 metadata:
-  version: "8"
-  updated: "2026-12-02"
+  version: "9"
+  updated: "2026-12-03"
   reviewed: "2026-11-11"
 user-invocable: true
 argument-hint: "<epic key>"
@@ -114,14 +114,20 @@ For each `integrate` entry (a `READY` with no PR) or a peer's `PR` line, in this
    stop at `NEEDS owner` before `gh pr ready`: marking it ready arms that merge.
 4. **Review:** the `review-runner` overview (`model: sonnet` for a diff of 20 changed lines or fewer, by `git diff
    --shortstat`) and the miss check (`docs/miss-check.md`). Findings → `ASSIGN <t> <file> rebrief=1` with the
-   findings inline in `note="…"`, then resume that worker. A clean review needs no wake.
-5. **Ready and watch:** with the overview, the miss check and step 8's `phase=read` back and no protected path,
-   `gh pr ready`, then arm `pr-watch`. When the only open gate is one known check run, wait with a background
+   findings inline in `note="…"`, then resume that worker. A clean review needs no wake. After `swarm.fix_rounds`
+   (default 2) re-briefs with findings, only a `BLOCK`, a failed check or a finding that loses or exposes data starts
+   another; the rest is answered in the thread and listed as follow-ups in the close comment and the digest.
+5. **Ready and watch:** with the overview, the miss check and step 8's `phase=read` back, no protected path and
+   `ci_evidence.py check` passing at the head (`reference/integrate.md` § Hosted CI), `gh pr ready`, then arm
+   `pr-watch`. Two open PRs of the epic on one file: ready the one nearer its merge first; the other merges the base
+   before its read. When the only open gate is one known check run, wait with a background
    `gh run watch <id> --exit-status`, never a Monitor window. After a push, cancel the review runs on the old head.
 6. **Merge gate**, read from `swarm.merge.<owner/repo>` (`auto | orchestrator | owner`, default `orchestrator`): when
    the gates hold at the `READY` head, `swarm.py status <key> <t> ready-to-merge --head <sha>`. `orchestrator` → one
    standalone `bash $BATON/skills/pr-watch/pr-merge.sh <owner/repo> <pr> <READY sha>` call; `auto` and `owner` →
-   watch for it. A moved head, a base update included, needs a new `READY`. Never an admin or bypass merge.
+   watch for it. A moved head, a base update included, needs a new `READY`; it keeps its `phase=read` pass only when
+   `ci_evidence.py merge-only` finds it merge-only against the read head and the hosted run passes at it. Never an
+   admin or bypass merge.
 7. **Merged:** `swarm.py status <key> <t> merged --pr <n> --sha <sha> [--merged-by owner|auto]`, `MERGED` into the
    worker's inbox, and `DONE` for a background worker whose run has ended.
 

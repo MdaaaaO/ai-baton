@@ -2,8 +2,8 @@
 name: verifier
 description: "Independent check of swarm work: a ticket's READY head (phase=read), its merged commit (phase=merged, alone calling swarm.py pass), an epic's agent gates (phase=gates). Use when swarm-run hands over a head, a merged PR or gates due. Not a PR review; never for the change's author."
 metadata:
-  version: "5"
-  updated: "2026-11-17"
+  version: "6"
+  updated: "2026-12-03"
   reviewed: "2026-11-11"
 model: opus
 effort: medium
@@ -60,15 +60,25 @@ call. At `read` and `merged`, read these; the gate run has its own list in step 
 
 Run both at `read` and at `merged`, in `$CTX/tree`. Any change you make there to run a check stays there.
 
-1. **Done when.** Run both of these:
+1. **Done when.** First the CI-command id: a `DW-<n>` whose check is the repo's CI command (config `swarm.ci_command`,
+   the command the hosted workflow `swarm.ci_workflow`, default `ci`, reproduces). Its evidence is the hosted run at the
+   commit under test: at `phase=read` the PR head `HEAD`, at `phase=merged` the merge commit on the default branch:
    ```
-   python3 $BATON/context-db/bin/done_when.py probe --ticket $CTX/ticket.md --repo-dir $CTX/tree --timeout 900
+   python3 $BATON/context-db/bin/ci_evidence.py check --repo <repo> --sha <full sha of the commit under test>
+   ```
+   `CI: pass …` (exit 0) is that id's evidence, the line itself in its `` `cmd` → `output` ``; leave the id out of the
+   probe with `--skip DW-<n>`. Any other exit (pending, failed, no run, other sha, not available) is not a pass: the
+   fallback is the local run, so leave `--skip` off and the probe runs the CI command as before. The worker's line is
+   never this evidence. Then run both of these:
+   ```
+   python3 $BATON/context-db/bin/done_when.py probe --ticket $CTX/ticket.md --repo-dir $CTX/tree --timeout 900 [--skip DW-<n>]
    python3 $BATON/context-db/bin/done_when.py coverage --ticket $CTX/ticket.md --body $CTX/body.md
    ```
    Run the probe with `run_in_background: true`, because its timeout outlives a foreground Bash call, which stops at 10
    minutes. Wait for its completion notice and read the output. A call the tool cut short is not a failing check: re-run
-   it. Every command check must print `passing`. Confirm a `manual` id yourself: run the test the ticket names, or look at
-   the thing it names, and say what you saw in the evidence. Coverage must print `DONE WHEN: covered`. An id it reports
+   it. Every command check must print `passing`, or `skipped` for the CI-command id whose hosted run passed. Confirm a
+   `manual` id yourself: run the test the ticket names, or look at the thing it names, and say what you saw in the
+   evidence. Coverage must print `DONE WHEN: covered`. An id it reports
    as covered by a limit line is a stated gap, not a pass: `FAIL` it.
 2. **The PR's claims.** Read `## Verified` and `## One honest limit` in `$CTX/body.md`. Each `## Verified` line is a claim
    to check: re-run the command it cites and compare the output. A line that fails to reproduce is a `FAIL`. Read the

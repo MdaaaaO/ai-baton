@@ -30,9 +30,11 @@ Usage:
       coverage once per ticket with `--key <key>`: a line qualified with another key is ignored, an unqualified
       line counts as it always did. Without `--key` every line counts, qualified or not (the keys the body uses
       are then named on stderr). The qualifier sits before the ` · `, so it is never read as evidence.
-  done_when.py probe --ticket <ticket-file | -> --repo-dir <dir> [--timeout <s>]
+  done_when.py probe --ticket <ticket-file | -> --repo-dir <dir> [--timeout <s>] [--skip DW-<n>]…
       Runs each command check in <dir> (shell, default 120 s timeout) and prints one line per id:
-      `DW-<n> passing`, `DW-<n> failing (exit <code>)`, `DW-<n> timeout` or `DW-<n> manual`. It runs the
+      `DW-<n> passing`, `DW-<n> failing (exit <code>)`, `DW-<n> timeout` or `DW-<n> manual`. A `--skip`
+      id is not run and prints `DW-<n> skipped`: the verifier leaves out the CI-command id whose evidence is
+      the hosted run (`ci_evidence.py check`). A `--skip` id the ticket does not define is refused (exit 2). It runs the
       ticket's text as a shell command, so the file is the issue BODY only — never comments, which anyone can
       post — and a file holding more than one `## Done when` section is refused (exit 2). A timeout kills the
       check's whole process group.
@@ -336,6 +338,8 @@ def _main(argv: list[str]) -> int:
                          help="the issue BODY only (never comments — they are anyone's text), or - for stdin")
     p_probe.add_argument("--repo-dir", required=True, help="the checkout the commands run in")
     p_probe.add_argument("--timeout", type=int, default=DEFAULT_PROBE_TIMEOUT, help="seconds per command")
+    p_probe.add_argument("--skip", action="append", default=[], metavar="DW-<n>",
+                         help="leave this id out (printed `DW-<n> skipped`, never run); repeatable")
     a = ap.parse_args(argv)
 
     crits, rc = load_ticket(a.file if a.cmd == "parse" else a.ticket, body_only=a.cmd == "probe")
@@ -350,8 +354,14 @@ def _main(argv: list[str]) -> int:
             print(f"{c.id}\t{'command' if c.command else 'manual'}\t{c.command or c.check}\t{c.text}")
         return 0
     if a.cmd == "probe":
+        known = {c.id for c in crits}
+        unknown_skip = [i for i in a.skip if i not in known]
+        if unknown_skip:
+            print(f"done_when: --skip names {', '.join(unknown_skip)}, which the ticket does not define",
+                  file=sys.stderr)
+            return 2
         for c in crits:
-            print(probe(c, a.repo_dir, a.timeout))
+            print(f"{c.id} skipped" if c.id in a.skip else probe(c, a.repo_dir, a.timeout))
         return 0
     if a.cmd == "close":
         missing, bad, unknown = close_check(crits, fsutil.read_arg(a.comment), a.key)

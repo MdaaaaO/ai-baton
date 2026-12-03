@@ -73,6 +73,15 @@ updated: {{DATE}}
 <!-- Where the worker writes what survives a restart: the return file, the PR body file, any CI log. Paths outside
      /tmp. The return lines point at them. -->
 
+## Local CI and fix rounds
+<!-- First `READY`: no PR exists yet, so no hosted run; it keeps the full local run of the repo's CI command
+     (`swarm.ci_command`), exit 0 at the head it names, one run at a time on a shared machine.
+     Fix round (after a re-brief, the draft PR exists): run only the test files you touched, plus the skill check when
+     a skill or agent file changed; push; wait for `ci_evidence.py check --repo <o/r> --sha <full pushed sha>` (the
+     hosted workflow `swarm.ci_workflow`, default `ci`) until it stops printing `pending`; send `READY` only on
+     `CI: pass` at exactly that sha, and name the run in the body's CI line. A failed run: read its log, fix, push,
+     wait again. `not available`, or no run after 10 minutes: the full local run instead. -->
+
 ## Report points
 <!-- Lines only, through `swarm_msg.py send` to the outbox and as the final message:
      CLAIMED once the worktree and branch are found; READY <t> <sha> with the branch pushed and green and
