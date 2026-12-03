@@ -59,6 +59,9 @@ jq -e 'type=="object" and (.event|IN("COMMENT","APPROVE","REQUEST_CHANGES")) and
   and all(.comments[]; (.path|type=="string") and (.line|type=="number") and (.body|type=="string" and length>0) and ((.side // "RIGHT")|IN("LEFT","RIGHT")))' "$req" >/dev/null \
   || { echo "error: request shape invalid (event/body/comments[{path,line,side,body}])" >&2; exit 2; }
 if [ "$(jq -r '.event' "$req")" = "COMMENT" ] && [ "$(jq -r '(.body|length)==0 and (.comments|length)==0' "$req")" = "true" ]; then echo "error: empty COMMENT review" >&2; exit 2; fi
+# 1a. body rule (review-writing.md § Body): "Checked and fine" is never posted, on any path
+if [ "$(jq -r '[.body, .comments[].body] | map(select(test("checked and fine"; "i"))) | length' "$req")" != 0 ]; then
+  echo "error: a body/comment says \"Checked and fine\" — review-writing.md § Body (rule 6): never post it; the trail stays in the ledger and the KB" >&2; exit 2; fi
 # 1b. external-surface lint — local paths and bare Jira keys never leave the workspace
 leaks=$(jq -r '[.body, .comments[].body] | map(select(test("(^|[^A-Za-z0-9_])\\.context/|scratchpad|/tmp/|\\.cache/tmp|(claude|ai-baton)-kit(-[0-9]+)?/|/run/user/|/Users/[a-z]|/home/[a-z]|(^|[^A-Za-z0-9_])\\.claude/"))) | length' "$req")
 [ "$leaks" = 0 ] || { echo "error: $leaks body/comment(s) mention a local workspace path (.context/, scratchpad, /tmp, ai-baton-kit/ (formerly claude-kit/), home dir) — link the PR/ticket or inline the evidence instead" >&2; exit 2; }
@@ -97,6 +100,13 @@ if [ "$SRC" = env ]; then
 fi
 if [ "$auto" = 1 ]; then
   [ "$(jq -r .event "$req")" = "APPROVE" ] || { echo "error: --auto is only for APPROVE" >&2; exit 2; }
+  # the trivial-PR approve is a scope line only (review-writing.md § Body; agents/auto-runner.md): no inline comment,
+  # a body of at most 3 lines and 300 characters, and no "auto"/"bot" wording (the user owns the approval)
+  autobad=$(jq -r '[ (if (.comments|length) > 0 then "an inline comment" else empty end),
+    (if (.body | rtrimstr("\n") | split("\n") | length) > 3 then "a body over 3 lines" else empty end),
+    (if (.body|length) > 300 then "a body over 300 characters" else empty end),
+    (if (.body | test("(^|[^A-Za-z])(auto|bot)([^A-Za-z]|$)"; "i")) then "\"auto\"/\"bot\" wording" else empty end) ] | join(", ")' "$req")
+  [ -z "$autobad" ] || { echo "error: --auto refuses the request: $autobad — the trivial-PR approve is a scope line of at most 3 lines and 300 characters, no inline comment (review-writing.md § Body)" >&2; exit 2; }
   [ "$AUTO_MODE" = live ] || { echo "error: auto_approve.mode is '$AUTO_MODE', not 'live' — refusing to auto-approve (shadow mode reports only)" >&2; exit 8; }
 fi
 approve_clean=0; shadow_eval=0
@@ -326,6 +336,10 @@ digest=$(printf '%s' "$payload" | sha256sum | cut -c1-64)
 
 if [ "$cmd" = preview ]; then
   echo "== review preview for $repo#$pr @ ${head:0:9} (base ${base:0:9})"
+  # body rule (review-writing.md § Body): the body is empty or one line when inline comments carry the findings
+  if [ "$(jq -r '(.comments|length) > 0 and (.body|length) > 150' "$req")" = true ]; then
+    echo "warning: body is $(jq -r '.body|length' "$req") characters beside $(jq '.comments|length' "$req") inline comment(s) — over the 150-character limit of review-writing.md § Body (empty, or one decision line)" >&2
+  fi
   echo "event: $(jq -r .event <<<"$payload") · inline comments: $(jq '.comments|length' <<<"$payload")"
   jq -r '.comments[] | "  - \(.path):\(.line) [\(.side)] \(.body|split("\n")[0][:110])"' <<<"$payload"
   echo "-- body --"; jq -r .body <<<"$payload"; echo "-- end body --"

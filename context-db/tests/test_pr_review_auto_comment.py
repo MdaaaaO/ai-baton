@@ -169,6 +169,19 @@ class AutoCommentSubmit(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("only for COMMENT", r.stderr)
 
+    # --- #777: "Checked and fine" is never posted (review-writing.md § Body, rule 6) ---
+
+    def test_refuses_a_body_with_checked_and_fine(self):
+        self.write_config(auto_comment_mode="live")
+        req = self.write_request("req.json", {"event": "COMMENT", "body": "Checked and fine: the migration.",
+                                              "comments": [{"path": "a.txt", "line": 1, "body": "why?"}]})
+        r = self.preview(req, self.base_env())
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("Checked and fine", r.stderr)
+        self.assertIn("review-writing.md", r.stderr)
+        self.assertNotIn("digest:", r.stdout)
+        self.assertEqual(self.log.read_text() if self.log.exists() else "", "")  # refused before `gh`
+
     # --- never the user's own PR, even in live mode with a clean COMMENT request ---
 
     def test_refuses_the_users_own_pr(self):

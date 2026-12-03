@@ -30,11 +30,11 @@ sentences.
 
 ## Proportionality
 
-- Post at most what the PR can absorb: a 20-line fix gets ≤3 inline comments; if you have more, merge them into the body.
-- A finding outside the diff (a pre-existing bug the PR merely touches) goes in the body as a **fast follow**, labelled `FF1`, `FF2`…, with the ticket you'd open — not as an inline blocker. Offer to open the backlog ticket (the environment's convention for architecture findings, `environment.md` § Rules); never auto-assign it.
+- Post at most what the PR can absorb: a 20-line fix gets ≤3 inline comments; if you have more, merge them into fewer inline comments (the body stays as `review-writing.md` § Body says).
+- A finding outside the diff (a pre-existing bug the PR merely touches) is a **fast follow**, labelled `FF1`, `FF2`…: it reaches the body only with a ticket link or a `suggestion:` inline (`review-writing.md` § Body), else it stays in `ff.json` — not an inline blocker. Offer to open the backlog ticket (the environment's convention for architecture findings, `environment.md` § Rules); never auto-assign it.
 - Repeat findings once. The second instance of the same pattern gets "same as above" or nothing.
 - No finding without evidence. "Might be wrong" is a question, not a finding — ask it as one.
-- Refuted candidates you investigated are worth one line in the body ("Checked: X is fine because Y") when the author or another reviewer is likely to wonder; otherwise drop them.
+- Refuted candidates you investigated are dropped: "Checked and fine" is never posted (`review-writing.md` § Body). The trail stays in the ledger and the KB.
 
 ## Event recommendation
 

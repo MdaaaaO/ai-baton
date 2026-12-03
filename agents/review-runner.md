@@ -2,7 +2,7 @@
 name: review-runner
 description: "Opus worker for pr-review steps 1-4 plus the modelling-PR checks: writes $CTX/triage.json, returns only the overview block. Use when pr-review spawns a per-PR runner; never posts. Trivial-PR --auto goes to auto-runner."
 metadata:
-  version: "22"
+  version: "23"
   updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "tracker.mcp_tools.search"
@@ -139,6 +139,7 @@ lookup (step 2) is tracker enrichment, not a repo read.
    STOP → WARN → NIT, file order within a severity, `evidence` mandatory (what was run/read and what it
    showed), `comment` = the exact inline text proposed for posting (`$BATON/skills/pr-review/reference/
    review-writing.md` if you need the voice). `path`/`line` must be a line present in `diffs/<path>.patch`.
+   Voice: the posted body is empty when every finding is anchored (never "Checked and fine"), inline comments ≤ ~350 chars, NITs only when cheap and misleading, nothing a bot already raised (`review-writing.md` § Body).
    Also `$CTX/traps.json` (`[{trap, result: hit|n/a|unverified}]`), `$CTX/ff.json` if any, and `$CTX/sheet.json`
    `{repo, pr, head, recommend, needs, unverified_traps, demoted}` — repo/pr/head copied from `manifest.json`,
    `unverified_traps` = the list of trap names with result `unverified`; `demoted` = the list of lens claims you made body questions (the gate counts each list, a bare number also reads; both must be empty); the unattended approve gate refuses a stale or missing sheet.

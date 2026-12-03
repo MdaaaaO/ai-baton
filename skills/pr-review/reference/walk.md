@@ -49,8 +49,8 @@ skip; ask the user).
   Never post mid-loop — a GitHub review is one atomic POST (step 6).
 
 **5c. Close the loop** — one last `AskUserQuestion`:
-- `question`: the counts (posted / body-only / skipped / deep-dived), the **body draft** in full (summary line,
-  body-only items, labels note, KB/FF pointers), and the recommended event with its reason per `scope.md`
+- `question`: the counts (posted / body-only / skipped / deep-dived), the **body draft** in full, as `review-writing.md`
+  § Body allows it (empty, one decision line, or the unanchored findings; no overview, no verdict paragraph, no numbered findings, no FF pointers), and the recommended event with its reason per `scope.md`
   § Event recommendation.
 - options: **COMMENT** · **REQUEST_CHANGES** · **APPROVE** · **Edit body** (types via Other). Flag the
   recommended one `(Recommended)`; APPROVE / REQUEST_CHANGES are never inferred (`scope.md`).

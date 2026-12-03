@@ -8,19 +8,19 @@
 - Never include local `.context/` paths, session names, or SSM values. Link the tracker key (`[KEY-123](<tracker.url_template>)`) or the PR/commit instead.
 
 ## Body
-Shape (omit empty sections):
-```
-<one-paragraph verdict: what the PR does, whether it does it, the one thing that matters most>
+The body repeats nothing the inline comments and GitHub already show. The rule, in order:
+1. **Empty** when every finding is anchored and the event is COMMENT. `submit-review.sh` adds the invisible snapshot marker and allows an empty body when inline comments exist. The one exception: the one-line COMMENT that a permanent gate refusal posts (`runner.md` § 2a).
+2. **One line** only when it carries a decision the inline comments do not ("Blocking: X."). On APPROVE, the scope line ("Checked: <what>, <axis>."), never a blanket "LGTM".
+3. **Findings in the body** only when they have no anchor.
+4. **"Not checked"** only for a risk the author must own. Never pending or red CI.
+5. **Fast follows** only with a ticket link or a `suggestion:` inline; else keep them in `ff.json`.
+6. **Never post "Checked and fine"** (or a verdict paragraph, an overview, numbered findings of anchored items). The trail of what was verified stays in the ledger and the KB. `submit-review.sh --auto-comment` and `--auto` refuse it.
+7. **Inline comments**: soft cap of about 350 characters.
+8. **No repeats of a bot.** Do not post a point that the configured review bot (`github.review_bot`) or another bot already raised on the same head.
+9. **NIT floor.** Post a NIT only when it is cheap to fix and misleading as it stands (a wrong message, a stale doc line). Drop style and intended-behavior NITs.
 
-**Findings** (only when there are STOP/WARN items not fully covered inline)
-1. …
+`submit-review.sh preview` warns when a body over 150 characters rides with inline comments. Under `--auto` (the trivial-PR approve) it refuses an inline comment, a body over 3 lines or 300 characters, and "auto"/"bot" wording.
 
-**Checked and fine** — 1–3 lines of what was verified and *which axis* (source vs completeness vs logic; a bare ✅ gets quoted back as blanket correctness).
-
-**Fast follows** — FF1 … (out-of-diff, with the ticket to open)
-
-**Not checked** — what this review did not cover (e.g. "not executed against prod; grants not verified").
-```
 The snapshot marker (an HTML comment, invisible when rendered) is appended by `submit-review.sh`; do not add it yourself. **No footer, no AI-attribution line of any kind** — owner decision (2026-09-19): it only wastes the reader’s attention and the author’s bot tokens. The review reads as the user’s own.
 
 ## Replies in threads (follow-up mode)

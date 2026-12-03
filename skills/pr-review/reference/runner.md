@@ -137,14 +137,14 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
    submit (COMMENT only — `SKILL.md` § Unattended auto-COMMENT path).
 2. **Decide from the sheet.** Read `$CTX/triage.json` (exactly as in the interactive path) for a STOP
    finding (`scope.md` § Classify):
-   - **No STOP** → build `$CTX/request.json` with `event: "COMMENT"` (body: the same overview + numbered
-     findings + FF pointers 5c would show a human), preview with `submit-review.sh preview`, then submit
+   - **No STOP** → build `$CTX/request.json` with `event: "COMMENT"` (body per `review-writing.md` § Body:
+     empty when every finding is anchored, else one decision line or the unanchored findings only — no overview, no numbered findings, no FF pointers), preview with `submit-review.sh preview`, then submit
      with `submit-review.sh submit … --auto-comment --confirm <digest>` — no `AskUserQuestion`, that is
      the "no hand-off" this path exists for. The script re-runs its own gate at submit time (event must
      be `COMMENT`, `auto_comment.mode` must be `live`, the live PR author must not be the login unless
      `PR_REVIEW_ALLOW_OWN=1`, which admits a `COMMENT` only) and refuses otherwise. Ledger status `auto_commented`.
    - **No STOP and a clean sheet** with `auto_comment.approve_on_clean` = `live` (2a): build `request.json`
-     with `event: "APPROVE"`, an empty `comments` array and a ≤3-line "Checked: …" body, preview, then
+     with `event: "APPROVE"`, an empty `comments` array and a ≤3-line scope body ("Checked: <what>, <axis>.", `review-writing.md` § Body), preview, then
      submit with `submit-review.sh submit … --auto-comment --triage $CTX/triage.json --confirm <digest>`.
      The script re-reads the whole definition of **clean** (2a) on the exact `--head` and refuses (exit 8,
      every reason on one line) otherwise. A refusal only because required checks are still running (nothing red, no
