@@ -1,15 +1,15 @@
 ---
 name: pr-scan
-description: "Review-queue sweep: direct and team requests, then open PRs minus bots, drafts and seen heads. A script renders the <=8-row brief or NO-OP; a Monitor wakes the session only on work. Use when sweeping the queue or arming its 2h watch (`/pr-scan`; `--fork` without Monitor)."
+description: "Review-queue sweep: direct and team requests, then open PRs minus bots, drafts and seen heads. A script renders the <=8-row brief or NO-OP in one call, no fork; hand a row to `pr-review`. Use when sweeping the queue, often armed with `/loop 2h /pr-scan` (`--monitor`, `--fork` options)."
 metadata:
   version: "31"
   updated: "2026-12-03"
   reviewed: "2026-12-03"
   facts: "github.display_names"
-argument-hint: "[--fork] [--every SECONDS] [--days N] [--limit N (enrich cap, not row count — max_rows caps rows)] [--repo owner/name]"
+argument-hint: "[--monitor [--every SECONDS] | --fork] [--days N] [--limit N (enrich cap, not row count — max_rows caps rows)] [--repo owner/name]"
 ---
 
-# pr-scan — the user's review queue, woken only on work
+# pr-scan — the user's review queue in one shell call
 
 Working directory: the workspace root. Config `.context/state/pr-review/config.json`; ledger
 `.context/state/pr-review/ledger.jsonl`. The sweep is read-only on GitHub and on the ledger; its one write is marking
@@ -17,47 +17,63 @@ the rows a brief printed (`surfaced` rows through `ledger-append.sh`).
 
 `pr-scan.sh --brief` does the whole tick in shell: it sweeps, renders the brief (`brief.py`, layout and column rules in
 `reference/answer-format.md`) or prints the single word `NO-OP`, and with `--mark` marks exactly the rows it printed.
-No model formats the queue, so a quiet tick costs no model turn. Two ways to run it on a cadence:
+No model formats the queue. Three ways to run it:
 
-- **The Monitor** (default, `/pr-scan`): a shell loop runs the tick every 2 hours and prints one line only when the
-  brief has work. The session wakes on that line alone.
-- **`--fork`** (`/pr-scan --fork`): for a host without a session-long Monitor. One tick in a Haiku fork, armed with
-  `/loop 2h /pr-scan --fork`; every tick wakes the session.
+- **`/pr-scan`** (default, armed with `/loop 2h /pr-scan`): the main session runs the one call itself.
+- **`/pr-scan --monitor`**: a Monitor loop, for a session that is awake anyway.
+- **`/pr-scan --fork`**: one tick in a Haiku fork, the old shape, kept as a fallback.
 
-## Arm the Monitor (default)
+## Default: one call in the main session
 
-`/pr-scan` with no `--fork` arms one Monitor; the remaining arguments (`--every`, `--days`, `--limit`, `--repo`) go
-into its command:
+Run in the foreground with a Bash timeout of 300000 (the sweep takes 3–4 minutes), the arguments other than the
+mode flags appended:
+
+```sh
+bash $BATON/skills/pr-scan/pr-scan.sh --brief --mark <arguments>
+```
+
+Decide **NO-OP vs brief**: if it prints `NO-OP` (the summary says `new=0` **and** `pending_auto=0`), answer with the single word `NO-OP` and nothing else. Otherwise show the brief as printed. Its rows are marked already (`--mark`), so there is no trailer to run. On a
+non-zero exit with no brief, name the exit (§ The sweep) in one line.
+
+Arm it recurring with `/loop 2h /pr-scan`; widen the interval (`/loop 4h /pr-scan`) when the queue is calm. Each tick
+still wakes the session, as before: the same number of wakes as the old fork, but one Bash call instead of a 12-turn
+Haiku fork, and a quiet tick adds one word to the prefix. The kit documents no session cron with a shell pre-check
+that skips the model turn on NO-OP, so this is the default.
+
+## `--monitor`: for a session that is awake anyway
+
+A session that already keeps a `pr-watch` Monitor can watch the queue the same way. Arm it as `pr-watch` does:
 
 ```
 Monitor({
   command: "bash $BATON/skills/pr-scan/pr-scan-monitor.sh <arguments>",   // always via `bash …`
-  description: "review queue: one line per brief with work, every 2h",
-  persistent: true   // runs until the session ends or TaskStop; never re-armed on a timer
+  description: "review queue: one line per brief with work",
+  timeout_ms: 1800000   // the harness caps every Monitor at 30 min (a larger value is silently capped)
 })
 ```
 
-The first tick runs at once, then one every `--every` seconds (default 7200). Each tick runs
-`pr-scan.sh --brief --mark` and prints at most one line:
+**Re-arm on expiry = the identical call.** The loop keeps the time of its last tick in the state dir
+(`.scan-monitor.stamp`), so a re-armed loop sleeps out the rest of `--every` (default 7200) instead of sweeping at once.
+Cost: one billed wake per 30-minute expiry, so on a quiet session this costs more than `/loop 2h /pr-scan`.
+
+Each tick runs `pr-scan.sh --brief`, then prints at most one line, then marks the run it announced:
 
 | Line | What the session does |
 |---|---|
-| `PR QUEUE: <n> new · pending_auto=<k> · errors=<e> — read the brief: cat '<run>/brief.md'` | Read that file and show it to the user as it is. Its rows are marked already: there is no `MARK` trailer to run. `C` rows go to `pr-review`'s unattended path. |
+| `PR QUEUE: <n> new · pending_auto=<k> · errors=<e> — read the brief: cat '<run>/brief.md'` | Read that file and show it to the user as it is. The loop marks the run after this line, so its `MARK` trailer is already done. Rows on the `**AUTO-COMMENT**` line go to `pr-review`'s unattended path. |
+| `PR SCAN MARK FAILED rc=<n>: … run: bash … --mark-only --run '<run>'` | The brief was announced but not marked. Run that command once. |
 | `PR SCAN ERRORS: <first errors.txt line> — …` | The brief was NO-OP but a `gh` call failed. `head -20 <run>/errors.txt`, tell the user in one line. A failed call is not an empty queue. |
 | `PR SCAN FAILED rc=<n>: <last line>` | The sweep did not finish (exits below). Tell the user; fix the config or ledger the line names. |
+| `PR SCAN MONITOR: another pr-scan-monitor.sh already watches this queue …` | A second loop refused to start (`.scan-monitor.lock`). Keep the first. |
 
-A NO-OP tick prints nothing. An exit 3 (another sweep holds the lock) prints nothing, and the next tick retries. An error
-line repeats only when its text changes. One Monitor per workspace: the sweep's `.scan.lock` refuses a second one,
-and the ledger is shared state. Stopping is `TaskStop` on the Monitor; the ledger keeps state across sessions. A
-Monitor ends with its session, like a `/loop`: re-arm it with `/pr-scan` in the next session.
+A NO-OP tick prints nothing. An exit 3 (another sweep holds `.scan.lock`) prints nothing, and the next tick retries.
+An error line repeats only when its text changes. Stopping is `TaskStop` on the Monitor. A Monitor ends with its
+session: nothing re-arms it in a successor, so re-arm it there with `/pr-scan --monitor`.
 
-A host whose Monitor has no `persistent` mode caps each Monitor at 30 minutes, and every expiry is a billed wake-up. That
-costs more than a 2-hour loop, so use `--fork` there.
+## `--fork` fallback
 
-## `--fork` fallback (hosts without a session-long Monitor)
-
-`/pr-scan --fork` runs one tick in a fork, so the sweep's 3–4 minutes and its tool output stay out of the main
-prefix. Spawn it, with the arguments other than `--fork`:
+`/pr-scan --fork` runs one tick in a fork, so the sweep's tool output stays out of the main prefix. Spawn it, with the
+arguments other than `--fork`:
 
 ```
 Agent({
@@ -68,14 +84,11 @@ Agent({
 })
 ```
 
-The fork is read-only: it runs `--brief` without `--mark`, so a brief ends in a `MARK` trailer line.
-
-Decide **NO-OP vs brief**: if the fork returns `NO-OP` (the summary says `new=0` **and** `pending_auto=0`), answer with the single word `NO-OP` and nothing else. Otherwise show the brief as it is, then run the trailer
+The fork is read-only: it runs `--brief` without `--mark`, so a brief ends in a `MARK` trailer line. On `NO-OP` answer
+`NO-OP`, as above. Otherwise show the brief, then run the trailer
 `MARK — run: bash $BATON/skills/pr-scan/pr-scan.sh --mark-only --run '<out dir>'` verbatim as one shell command. It
 names the exact run the brief came from, never `latest`, and marks that run's printed rows. A run dir marks at most
 once (a `.marked` stamp), so a repeated trailer is a safe no-op.
-
-Arm it recurring with `/loop 2h /pr-scan --fork`; widen the interval (`/loop 4h /pr-scan --fork`) when the queue is calm.
 
 ## The sweep
 
@@ -140,4 +153,4 @@ auto-COMMENT path for direct review requests.
 
 - Skip a PR for its current head: append `{"repo":"<org>/x","pr":N,"head":"<sha>","status":"skipped","ts":"…"}` to the ledger.
 - Change repos, freshness window, bot list, or row cap: edit `.context/state/pr-review/config.json`.
-- Change the cadence: re-arm the Monitor with `--every <seconds>` (e.g. `--every 14400` for 4 hours).
+- Change the cadence: `/loop 4h /pr-scan`, or re-arm the Monitor with `--every <seconds>` (`--every 14400` for 4 hours).

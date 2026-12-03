@@ -22,9 +22,9 @@
 # `--brief` renders the brief itself (`brief.py`: the five sections of `SKILL.md` § Answer, or the single word
 # `NO-OP` when new=0 and pending_auto=0) on stdout instead of the table; the summary line then goes to stderr. It
 # writes `brief.md` and `printed.json` (the rows the tables printed, `[]` on NO-OP) into the run dir. `--brief
-# --mark` then marks exactly those printed rows itself and drops the MARK trailer: that is the unattended
-# Monitor path (`pr-scan-monitor.sh`), where no model reads the run before it is marked. `--mark-only --run`
-# marks a run's `printed.json` when the run has one, else the shown rows of its `queue.json`.
+# --mark` then marks exactly those printed rows itself and drops the MARK trailer: the default `/pr-scan` call,
+# where the brief goes straight to the session that shows it. `--mark-only --run` marks a run's `printed.json`
+# when the run has one, else the shown rows of its `queue.json` (`pr-scan-monitor.sh` runs it after its wake line).
 # Exits: 0 clean; 1 a gh call failed after its retry (errors=); 2 usage/config; 3 another sweep holds the lock
 # (`--brief` still prints NO-OP); 4 the ledger is not valid JSONL; 5 (--mark-only) no finished run;
 # 6 (--brief) brief.py could not render; 7 (--brief --mark) the brief printed but the mark failed.
@@ -378,12 +378,12 @@ fi
 SUMMARY="summary: union=$total candidates=$cand shown=$shown new=$newc auto=$autoc auto_mode=$AUTO_MODE auto_comment=$autocmt auto_comment_mode=$AUTOC_MODE pending_auto=$pendauto dropped(bots=$dropped_bot draft=$dropped_draft stale>${DAYS}d=$dropped_stale done=$dropped_done skipped=$dropped_skip approved=$dropped_approved cap=$dropped_cap failed=$dropped_fail) degraded=$degraded errors=$FAILS retries=$RETRIES out=$OUT"
 printf '%s\n' "$SUMMARY" > "$OUT/summary.txt"
 if [ "$BRIEF" = 1 ]; then
-  # stdout carries the brief alone (or NO-OP); the summary line goes to stderr, where the Monitor reads out= from it
+  # stdout carries the brief alone (or NO-OP); the summary line goes to stderr, where pr-scan-monitor.sh reads out= from it
   echo "$SUMMARY" >&2
   # github.display_names: `get` exits 1 when unset, 2 on a usage error — either way the brief prints logins
   NAMES=$(python3 "$KIT/context-db/bin/kit_profile.py" get github.display_names 2>/dev/null) || NAMES='{}'
   trailer=(); [ "$MARK" = 1 ] && trailer=(--no-trailer)
-  python3 "$(dirname "$0")/brief.py" --run "$OUT" --max-rows "$MAXROWS" --names "$NAMES" ${trailer[@]+"${trailer[@]}"}; brc=$?
+  python3 "$(dirname "$0")/brief.py" --run "$OUT" --max-rows "$MAXROWS" --names "$NAMES" --teams "$(jq -c '.owner_teams // []' <<<"$FACTS")" ${trailer[@]+"${trailer[@]}"}; brc=$?
   [ "$brc" = 0 ] || { echo "pr-scan --brief: brief.py failed (rc=$brc) — the run is in $OUT" >&2; exit 6; }
   if [ "$MARK" = 1 ]; then
     mark_run "$OUT" || { echo "pr-scan --brief --mark: the brief printed but its rows were not marked — run: bash $0 --mark-only --run '$OUT'" >&2; exit 7; }

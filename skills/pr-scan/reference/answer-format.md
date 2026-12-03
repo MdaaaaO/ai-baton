@@ -8,7 +8,7 @@ Loaded from `SKILL.md` § Answer. The rules below are the code's rules: a change
 
 The summary says `new=0` and `pending_auto=0`: the whole output is the single word `NO-OP`, no table and no trailer,
 and `printed.json` is `[]`, so `--mark` marks nothing. A sweep error does not change the word; `pr-scan.sh` exits 1
-on it, and the Monitor turns that exit into its own `PR SCAN ERRORS` line (`SKILL.md` § Arm the Monitor).
+on it, and the Monitor path turns that exit into its own `PR SCAN ERRORS` line (`SKILL.md` § Monitor path).
 
 ## Template
 
@@ -37,8 +37,9 @@ Same meaning in every section.
   ` ‼ deep` when the row is over `deep_lines`, and ` ✓ auto` when it passed the trivial gate (`.auto.eligible`). No `*`
   marker: first-time rows are counted in `new`.
 - `Why now` — one clause of fact the other columns do not carry: prio 1 → `direct request, updated MM-DD`; prio 2 →
-  `author replied in N thread(s)` (a follow-up) or `new head since your review` (a re-review); prio 3 → `via @<team>`
-  (the first team in the PR's requested reviewers, else `team request`); prio 4/5 → `updated MM-DD`; prio 6 →
+  `author replied in N thread(s)` (a follow-up; `?` threads when they could not be read) or `new head since your
+  review` (a re-review); prio 3 → `via @<team>` (the first requested team that is one of `github.owner_teams`; any
+  requested team when that key is unset; else `team request`); prio 4/5 → `updated MM-DD`; prio 6 →
   `your review on this head`. `MM-DD` is the PR's `updatedAt`, the only date the queue holds.
 - `Size` — `lines/files` (no spaces).
 - `Humans · Thr · Bot` — last state per human reviewer (`APP`/`CHA`/`COM`, comma-joined, `–` if none, `?` when the
@@ -49,16 +50,19 @@ Same meaning in every section.
 - `State` — `.state_label` verbatim (e.g. `handled (review #123456)`, `needs you (STOP)`, `new (auto)`,
   `follow-up (manual)`, `watching (you approved)`).
 - A cell never wraps: whitespace runs fold to one space and a `|` is escaped as `\|`.
-- `**Auto**` — each shown `.auto.eligible` row as `[repo#n](url) <class> (<packages>)`, comma-joined, or `none`.
-- `**AUTO-COMMENT**` — each shown `.auto_comment.eligible` row as a `[repo#n](url)` link, comma-joined, or `none`;
-  read off `queue.json`, never recomputed here.
+- `**Auto**` — each shown `.auto.eligible` row as `[repo#n](url) <class> (<packages>) · threads <n> · bot <verdict>`,
+  comma-joined, or `none`: the gate's facts the queue holds (no CI state: `queue.json` carries none).
+- `**AUTO-COMMENT**` — each shown `.auto_comment.eligible` row as a `[repo#n](url)` link, comma-joined; read off
+  `queue.json`, never recomputed here. With none shown but `pending_auto` above 0 (rows `max_rows` cut or
+  `max_per_tick` deferred), `none shown · <k> pending`; else `none`.
 - `**Errors**` — the first three lines of `errors.txt`, `; `-joined, `(+N more in errors.txt)` past three.
 - `**Next**` — `` `/pr-review <org>/<repo> <pr>` for the row you pick · errors <n> ``.
 - `MARK` — `MARK — run: bash $BATON/skills/pr-scan/pr-scan.sh --mark-only --run '<out dir>'` with the run dir.
 
 ## Worked example
 
-Five queue rows, `max_rows` 4 (the fifth is cut), `display_names` mapping `alice` to `Alice`, the clock at
+Five queue rows, `max_rows` 4 (the fifth is cut), `display_names` mapping `alice` to `Alice`, `owner_teams`
+`["acme/platform"]` (row 3 was requested from `@frontend` and `@platform`), the clock at
 2026-12-02 06:00 UTC. The fixture is `context-db/tests/test_pr_scan_brief.py`; the output, fenced here only so this
 file shows it as text:
 
@@ -87,7 +91,7 @@ none
 |--:|----|------|---------|-----:|:--:|----|----|
 | 4 | [widgets#44](https://github.com/acme/widgets/pull/44) | 6 · reviewed ‼ deep | your review on this head | 901/14 | – · 2 · 🔴 | erin · Refactor the exporter | watching (you approved) |
 
-**Auto** (shadow) · [gadgets#7](https://github.com/acme/gadgets/pull/7) patch-bump (left-pad 1.0.0→1.0.1)
+**Auto** (shadow) · [gadgets#7](https://github.com/acme/gadgets/pull/7) patch-bump (left-pad 1.0.0→1.0.1) · threads 0 · bot –
 **AUTO-COMMENT** (shadow) · [gadgets#7](https://github.com/acme/gadgets/pull/7)
 **Next** · `/pr-review <org>/<repo> <pr>` for the row you pick · errors 0
 MARK — run: bash $BATON/skills/pr-scan/pr-scan.sh --mark-only --run '<out dir>'

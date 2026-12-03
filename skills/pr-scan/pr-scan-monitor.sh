@@ -1,38 +1,68 @@
 #!/usr/bin/env bash
-# pr-scan-monitor.sh [--every SECONDS] [--once] [pr-scan args…]
-# The Monitor loop for the review queue (`SKILL.md` § Arm the Monitor): every SECONDS (default 7200, the 2-hour
-# cadence) it runs `pr-scan.sh --brief --mark` and prints ONE stdout line only when the session has work, so a
-# quiet tick costs no model turn at all:
+# pr-scan-monitor.sh [--every SECONDS] [--once | --ticks N] [pr-scan args…]
+# The Monitor loop for the review queue (`SKILL.md` § Monitor path), for a session that is awake anyway. Every
+# SECONDS (default 7200) it runs `pr-scan.sh --brief` and prints ONE stdout line only when the session has work:
 #   PR QUEUE: <n> new · pending_auto=<k> · errors=<e> — read the brief: cat '<run>/brief.md'
 #   PR SCAN ERRORS: <first errors.txt line> — the brief was NO-OP, but a gh call failed (a failed call is not an empty queue)
 #   PR SCAN FAILED rc=<n>: <last stderr line>
+#   PR SCAN MARK FAILED rc=<n>: the brief above was announced but not marked — run: bash <pr-scan.sh> --mark-only --run '<run>'
+# The `PR QUEUE` line is printed first, then the loop marks that run (`--mark-only --run`): a loop killed in between
+# leaves the rows unmarked, so the next tick announces them again — never marked but unannounced.
 # A NO-OP tick prints nothing; exit 3 (another sweep holds the lock) prints nothing and the next tick retries. An
-# error line repeats only when its text changes, so a lasting outage is one wake-up, not one per tick. The brief
-# itself sits in the run dir; the line is the wake-up, the session reads the file. The rows it printed are
-# marked already (`--mark`), so the session never runs a MARK trailer on this path.
-# Bookkeeping (each tick's summary line) goes to stderr. `--once` runs one tick and exits 0 (tests, a manual
-# check); the pr-scan args (`--days`, `--limit`, `--repo`) pass through.
+# error line repeats only when its text changes. Bookkeeping (each tick's summary line) goes to stderr.
+#
+# One loop per workspace: `.scan-monitor.lock` in the pr-review state dir; a second loop prints one line and exits
+# 3. `.scan-monitor.stamp` there holds the epoch of the last tick: a loop re-armed after a Monitor expiry (the
+# harness caps a Monitor at 30 minutes) sleeps out the rest of SECONDS instead of sweeping again at once.
+# `--once` runs one tick (after that wait) and exits 0, `--ticks N` N ticks (tests); the pr-scan args (`--days`, `--limit`, `--repo`) pass
+# through. TERM/INT kill the running child and remove its temp files.
 set -uo pipefail
-EVERY=7200; ONCE=0; ARGS=()
+KIT=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=../_lib/portable.sh
+. "$KIT/skills/_lib/portable.sh"   # with_lock
+SCAN=$KIT/skills/pr-scan/pr-scan.sh
+EVERY=7200; TICKS=0; ARGS=()
 while [ $# -gt 0 ]; do case $1 in
-  --every) EVERY=$2; shift 2;;
-  --once) ONCE=1; shift;;
+  --every) EVERY=${2:-}; shift 2;;
+  --once) TICKS=1; shift;;
+  --ticks) TICKS=${2:-}; shift 2;;
   --brief|--mark|--mark-only|--quiet) shift;;   # the loop sets these itself
   *) ARGS+=("$1"); shift;; esac; done
 case $EVERY in ''|*[!0-9]*) echo "pr-scan-monitor: --every needs whole seconds, got '$EVERY'" >&2; exit 2;; esac
-SCAN=$(dirname "$0")/pr-scan.sh
+case $TICKS in ''|*[!0-9]*) echo "pr-scan-monitor: --ticks needs a whole number, got '$TICKS'" >&2; exit 2;; esac
+# the same state dir pr-scan.sh uses (kit_profile.py context, PR_REVIEW_HOME overrides)
+if [ -z "${PR_REVIEW_HOME:-}" ]; then
+  CTX=$(python3 "$KIT/context-db/bin/kit_profile.py" context) || { echo "PR SCAN FAILED rc=2: kit_profile.py context failed — run from the workspace"; exit 2; }
+  PR_REVIEW_HOME=$CTX/state/pr-review
+fi
+[ -d "$PR_REVIEW_HOME" ] || { echo "PR SCAN FAILED rc=2: no pr-review state dir ($PR_REVIEW_HOME)"; exit 2; }
+STAMP=$PR_REVIEW_HOME/.scan-monitor.stamp
+with_lock "$PR_REVIEW_HOME/.scan-monitor.lock" \
+  || { echo "PR SCAN MONITOR: another pr-scan-monitor.sh already watches this queue — not starting a second"; exit 3; }
+
+CHILD=""; TMP_OUT=""; TMP_ERR=""
+cleanup(){ [ -n "$CHILD" ] && kill "$CHILD" 2>/dev/null; rm -f "$TMP_OUT" "$TMP_ERR"; }
+# INT/TERM only: with_lock's own EXIT trap (the mkdir fallback) must stay in place to release the lock
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+# run_child <cmd…> — in the background and waited on, so a TERM reaches the trap at once; fd 9 (the flock) is
+# closed for the child so a straggler never keeps the loop's lock
+run_child(){ "$@" 9>&- & CHILD=$!; wait "$CHILD"; local rc=$?; CHILD=""; return $rc; }
+
 LAST=""
 emit_once(){ [ "$1" = "$LAST" ] && return 0; LAST=$1; printf '%s\n' "$1"; }
+field(){ sed -n "s/.* $1=\\([^ )]*\\).*/\\1/p" <<<"$2"; }
 tick(){
-  local out err rc run summary first
-  out=$(mktemp); err=$(mktemp)
-  bash "$SCAN" --brief --mark ${ARGS[@]+"${ARGS[@]}"} >"$out" 2>"$err"; rc=$?
-  summary=$(grep '^summary: ' "$err" | tail -1)
+  local rc mrc run summary first
+  TMP_OUT=$(mktemp); TMP_ERR=$(mktemp)
+  run_child bash "$SCAN" --brief ${ARGS[@]+"${ARGS[@]}"} >"$TMP_OUT" 2>"$TMP_ERR"; rc=$?
+  date -u +%s > "$STAMP"
+  summary=$(grep '^summary: ' "$TMP_ERR" | tail -1)
   [ -n "$summary" ] && echo "$summary" >&2
-  run=$(sed -n 's/.* out=\([^ ]*\).*/\1/p' <<<"$summary")
+  run=$(field out "$summary")
   if [ "$rc" = 3 ]; then
     echo "pr-scan-monitor: another sweep holds the lock — next tick retries" >&2
-  elif { [ "$rc" = 0 ] || [ "$rc" = 1 ]; } && [ "$(cat "$out")" = NO-OP ]; then
+  elif { [ "$rc" = 0 ] || [ "$rc" = 1 ]; } && [ "$(cat "$TMP_OUT")" = NO-OP ]; then
     if [ "$rc" = 1 ]; then
       first=$(head -1 "$run/errors.txt" 2>/dev/null)
       emit_once "PR SCAN ERRORS: ${first:-errors.txt is empty} — the brief was NO-OP, but a gh call failed (a failed call is not an empty queue)"
@@ -41,18 +71,26 @@ tick(){
     fi
   elif { [ "$rc" = 0 ] || [ "$rc" = 1 ]; } && [ -n "$run" ] && [ -f "$run/brief.md" ]; then
     LAST=""
-    printf 'PR QUEUE: %s new · pending_auto=%s · errors=%s — read the brief: cat '\''%s/brief.md'\''\n' \
-      "$(sed -n 's/.* new=\([0-9]*\).*/\1/p' <<<"$summary")" "$(sed -n 's/.* pending_auto=\([0-9]*\).*/\1/p' <<<"$summary")" \
-      "$(sed -n 's/.* errors=\([0-9]*\).*/\1/p' <<<"$summary")" "$run"
+    # announce first, then mark: a kill in between re-announces next tick instead of losing the rows
+    printf "PR QUEUE: %s new · pending_auto=%s · errors=%s — read the brief: cat '%s/brief.md'\n" \
+      "$(field new "$summary")" "$(field pending_auto "$summary")" "$(field errors "$summary")" "$run"
+    run_child bash "$SCAN" --mark-only --run "$run" --quiet >/dev/null 2>"$TMP_ERR"; mrc=$?
+    [ "$mrc" = 0 ] || emit_once "PR SCAN MARK FAILED rc=$mrc: the brief above was announced but not marked — run: bash $SCAN --mark-only --run '$run'"
   else
-    # 2 usage/config, 4 ledger, 6 render, 7 mark, or anything else (a crash): the last line that names it
-    first=$( { grep -v '^summary: ' "$err"; cat "$out"; } | grep -v '^[[:space:]]*$' | tail -1)
+    # 2 usage/config, 4 ledger, 6 render, or a crash: the last stderr line names it (stdout may hold a half brief)
+    first=$(grep -v -e '^summary: ' -e '^[[:space:]]*$' "$TMP_ERR" | tail -1)
+    [ -n "$first" ] || first=$(grep -v '^[[:space:]]*$' "$TMP_OUT" | tail -1)
     emit_once "PR SCAN FAILED rc=$rc: ${first:-no output}"
   fi
-  rm -f "$out" "$err"
+  rm -f "$TMP_OUT" "$TMP_ERR"; TMP_OUT=""; TMP_ERR=""
 }
+# a re-armed loop sleeps out what is left of the interval since the last tick
+last=$(cat "$STAMP" 2>/dev/null); case $last in ''|*[!0-9]*) last=0;; esac
+wait_s=$(( last + EVERY - $(date -u +%s) ))
+[ "$wait_s" -gt 0 ] && { echo "pr-scan-monitor: last tick $(( EVERY - wait_s ))s ago — next in ${wait_s}s" >&2; run_child sleep "$wait_s"; }
+n=0
 while :; do
-  tick
-  [ "$ONCE" = 1 ] && exit 0
-  sleep "$EVERY"
+  tick; n=$((n+1))
+  [ "$TICKS" -gt 0 ] && [ "$n" -ge "$TICKS" ] && exit 0
+  run_child sleep "$EVERY"
 done

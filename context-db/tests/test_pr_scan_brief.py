@@ -54,7 +54,7 @@ def fixture_rows() -> list[dict]:
         {**base, "repo": "acme/widgets", "pr": 30, "head": "c" * 40, "src": "team", "kind": "new", "author": "dave",
          "title": "Add retries", "updated": "2026-11-28T10:00:00Z", "lines": 159, "files": 3, "humans": [],
          "threads": {"open": None, "mine": None}, "bot": "yellow", "surfaced": True, "degraded": ["threads"],
-         "url": URL.format("widgets", 30), "requested": ["@platform"],
+         "url": URL.format("widgets", 30), "requested": ["@frontend", "@platform"],
          "auto_comment": {"eligible": False, "reason": "prio 3 not in auto_comment.prios"}, "prio": 3,
          "section": "New — not started", "state_label": "new (manual)"},
         {**base, "repo": "acme/widgets", "pr": 44, "head": "d" * 40, "src": "sweep", "kind": "done", "author": "erin",
@@ -94,7 +94,8 @@ class BriefRendersTheDocumentedTemplate(unittest.TestCase):
         (self.run_dir / "summary.txt").write_text(summary + "\n")
         (self.run_dir / "errors.txt").write_text("")
         return subprocess.run([sys.executable, str(BRIEF), "--run", str(self.run_dir), "--max-rows", "4",
-                               "--names", json.dumps({"alice": "Alice"}), "--now", "2026-12-02 06:00", *extra],
+                               "--names", json.dumps({"alice": "Alice"}), "--teams", json.dumps(["acme/platform"]),
+                               "--now", "2026-12-02 06:00", *extra],
                               capture_output=True, text=True, timeout=30)
 
     def test_fixture_output_equals_the_worked_example(self):
@@ -139,6 +140,38 @@ class BriefRendersTheDocumentedTemplate(unittest.TestCase):
         err = next(i for i, ln in enumerate(lines) if ln.startswith("**Errors** · FAIL pull acme/widgets#9"))
         self.assertTrue(lines[err + 1].startswith("**Next** ·"), lines)
 
+    def one_row(self, **over) -> list[dict]:
+        return [{**fixture_rows()[2], **over}]
+
+    def why_now(self, rows, *extra) -> str:
+        r = self.render(rows, FIXTURE_SUMMARY, *extra)
+        line = next(ln for ln in r.stdout.splitlines() if ln.startswith("| 1 |"))
+        return line.split(" | ")[3]
+
+    def test_team_why_now_names_only_an_owner_team(self):
+        # render() passes owner_teams ["acme/platform"]: @frontend is requested first but is not the user's team
+        self.assertEqual(self.why_now(self.one_row()), "via @platform")
+        self.assertEqual(self.why_now(self.one_row(requested=["@frontend"])), "team request")
+
+    def test_team_why_now_without_owner_teams_takes_the_first_requested_team(self):
+        (self.run_dir / "queue.json").write_text(json.dumps(self.one_row()))
+        (self.run_dir / "summary.txt").write_text(FIXTURE_SUMMARY + "\n")
+        r = subprocess.run([sys.executable, str(BRIEF), "--run", str(self.run_dir), "--max-rows", "4",
+                            "--now", "2026-12-02 06:00"], capture_output=True, text=True, timeout=30)
+        line = next(ln for ln in r.stdout.splitlines() if ln.startswith("| 1 |"))
+        self.assertEqual(line.split(" | ")[3], "via @frontend")
+
+    def test_follow_up_with_unreadable_threads_says_question_mark(self):
+        row = {**fixture_rows()[0], "threads": {"open": None, "mine": None}}
+        self.assertEqual(self.why_now([row]), "author replied in ? threads")
+
+    def test_auto_comment_line_counts_pending_rows_none_of_which_is_shown(self):
+        rows = [{**r, "auto_comment": {"eligible": False, "reason": "max_per_tick reached"}} for r in fixture_rows()]
+        r = self.render(rows, FIXTURE_SUMMARY.replace(" pending_auto=1 ", " pending_auto=2 "))
+        self.assertIn("**AUTO-COMMENT** (shadow) · none shown · 2 pending", r.stdout)
+        r = self.render(rows, FIXTURE_SUMMARY.replace(" pending_auto=1 ", " pending_auto=0 "))
+        self.assertIn("**AUTO-COMMENT** (shadow) · none\n", r.stdout)
+
     def test_missing_queue_exits_2(self):
         r = subprocess.run([sys.executable, str(BRIEF), "--run", str(self.run_dir), "--max-rows", "4"],
                            capture_output=True, text=True, timeout=30)
@@ -163,6 +196,12 @@ case "$path" in
   */pulls/*) num=${path##*/}; var="STUB_PR_${num}_JSON"; printf '%s\n' "${!var}" ;;
   *) echo "stub gh: unhandled api path: $path" >&2; exit 9 ;;
 esac
+"""
+
+
+PY_SHIM_BRIEF_FAILS = r"""#!/usr/bin/env bash
+for a in "$@"; do case "$a" in *brief.py) echo "brief: boom" >&2; exit 1 ;; esac; done
+exec "__REAL__" "$@"
 """
 
 
@@ -197,16 +236,23 @@ class BriefAndMarkThroughASweep(unittest.TestCase):
             "auto_comment": {"mode": "off", "prios": [1], "max_per_tick": 3}}))
         self.out = self.tmp / "scanout"
 
-    def env(self) -> dict:
+    def env(self, fail_brief: bool = False) -> dict:
         e = {k: v for k, v in os.environ.items() if k not in ("CONTEXT_ROOT", "PR_REVIEW_HOME", "PR_SCAN_OUT")}
-        e.update(PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", CONTEXT_ROOT=str(self.tmp / "ws" / ".context"),
+        path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
+        if fail_brief:   # a python3 shim that fails brief.py only, the way a crash would
+            shim = self.tmp / "pyshim"; shim.mkdir(exist_ok=True)
+            (shim / "python3").write_text(PY_SHIM_BRIEF_FAILS.replace("__REAL__", sys.executable))
+            (shim / "python3").chmod(0o755)
+            path = f"{shim}{os.pathsep}{path}"
+        e.update(PATH=path, CONTEXT_ROOT=str(self.tmp / "ws" / ".context"),
                  PR_SCAN_OUT=str(self.out), WORKSPACE_GITHUB_LOGIN=ME,
                  STUB_DIRECT_JSON=json.dumps([direct_entry(n) for n in self.PRS]))
         e.update({f"STUB_PR_{n}_JSON": json.dumps(pr_json(n)) for n in self.PRS})
         return e
 
-    def scan(self, *args):
-        return subprocess.run(["bash", str(PR_SCAN), *args], env=self.env(), capture_output=True, text=True, timeout=90)
+    def scan(self, *args, fail_brief: bool = False):
+        return subprocess.run(["bash", str(PR_SCAN), *args], env=self.env(fail_brief), capture_output=True, text=True,
+                              timeout=90)
 
     def ledger(self) -> list[dict]:
         p = self.state / "ledger.jsonl"
@@ -282,10 +328,28 @@ class BriefAndMarkThroughASweep(unittest.TestCase):
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
         self.assertEqual(r.stdout, "NO-OP\n")
 
-    # --- the Monitor loop: one line on work, silence on NO-OP ---
+    def test_brief_render_failure_exits_6(self):
+        r = self.scan("--brief", fail_brief=True)
+        self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
+        self.assertIn("pr-scan --brief: brief.py failed", r.stderr)
 
-    def monitor(self):
-        return subprocess.run(["bash", str(MONITOR), "--once"], env=self.env(), capture_output=True, text=True, timeout=90)
+    def test_mark_failure_after_the_brief_exits_7_and_names_the_retry(self):
+        ledger = self.state / "ledger.jsonl"; ledger.write_text(""); ledger.chmod(0o444)
+        self.addCleanup(ledger.chmod, 0o644)
+        r = self.scan("--brief", "--mark")
+        self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith("**PR QUEUE**"), r.stdout)   # the brief printed before the mark failed
+        self.assertIn(f"--mark-only --run '{self.latest()}'", r.stderr)
+
+    # --- the Monitor loop ---
+
+    def monitor(self, *args, fail_brief: bool = False, every: str = "0"):
+        argv = list(args) or ["--once"]
+        return subprocess.run(["bash", str(MONITOR), "--every", every, *argv], env=self.env(fail_brief),
+                              capture_output=True, text=True, timeout=90)
+
+    def runs(self) -> list[Path]:
+        return sorted(self.out.glob("run.*")) if self.out.exists() else []
 
     def test_monitor_prints_one_line_on_work_then_nothing_on_noop(self):
         r = self.monitor()
@@ -295,16 +359,77 @@ class BriefAndMarkThroughASweep(unittest.TestCase):
         self.assertRegex(lines[0], r"^PR QUEUE: 2 new · pending_auto=0 · errors=0 — read the brief: cat '.+/brief\.md'$")
         brief = Path(re.search(r"cat '(.+)'", lines[0]).group(1))
         self.assertTrue(brief.read_text().startswith("**PR QUEUE**"))
-        self.assertEqual(len(self.ledger()), 2)   # the loop ran --mark: the printed rows are marked
+        self.assertEqual(len(self.ledger()), 2)   # the loop marked the run after announcing it
         r = self.monitor()   # the two shown rows are marked, the cut one is not shown: NO-OP, silence
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout, "")
 
-    def test_monitor_reports_a_failed_scan(self):
-        self.state.joinpath("ledger.jsonl").write_text("{not json\n")
+    def test_monitor_is_silent_while_another_sweep_holds_the_lock(self):
+        lock = self.state / ".scan.lock"
+        holder = subprocess.Popen(["bash", "-c", f'. "{KIT}/skills/_lib/portable.sh"; with_lock "{lock}" && sleep 20'])
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        for _ in range(50):
+            if lock.exists():
+                break
+            subprocess.run(["sleep", "0.1"])
         r = self.monitor()
-        self.assertRegex(r.stdout, r"^PR SCAN FAILED rc=4: FAIL ledger parse")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, "")
+        self.assertEqual(self.ledger(), [])
 
+    def test_monitor_reports_a_failed_scan_once_per_distinct_text(self):
+        self.state.joinpath("ledger.jsonl").write_text("{not json\n")
+        r = self.monitor("--ticks", "3")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lines = r.stdout.splitlines()
+        self.assertEqual(len(lines), 1, r.stdout)   # three failing ticks, one line
+        self.assertRegex(lines[0], r"^PR SCAN FAILED rc=4: FAIL ledger parse")
+
+    def test_monitor_render_failure_names_brief_py(self):
+        r = self.monitor(fail_brief=True)
+        self.assertRegex(r.stdout, r"^PR SCAN FAILED rc=6: pr-scan --brief: brief\.py failed")
+
+    def test_monitor_announces_before_marking_and_reports_a_failed_mark(self):
+        ledger = self.state / "ledger.jsonl"; ledger.write_text(""); ledger.chmod(0o444)
+        self.addCleanup(ledger.chmod, 0o644)
+        r = self.monitor()
+        lines = r.stdout.splitlines()
+        self.assertEqual(len(lines), 2, r.stdout + r.stderr)
+        self.assertTrue(lines[0].startswith("PR QUEUE: 2 new"), lines)
+        run = re.search(r"cat '(.+)/brief\.md'", lines[0]).group(1)
+        self.assertRegex(lines[1], r"^PR SCAN MARK FAILED rc=[1-9]\d*: .* --mark-only --run '" + re.escape(run) + "'$")
+        self.assertFalse((Path(run) / ".marked").exists())   # a retry is still allowed
+
+    def test_a_restarted_monitor_inside_the_interval_does_not_sweep(self):
+        first = self.monitor()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertTrue((self.state / ".scan-monitor.stamp").exists())
+        before = self.runs()
+        p = subprocess.Popen(["bash", str(MONITOR), "--every", "3600", "--once"], env=self.env(),
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            out, err = p.communicate(timeout=3)
+            self.fail(f"the re-armed loop did not wait: rc={p.returncode} out={out!r} err={err!r}")
+        except subprocess.TimeoutExpired:
+            pass
+        p.terminate()
+        out, err = p.communicate(timeout=10)   # TERM ends it at once (the trap kills the sleeping child)
+        self.assertEqual(p.returncode, 143, err)
+        self.assertEqual(out, "")
+        self.assertIn("next in", err)
+        self.assertEqual(self.runs(), before)   # no sweep ran
+
+    def test_a_second_monitor_loop_refuses_to_start(self):
+        self.monitor()   # leaves a fresh stamp, so the first loop below sleeps instead of sweeping
+        p = subprocess.Popen(["bash", str(MONITOR), "--every", "3600"], env=self.env(),
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (p.poll() is None and p.terminate(), p.communicate(timeout=10)))
+        subprocess.run(["sleep", "1.5"])   # it takes the loop lock, reads the stamp, sleeps
+        self.assertIsNone(p.poll(), "the first loop should still be sleeping")
+        r = self.monitor()
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"^PR SCAN MONITOR: another pr-scan-monitor\.sh already watches this queue")
 
 if __name__ == "__main__":
     unittest.main()

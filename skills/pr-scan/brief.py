@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""brief.py --run <dir> --max-rows N [--names JSON] [--now 'YYYY-MM-DD HH:MM'] [--no-trailer]
+"""brief.py --run <dir> --max-rows N [--names JSON] [--teams JSON] [--now 'YYYY-MM-DD HH:MM'] [--no-trailer]
 
 Renders the pr-scan brief from one finished run dir, so no model turns it into markdown. Reads
 `<dir>/queue.json` (rows with `.section` / `.state_label` from row-state.py), `<dir>/summary.txt` (the
@@ -13,7 +13,8 @@ Writes two files beside `queue.json`:
 
 `--no-trailer` drops the `MARK` line (pr-scan.sh `--brief --mark` has marked the run itself). `--now`
 pins the header time (tests); default is the current UTC time. `--names` is the profile's
-`github.display_names` map (login -> first name). No `gh` call, no ledger write.
+`github.display_names` map (login -> first name), `--teams` the `github.owner_teams` list (a prio-3 row names the
+requested team that is one of them). No `gh` call, no ledger write.
 Exit 0 = rendered; 2 = an input is missing or unreadable (one line on stderr).
 """
 from __future__ import annotations
@@ -80,7 +81,12 @@ def prio_cell(row: dict) -> str:
     return s
 
 
-def why_now(row: dict) -> str:
+def team_slug(t: str) -> str:
+    """`@acme/platform`, `acme/platform`, `platform` -> `platform` (requested teams carry `@<slug>`)."""
+    return str(t).lstrip("@").rsplit("/", 1)[-1].lower()
+
+
+def why_now(row: dict, owner_teams: list) -> str:
     """One clause of fact the other columns do not carry (answer-format.md § Why now)."""
     p = row.get("prio")
     if p == 6:
@@ -89,11 +95,16 @@ def why_now(row: dict) -> str:
         return f"direct request, updated {mmdd(row.get('updated'))}"
     if p == 2:
         if row.get("kind") == "follow_up":
-            n = (row.get("threads") or {}).get("mine") or 0
+            n = (row.get("threads") or {}).get("mine")
+            if n is None:   # the threads could not be read: unknown, like the Thr column
+                return "author replied in ? threads"
             return f"author replied in {n} thread{'' if n == 1 else 's'}"
         return "new head since your review"
     if p == 3:
         teams = [t for t in (row.get("requested") or []) if isinstance(t, str) and t.startswith("@")]
+        if owner_teams:   # github.owner_teams set: only one of the user's own teams explains the request
+            mine = {team_slug(t) for t in owner_teams}
+            teams = [t for t in teams if team_slug(t) in mine]
         return f"via {teams[0]}" if teams else "team request"
     return f"updated {mmdd(row.get('updated'))}"
 
@@ -116,8 +127,8 @@ def author_cell(row: dict, names: dict) -> str:
     return f"{names.get(login) or login} · {title}"
 
 
-def row_line(i: int, row: dict, names: dict) -> str:
-    cells = [str(i), link(row), prio_cell(row), why_now(row), f"{row.get('lines')}/{row.get('files')}",
+def row_line(i: int, row: dict, names: dict, owner_teams: list) -> str:
+    cells = [str(i), link(row), prio_cell(row), why_now(row, owner_teams), f"{row.get('lines')}/{row.get('files')}",
              humans_cell(row), author_cell(row, names), row.get("state_label") or "?"]
     return "| " + " | ".join(cell(c) for c in cells) + " |"
 
@@ -140,17 +151,26 @@ def auto_line(shown: list, summary: dict) -> str:
         s = f"{link(r)} {a.get('class') or '?'}"
         if a.get("packages"):
             s += " (" + ", ".join(str(p) for p in a["packages"]) + ")"
+        # the gate's other facts the queue holds: unresolved threads and the review bot's Assessment
+        t = (r.get("threads") or {}).get("open")
+        s += f" · threads {'?' if t is None else t} · bot {BOT.get(r.get('bot'), DASH)}"
         items.append(s)
     return f"**Auto** ({summary.get('auto_mode', 'off')}) · " + (", ".join(items) or "none")
 
 
 def auto_comment_line(shown: list, summary: dict) -> str:
     items = [link(r) for r in shown if (r.get("auto_comment") or {}).get("eligible")]
-    return f"**AUTO-COMMENT** ({summary.get('auto_comment_mode', 'off')}) · " + (", ".join(items) or "none")
+    head = f"**AUTO-COMMENT** ({summary.get('auto_comment_mode', 'off')}) · "
+    if items:
+        return head + ", ".join(items)
+    pending = num(summary, "pending_auto")
+    # rows still owed a runner but none in the table (max_rows cut them, or max_per_tick deferred them): say so,
+    # since this tick may have woken on pending_auto alone
+    return head + (f"none shown · {pending} pending" if pending else "none")
 
 
 def render(queue: list, summary: dict, errors: list, names: dict, max_rows: int, now: str,
-           out_dir: str, trailer: bool) -> tuple[str, list]:
+           out_dir: str, trailer: bool, owner_teams: list = ()) -> tuple[str, list]:
     """Returns (text, printed rows). NO-OP prints no row."""
     if num(summary, "new") == 0 and num(summary, "pending_auto") == 0:
         return "NO-OP", []
@@ -168,7 +188,7 @@ def render(queue: list, summary: dict, errors: list, names: dict, max_rows: int,
             out.append(TABLE_HEAD)
             for r in by_section[s]:
                 i += 1
-                out.append(row_line(i, r, names))
+                out.append(row_line(i, r, names, list(owner_teams)))
         else:
             out.append("none")
         out.append("")
@@ -188,6 +208,7 @@ def main(argv=None) -> int:
     ap.add_argument("--run", required=True, help="the finished run dir (queue.json, summary.txt, errors.txt)")
     ap.add_argument("--max-rows", type=int, required=True)
     ap.add_argument("--names", default="{}", help="github.display_names as JSON (login -> first name)")
+    ap.add_argument("--teams", default="[]", help="github.owner_teams as JSON (a list of team slugs)")
     ap.add_argument("--now", default=None, help="header time 'YYYY-MM-DD HH:MM' (UTC); default: now")
     ap.add_argument("--no-trailer", action="store_true", help="omit the MARK line (the run is marked already)")
     a = ap.parse_args(argv)
@@ -211,8 +232,13 @@ def main(argv=None) -> int:
         names = {}
     if not isinstance(names, dict):
         names = {}
+    try:
+        teams = json.loads(a.teams or "[]")
+    except ValueError:
+        teams = []
+    teams = [t for t in teams if isinstance(t, str)] if isinstance(teams, list) else []
     now = a.now or _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%d %H:%M")
-    text, printed = render(queue, summary, errors, names, a.max_rows, now, str(run), not a.no_trailer)
+    text, printed = render(queue, summary, errors, names, a.max_rows, now, str(run), not a.no_trailer, teams)
     try:
         (run / "brief.md").write_text(text + "\n")
         (run / "printed.json").write_text(json.dumps(printed))
