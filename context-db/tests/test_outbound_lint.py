@@ -52,14 +52,30 @@ PATH_CASES = [
     ("see " + SL + "System" + SL + "Volumes" + SL + "Data" + SL + "Users" + SL + "someone" + SL, True),
     ("see ..claude" + SL + "x", True),
     ("see \u00e9.context" + SL + "x", True),
-    ("from " + SL + "users" + SL + "someone", True),
+    ("from " + SL + "mnt" + SL + "c" + SL + "users" + SL + "someone", True),
     ("from " + SL + "HOME" + SL + "someone", True),
     ("in ." + "WORKTREES/x", True),
+    ("from C:" + SL + "Users" + SL + "someone", True),
+    # a scheme other than http(s), or text glued after a web URL, is a local path again
+    ("file:" + SL * 3 + "home" + SL + "alice" + SL + "secret.txt", True),
+    ("x:" + SL * 3 + "home" + SL + "hank" + SL + ".ssh", True),
+    ("ssh:" + SL * 2 + "host" + SL + "home" + SL + "carol" + SL + "repo", True),
+    ("a span `ssh:" + SL * 2 + "h" + SL + "home" + SL + "frank" + SL + "y`", True),
+    ("[my notes](https:" + SL * 2 + "example.com)" + SL + "home" + SL + "dave" + SL + "x", True),
+    ("see https:" + SL * 2 + "example.com," + SL + "home" + SL + "gina" + SL + "x", True),
+    ("[" + SL + "home" + SL + "erin" + SL + "x](https:" + SL * 2 + "e.com)", True),
+    ("see http:" + SL * 2 + "x " + SL + "home" + SL + "bob", True),
     ("see https://example.test" + SL + "home" + SL + "x", False),
     ("fixed in #12", False),
     ("the context" + SL + " folder", False),
     ("see https://example.test" + SL + "users" + SL + "x", False),
     ("src" + SL + "tmp_file.py", False),
+    # a repo path or an API route that only names a users/home segment is not a home dir
+    ("app" + SL + "users" + SL + "views.py:12 misses a check", False),
+    ("a span `GET " + SL + "users" + SL + "{id}`", False),
+    ("a span `src" + SL + "Users" + SL + "x.ts`", False),
+    ("github.com" + SL + "users" + SL + "foo", False),
+    ("from " + SL + "users" + SL + "someone", False),
 ]
 GH_STUB = r"""#!/usr/bin/env bash
 echo "$*" >> "$STUB_LOG"

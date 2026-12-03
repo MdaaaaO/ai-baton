@@ -47,9 +47,12 @@ STRICT_SURFACES = frozenset({"review", "reply"})  # a local path or a bare key b
 
 # Every local-path shape, one entry each: the union of what the four earlier copies refused (the review and reply
 # scripts' jq regexes, the retro's finder, the self-assessment check). The lookbehinds are ASCII-only, so a name
-# glued to a word (`foo.claude/`) stays out while `..claude/` or `\u00e9.context/` is still caught; the store and
-# home shapes ignore case (`/USERS/x`, as the self-assessment check always did). One deliberate exemption: a home
-# shape inside a URL (`https://host/home/x`, `…/users/x`) is a web path, not a local one — `path_hits` drops it.
+# glued to a word (`foo.claude/`) stays out while `..claude/` or `\u00e9.context/` is still caught; the store shape
+# ignores case. The home shape is an absolute path whose segment is a home root: it starts at a `/` not glued to a
+# word, `.` or `~` (so `app/users/x.py`, `docs/home/x` and `./home/x` pass), `/home/` in any case, `/Users/`
+# as macOS and Windows write it, lowercase `/users/` only under a WSL mount (`/mnt/c/users/`); a `/` after `:` or
+# `/` still counts, so `file:///home/x`, `ssh://h/home/x` and `C:/Users/x` are refused. One deliberate exemption:
+# a home shape wholly inside an http(s) URL (`https://host/home/x`) is a web path — `path_hits` drops it.
 PATH_SHAPES: list[tuple[str, str]] = [
     (r"(?<![A-Za-z0-9_])(?i:\.context/)", "the workspace store"),
     (r"(?i:\.worktrees/)", "a worktree dir"),
@@ -59,11 +62,12 @@ PATH_SHAPES: list[tuple[str, str]] = [
     (r"\.cache/tmp", "a cache temp dir"),
     (r"(?:claude|ai-baton)-kit(?:-\d+)?/", "a kit temp dir"),
     (r"/run/user/", "a runtime dir"),
-    (r"(?P<home>(?i:/(?:home|users)/))", "a home dir"),
+    (r"(?P<home>(?<![A-Za-z0-9_.~])/(?:[^\s/]+/)*?(?:(?i:home)|Users|(?<=/mnt/[A-Za-z]/)(?i:users))/)",
+     "a home dir"),
     (r"(?<![\w/])~/", "a home dir"),
 ]
 PATH_RE = re.compile("|".join(f"(?:{rx})" for rx, _ in PATH_SHAPES))
-URL_RE = re.compile(r"[a-z][a-z0-9+.-]*://\S+", re.I)
+URL_RE = re.compile(r"https?://[^\s<>()\[\]\"'`,]+", re.I)  # a web URL, cut at a link or list delimiter
 SECRET_RES = [(re.compile(rx), what) for rx, what in SECRET_SHAPES]
 
 CHAT_SHAPES: list[tuple[str, re.Pattern]] = [
@@ -111,11 +115,12 @@ def tracker_rule() -> tuple[re.Pattern, str] | None:
 
 
 def path_hits(line: str) -> list[str]:
-    """Every local-path match in one line, minus a home shape inside a URL (the one exemption, see PATH_SHAPES)."""
+    """Every local-path match in one line, minus a home shape wholly inside a web URL (the one exemption, see
+    PATH_SHAPES): a match that runs past the URL (`(https://e.com)/home/x`) is still a hit."""
     urls = [m.span() for m in URL_RE.finditer(line)]
     out = []
     for m in PATH_RE.finditer(line):
-        if m.group("home") and any(a <= m.start() < b for a, b in urls):
+        if m.group("home") and any(a <= m.start() and m.end() <= b for a, b in urls):
             continue
         out.append(m.group(0))
     return out
