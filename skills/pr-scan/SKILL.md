@@ -2,11 +2,11 @@
 name: pr-scan
 description: "Review-queue sweep: direct and team requests, then open PRs minus bots, drafts and seen heads. A script renders the <=8-row brief or NO-OP in one call, no fork; hand a row to `pr-review`. Use when sweeping the queue, often armed with `/loop 2h /pr-scan` (`--monitor`, `--fork` options)."
 metadata:
-  version: "31"
+  version: "32"
   updated: "2026-12-03"
   reviewed: "2026-12-03"
   facts: "github.display_names"
-argument-hint: "[--monitor [--every SECONDS] | --fork] [--days N] [--limit N (enrich cap, not row count — max_rows caps rows)] [--repo owner/name]"
+argument-hint: "[--monitor [--every SECONDS] | --fork] [--days N] [--limit N (enrich cap, not row count — max_rows caps rows)] [--repo owner/name] [--no-cache]"
 ---
 
 # pr-scan — the user's review queue in one shell call
@@ -25,12 +25,14 @@ No model formats the queue. Three ways to run it:
 
 ## Default: one call in the main session
 
-Run in the foreground with a Bash timeout of 300000 (the sweep takes 3–4 minutes), the arguments other than the
+Run in the foreground with a Bash timeout of 600000 (a first sweep takes 6–7 minutes; later ones reuse the enrichment of every PR whose `updatedAt` is unchanged, so a quiet tick is far shorter), the arguments other than the
 mode flags appended:
 
 ```sh
 bash $BATON/skills/pr-scan/pr-scan.sh --brief --mark <arguments>
 ```
+
+The sweep keeps each candidate's fetched inputs in `enrich-cache.json` in the pr-review state dir, keyed by PR and `updatedAt`. An unchanged PR skips its pull and reviews calls. Four cases still call `gh`: a trivial-PR (A) row re-runs its trivial check; so does a direct/team row that failed only on transient reasons (CI, unresolved threads, a human changes-request) or that has no cached result (first seen as a sweep row); and a row you already reviewed on this head, or with your open thread, re-reads its threads. `--no-cache` forces a full enrichment.
 
 Decide **NO-OP vs brief**: if it prints `NO-OP` and exits 0 (the summary says `new=0` **and** `pending_auto=0`), answer with the single word `NO-OP` and nothing else. Then by exit code:
 
@@ -88,7 +90,7 @@ arguments other than `--fork`:
 Agent({
   subagent_type: "triage", model: "haiku",
   description: "pr-scan tick",
-  prompt: "Run in the foreground with a Bash timeout of 300000: bash $BATON/skills/pr-scan/pr-scan.sh --brief <arguments>
+  prompt: "Run in the foreground with a Bash timeout of 600000: bash $BATON/skills/pr-scan/pr-scan.sh --brief <arguments>
            Return its stdout verbatim, nothing added. If stdout is empty, return the last 5 lines of stderr and the exit code."
 })
 ```
@@ -112,7 +114,7 @@ summary goes to stderr and the run dir also holds `brief.md` and `printed.json`.
   included), surfaced or not, so a deferred request wakes the tick again. Direct and team rows are taken in the order
   first surfaced (oldest first), then never-surfaced rows by the PR's `updatedAt` (oldest first, not the
   review-request time), so the cap defers the newest.
-- `--limit N` caps how many candidates get *enriched* (the 3 per-candidate `gh` calls); it is not a cap on rows shown
+- `--limit N` caps how many candidates get *enriched* (up to 3 per-candidate `gh` calls; a cache hit makes fewer but still takes a slot); it is not a cap on rows shown
   or counted as new. `max_rows` in `config.json` trims the table (`.[:$m]` in `queue.json`: the shown rows in prio
   order, then the rows cut off; a `C`-eligible row that holds a `max_per_tick` slot is among the shown rows whatever
   `auto_comment.prios` holds, unless more slot holders than `max_rows` exist — the cut ones still count in
