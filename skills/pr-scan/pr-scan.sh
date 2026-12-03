@@ -4,18 +4,18 @@
 # --limit N caps how many candidates get enriched (the 3 per-candidate gh calls below), not how many
 # rows are shown or counted new — `max_rows` in config.json trims the table itself.
 # Builds the user's review queue: direct requests > team (CODEOWNERS) requests > sweep of configured repos.
-# Read-only against GitHub AND against the ledger — the sweep writes only candidates.jsonl + queue.json
-# under a fresh $OUT run dir (latest symlink next to it); it never appends to the ledger itself
-# (`skills/pr-scan/SKILL.md` documents the fork this runs in as read-only, so the sweep path must not write).
+# Read-only against GitHub AND against the ledger — the sweep writes only its files (candidates.jsonl, queue.json,
+# summary.txt, and with --brief brief.md + printed.json) under a fresh $OUT run dir (latest symlink next to it); the
+# ledger is written only by `--brief --mark` and `--mark-only`, after the sweep (the `--fork` path's fork is read-only).
 #
 # `--mark-only --run <dir>` is the separate, non-sweeping step that does the one write this skill causes: it
-# takes no `gh` call, reads the NAMED run's `queue.json` (read-only) and appends `surfaced` ledger rows for
-# the shown rows not surfaced yet, via `ledger-append.sh`. `--run` is required — no `latest`-symlink fallback:
+# takes no `gh` call, reads the NAMED run's files (read-only) and appends `surfaced` ledger rows for
+# the printed (else shown) rows not surfaced yet, via `ledger-append.sh`. `--run` is required — no `latest`-symlink fallback:
 # a sweep started after a brief was shown but before this runs must never mark rows the user never saw. The
 # dir must resolve inside $BASE_OUT (a path escaping it is refused) and hold a finished `queue.json` (exit 5
-# otherwise, same as a dir that does not exist). The main session runs this itself, via the self-executing
-# `MARK` trailer the fork's own answer ends with when it is not NO-OP — never inside the fork
-# (`skills/pr-scan/SKILL.md` § Answer carries the trailer's exact shape). A run dir marks at most once: a
+# otherwise, same as a dir that does not exist). The main session runs this itself, via the `MARK` trailer a
+# `--brief` without `--mark` ends with when it is not NO-OP — never inside the `--fork` path's fork
+# (`skills/pr-scan/SKILL.md` § `--fork` fallback; the trailer's shape is `brief.py`'s MARK). A run dir marks at most once: a
 # `.marked` stamp beside `queue.json` makes a second `--mark-only --run` on the same run a safe no-op, not a
 # double append.
 #
@@ -34,7 +34,7 @@
 # threads never re-surface — the open thread is the gate, not a to-do. done = our review sits on this head and
 # nothing waits on us: kept (lowest prio, never counted as new) while our APPROVE / REQUEST_CHANGES stands on an
 # open PR, and once for a review the kit posted (ledger `reviewed` / `auto_commented`); everything else drops.
-# new (summary) = shown rows not yet `surfaced` on this (head, kind), `done` rows aside; NO-OP for the fork = new=0 and pending_auto=0
+# new (summary) = shown rows not yet `surfaced` on this (head, kind), `done` rows aside; the brief is NO-OP when new=0 and pending_auto=0
 # (pending_auto = C-eligible rows, cap-deferred included, with no terminal ledger status on this head, surfaced or not).
 # errors= counts gh calls that failed after a retry (a failed call is never an empty queue); retries= the ones
 # that recovered. Concurrency: one scan at a time (.scan.lock); `--mark-only`'s ledger append takes its own
@@ -111,7 +111,7 @@ mark_run(){
 }
 
 if [ "$MARK_ONLY" = 1 ]; then
-  # the main session's step (never the forked, read-only sweep — skills/pr-scan/SKILL.md § Steps/Answer):
+  # the main session's step (never the read-only `--fork` tick — skills/pr-scan/SKILL.md § `--fork` fallback):
   # mark the NAMED run's printed (else shown) but unsurfaced rows, from its own files alone — no gh call. --run is
   # required (no `latest` fallback): a sweep started after the brief was shown but before this runs must
   # never mark rows the user never saw.
@@ -391,5 +391,5 @@ if [ "$BRIEF" = 1 ]; then
 else
   echo "$SUMMARY"
 fi
-# the sweep itself never writes the ledger — run `pr-scan.sh --mark-only` as a separate step (see header)
+# the sweep itself never writes the ledger — `--brief --mark` above, or `--mark-only` as a separate step (see header)
 [ "$FAILS" -eq 0 ]
