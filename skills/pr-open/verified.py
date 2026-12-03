@@ -56,7 +56,7 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 VERIFIED_HEAD = "## Verified"
 NOT_VERIFIED_RE = re.compile(r"^Not verified locally:\s*\S")
 FENCE_RE = re.compile(r"^(`{3,})[^\n]*\n(.*?)\n\1[ \t]*$", re.DOTALL | re.MULTILINE)
-FENCE_OPEN_RE = re.compile(r"^(`{3,})")
+FENCE_OPEN_RE = re.compile(r"^(([`~])\2{2,})")  # a backtick or tilde fence; it closes with its own mark
 # The lines `run` prints, by shape: a line only starts like one when its value has the block's shape.
 CMD_PAREN_OUTPUT = re.compile(  # `cmd` (on <sha>) → output; ``cmd with a ` inside`` too
     r"(?:`[^`\n]+`|``[^\n]+?``)\s*(?:\([^()\n]*\)\s*)?→\s*\S")
@@ -153,12 +153,12 @@ def verified_section(body: str) -> tuple[int, str] | None:
         return None
     end = len(lines)
     in_fence = False
-    fence_len = 0
+    fence_len, fence_ch = 0, "`"
     for j in range(start, len(lines)):
         line = lines[j]
         stripped = line.strip()
         if in_fence:
-            if re.fullmatch(rf"`{{{fence_len},}}", stripped):
+            if re.fullmatch(rf"{re.escape(fence_ch)}{{{fence_len},}}", stripped):
                 in_fence = False
             continue
         if not stripped:
@@ -167,6 +167,7 @@ def verified_section(body: str) -> tuple[int, str] | None:
         if m:
             in_fence = True
             fence_len = len(m.group(1))
+            fence_ch = m.group(2)
             continue
         if line.startswith("## ") or stripped.startswith("<!--") or FOOTER_RE.match(stripped):
             end = j
@@ -186,17 +187,18 @@ def has_line_evidence(claim: str) -> bool:
 def unfenced_lines(text: str):
     """(1-based index, stripped line) for every line outside a fenced block (and not a fence line itself)."""
     in_fence = False
-    fence_len = 0
+    fence_len, fence_ch = 0, "`"
     for i, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
         if in_fence:
-            if re.fullmatch(rf"`{{{fence_len},}}", line):
+            if re.fullmatch(rf"{re.escape(fence_ch)}{{{fence_len},}}", line):
                 in_fence = False
             continue
         fm = FENCE_OPEN_RE.match(line)
         if fm:
             in_fence = True
             fence_len = len(fm.group(1))
+            fence_ch = fm.group(2)
             continue
         yield i, line
 
@@ -361,7 +363,11 @@ def cmd_check(a: argparse.Namespace) -> int:
         if recorded is not None:
             old = recorded[:HEAD_DISPLAY_LEN]
             new = pr_head(repo, n)
-            if old != new:
+            if not new:
+                print(f"verified: could not read the PR head of {repo}#{n}; no stale-head comparison", file=sys.stderr)
+                return 2
+            lo, ln = recorded.lower(), new.lower()  # a 7-char or uppercase sha is the same head: compare by prefix
+            if not (ln.startswith(lo) or lo.startswith(ln)):
                 print(f"STALE {old} → {new}")
                 rc = 3
     if rc == 0:
