@@ -3,8 +3,8 @@ name: notion-page-review
 description: "Reviews a Notion page tree (sub-pages, every thread) against the user's position, walks proposals in batches of 4, posts approved ones as replies or inline comments. Invoke when the user asks to \"go through\", \"catch up on\" or \"comment on\" a Notion page."
 compatibility: "Designed for Claude Code; needs notion (systems.*)"
 metadata:
-  version: "14"
-  updated: "2026-11-04"
+  version: "15"
+  updated: "2026-12-02"
   reviewed: "2026-11-04"
   requires: "notion"
   facts: "systems.slack"
@@ -48,7 +48,8 @@ Rules for the proposals:
   compaction drops that block, or it never printed, fall back to
   `python3 $BATON/context-db/bin/kit_profile.py get systems.slack` once — never infer Slack from loaded MCP
   tools. Where it is true they become a Slack draft to that person (`slack-draft`) with the page link + the
-  exact section to comment on; otherwise they go in the overview below as *redirected* — recipient,
+  exact section to comment on — **one draft per person for all of that person's redirects** (a list, not one draft per
+  question; `drafts.py asked --to <who> --about <page>` first, and record it with `drafts.py add`); otherwise they go in the overview below as *redirected* — recipient,
   section, question — for the user to route themselves, and into the § 5 flush. The rule: a question
   for one person is a message to that person, never a comment on the page.
 - Group the deliverable first as an overview (aligned / to discuss / to clarify), then start the loop.
@@ -64,6 +65,8 @@ Rules for the proposals:
   the change via Other) · **Skip**.
 - Any free-text answer = a wording change or a redirect. Rewrite, then **re-present it as `vN` in the
   next batch** — never post a rewrite unseen. A redirect ("send this to X instead") leaves the loop.
+- **Before each post, read that discussion again** (`notion-get-comments`): ingest read it once, and people reply
+  meanwhile. Skip an item whose comment id is already in the scratch log, and re-propose one the new replies answer.
 - Post approved items **immediately after each batch**, in the same turn as the next AskUserQuestion,
   so a compaction never loses approved-but-unposted work. Log `#n → comment id` in the scratch file.
 

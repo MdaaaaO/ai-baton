@@ -15,6 +15,7 @@ sys.path.insert(0, str(HERE.parent / "bin"))
 from tests import hermetic_env  # noqa: E402
 
 INBOX = HERE.parents[1] / "skills" / "swarm-inbox" / "scripts" / "inbox.py"
+DRAFTS = HERE.parents[0] / "bin" / "drafts.py"
 KEY = "epic-1"
 
 
@@ -261,8 +262,32 @@ class Chat(Case):
         self.out("draft-add", "--key", KEY, "--channel", "C1", "--thread", "1.1", "--draft-id", "D9", "--gist", "x")
         self.assertIn("closed: gone", self.out("draft-close", "--key", KEY, "D9", "--outcome", "gone"))
         self.assertEqual(self.out("chat", KEY).strip(), "NO-DRAFTS")
-        got = self.out("normalize", stdin=json.dumps([{"kind": "draft-gone", "scope": "674", "src": "chat", "ref": "D9", "gist": "deleted"}]))
+        got = self.out("normalize", stdin=json.dumps([{"kind": "draft-gone", "scope": "674", "src": "user", "ref": "D9", "gist": "deleted"}]))
         self.assertIn("ITEM draft-gone 674", got)
+
+    def test_draft_gone_needs_the_users_word(self):
+        """DW-3: a chat read cannot show an unsent draft gone, so `normalize` refuses it without src=user."""
+        p = self.run_cli("normalize", stdin=json.dumps([{"kind": "draft-gone", "scope": "674", "src": "chat", "ref": "D9", "gist": "gone"}]))
+        self.assertEqual(p.returncode, 0)
+        self.assertEqual(p.stdout.strip(), "NO-OP")
+        self.assertIn("src=user", p.stderr)
+
+    def test_draft_add_writes_through_drafts_py_and_chat_lists_only_its_key(self):
+        """DW-3: one ledger for every key; `chat <key>` shows that key's drafts, a draft with no thread is accepted."""
+        self.config(systems={"slack": True})
+        self.out("draft-add", "--key", KEY, "--channel", "C1", "--thread", "1.2", "--draft-id", "D1", "--gist", "mine",
+                 "--to", "ann", "--about", "PR-5")
+        self.out("draft-add", "--key", "epic-2", "--channel", "C2", "--draft-id", "D2", "--gist", "theirs")
+        ledger = self.root / "state" / "drafts.ndjson"
+        self.assertEqual(len(ledger.read_text(encoding="utf-8").splitlines()), 2)
+        self.assertFalse((self.dir / "drafts.ndjson").exists())
+        got = self.out("chat", KEY)
+        self.assertIn("draft=D1", got)
+        self.assertNotIn("D2", got)
+        asked = subprocess.run([sys.executable, str(DRAFTS), "asked", "--to", "ann", "--about", "PR-5"], capture_output=True,
+                               text=True, env=self.env).stdout
+        self.assertIn("draft=D1", asked)
+        self.assertIn("no change", self.out("draft-close", "--key", KEY, "D2", "--outcome", "gone"))
 
 
 if __name__ == "__main__":

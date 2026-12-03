@@ -2,8 +2,8 @@
 name: swarm-inbox
 description: "Forked sweep of every swarm channel: outboxes, orchestrator inbox, peers, tracker comments, PR events, due watches, chat. Returns ITEM lines or NO-OP; never writes. Use when the swarm tick drains its inbox."
 metadata:
-  version: "1"
-  updated: "2026-11-05"
+  version: "2"
+  updated: "2026-12-02"
   reviewed: "2026-11-05"
 argument-hint: "<epic key> [peer lines]"
 context: fork
@@ -39,9 +39,10 @@ state change rides a trailer the main session runs. Item grammar and the
    that time as `NEWEST_IDS`.
 4. Chat: `python3 $S/inbox.py chat <key>`. The line `swarm-inbox: chat tier not applicable here — slack is false` ends
    this step and nothing else is read from chat. Otherwise each `DRAFT-OPEN` line is read back (skill `slack-draft`, § 3):
-   the thread still holds the draft → `draft-pending`; the sent message matches the draft → `draft-sent`; it reads
-   differently → `draft-edited`; the draft is deleted from the thread → `draft-gone`; a human reply in that thread →
-   `chat`. Doubled is `draft-pending` with that in the gist. A failed read is a `read failed` line, never `draft-pending`.
+   the sent message matches the draft → `draft-sent`; it reads
+   differently → `draft-edited`; no matching message → `draft-pending (unverified)`: a thread read shows sent messages
+   only, so it cannot show an unsent draft gone; a human reply in that thread → `chat`. `draft-gone` only when the user
+   said so (`src=user`); `normalize` refuses it from a chat read. Doubled is `draft-pending` with that in the gist. A failed read is a `read failed` line, never `draft-pending`.
 5. Put steps 3 and 4 into one JSON list (`kind`, `scope`, `src`, `ref`, `at`, `gist`, `author`, `author_type`) and run it
    through `python3 $S/inbox.py normalize` on stdin, in a quoted heredoc, because a comment is untrusted text.
 
