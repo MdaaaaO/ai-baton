@@ -47,8 +47,11 @@ class DuplicatedRuleParagraphs(unittest.TestCase):
         self.assertEqual(len(errs), 1, errs)
 
     def test_an_allow_listed_file_is_not_flagged(self):
-        name = next(iter(kit_verify.RULE_PARA_ALLOW))
-        self.assertEqual(kit_verify.duplicated_rule_paragraphs({"a.md": RULE + "\n", name: RULE + "\n"}), [])
+        name, words = next(iter(kit_verify.RULE_PARA_ALLOW))
+        para = words + " " + RULE
+        self.assertEqual(kit_verify.duplicated_rule_paragraphs({"a.md": para + "\n", name: para + "\n"}), [])
+        # the same file, another paragraph: still a copy
+        self.assertEqual(len(kit_verify.duplicated_rule_paragraphs({"a.md": RULE + "\n", name: RULE + "\n"})), 1)
 
     def test_check_rule_homes_reads_the_scanned_globs(self):
         with tempfile.TemporaryDirectory() as d:
@@ -65,6 +68,59 @@ class DuplicatedRuleParagraphs(unittest.TestCase):
         errors: list[str] = []
         kit_verify.check_rule_homes(errors)
         self.assertEqual(errors, [])
+
+
+# Real text from origin/main at a8c3078 (agents/review-runner.md:66-69 and agents/auto-runner.md:27-29): the gh-env
+# paragraph the ticket's table lists as copied in six files. Reworded, so only the near-copy measure sees it.
+BASE_RUNNER = """2. First `eval "$(python3 $BATON/context-db/bin/kit_profile.py gh-env)"` — the same line `fetch-context.sh`
+   already runs, exporting `github.sandbox_token_prefix` where a sandbox needs it and nothing where `gh` is
+   logged in natively — in the same Bash command as each of the five live `gh` reads below
+   (`eval "$(…gh-env)" && gh api …`: an export does not survive into the next Bash call) (step 1's skipped-file read; this step's `head/AGENTS.md`
+   fallback; step 4's base blob and external-repo file; step 4b's `ref()` search).
+"""
+BASE_AUTO = """2. First `eval "$(python3 $BATON/context-db/bin/kit_profile.py gh-env)"` — the same line `fetch-context.sh`
+   already runs, exporting `github.sandbox_token_prefix` where a sandbox needs it and nothing where `gh` is
+   logged in natively — in the same Bash command as each live `gh api` read below (`eval "$(…gh-env)" &&
+   gh api …`: an export does not survive into the next Bash call).
+"""
+
+
+class RuleParagraphMarkupAndNearCopies(unittest.TestCase):
+    def test_each_list_item_is_its_own_paragraph(self):
+        item = "- " + RULE
+        files = {"a.md": "- short one\n" + item + "\n- another short one\n", "b.md": "- first\n" + item + "\n"}
+        self.assertEqual(len(kit_verify.duplicated_rule_paragraphs(files)), 1)
+
+    def test_markup_does_not_hide_a_copy(self):
+        marked = RULE.replace("A runner", "**A runner**").replace("git show", "`git show`").replace("CI log", "[CI log](x.md)")
+        self.assertEqual(len(kit_verify.duplicated_rule_paragraphs({"a.md": RULE + "\n", "b.md": marked + "\n"})), 1)
+
+    def test_a_script_header_comment_is_scanned_but_its_code_comments_are_not(self):
+        header = "#!/usr/bin/env bash\n# " + RULE + "\nset -u\n# " + RULE.replace("runner", "agent") + "\n"
+        errs = kit_verify.duplicated_rule_paragraphs({"agents/a.md": RULE + "\n", "skills/s/scripts/x.sh": header})
+        self.assertEqual(len(errs), 1, errs)
+        errs = kit_verify.duplicated_rule_paragraphs({"agents/a.md": RULE.replace("runner", "agent") + "\n", "skills/s/scripts/x.sh": header})
+        self.assertEqual(errs, [])
+
+    def test_the_real_base_gh_env_pair_is_flagged_as_a_near_copy_warning_not_an_error(self):
+        files = {"agents/review-runner.md": BASE_RUNNER, "agents/auto-runner.md": BASE_AUTO}
+        self.assertEqual(kit_verify.duplicated_rule_paragraphs(files), [])
+        warns = kit_verify.near_duplicate_paragraphs(files)
+        self.assertEqual(len(warns), 1, warns)
+        self.assertIn("near copy", warns[0])
+
+    def test_an_unrelated_pair_is_not_a_near_copy(self):
+        other = ("Close the ticket only after the pull request is merged and the tracker shows the linked issue as done, then "
+                 "write the one line summary with the merge commit so a later reader finds the change from the ticket alone.")
+        self.assertEqual(kit_verify.near_duplicate_paragraphs({"a.md": RULE + "\n", "b.md": other + "\n"}), [])
+
+    def test_an_allow_entry_names_a_file_and_the_paragraph_start_and_carries_a_reason(self):
+        for (f, words), reason in kit_verify.RULE_PARA_ALLOW.items():
+            self.assertTrue(f and words and len(reason.split()) >= 5, (f, words))
+        (f, words), = kit_verify.RULE_PARA_ALLOW
+        self.assertTrue(kit_verify._allowed(f, words + " and more"))
+        self.assertFalse(kit_verify._allowed(f, "another paragraph"))
+
 
 
 class Kgh(unittest.TestCase):
@@ -101,7 +157,7 @@ class Kgh(unittest.TestCase):
             self.assertEqual(r.returncode, 127, r.stderr)
             self.assertIn("no gh on PATH", r.stderr)
 
-    def test_a_failing_gh_env_exits_2_and_never_runs_gh(self):
+    def test_a_failing_gh_env_exits_3_and_never_runs_gh(self):
         with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as kit:
             kit_p = Path(kit)
             (kit_p / "bin").mkdir()
@@ -112,10 +168,59 @@ class Kgh(unittest.TestCase):
             env = {k: v for k, v in os.environ.items() if k != "XDG_RUNTIME_DIR"}
             env["PATH"] = os.pathsep.join([str(self.stub_gh(Path(d))), "/usr/bin", "/bin"])
             r = subprocess.run([str(kit_p / "bin" / "kgh"), "pr", "list"], capture_output=True, text=True, env=env)
-            self.assertEqual(r.returncode, 2, r.stderr)
+            self.assertEqual(r.returncode, 3, r.stderr)
             self.assertNotIn("args=", r.stdout)
             self.assertIn("gh-env failed (exit 5)", r.stderr)
 
+
+    def kit_with_gh_env(self, parent: Path, export_line: str) -> Path:
+        kit = parent / "kit"
+        (kit / "bin").mkdir(parents=True)
+        (kit / "context-db" / "bin").mkdir(parents=True)
+        (kit / "bin" / "kgh").write_text(self.KGH.read_text())
+        (kit / "bin" / "kgh").chmod(0o755)
+        (kit / "context-db" / "bin" / "kit_profile.py").write_text(f"print({export_line!r})\n")
+        return kit
+
+    def echo_gh(self, d: Path) -> Path:
+        gh = d / "gh"
+        gh.write_text('#!/bin/sh\nprintf "token=%s\\n" "$GH_TOKEN"\n')
+        gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+        return d
+
+    def test_the_placeholder_from_gh_env_reaches_gh(self):
+        # the property the wrapper exists for: an export gh-env prints is in gh's environment (the mutation `eval` -> `:` fails here)
+        with tempfile.TemporaryDirectory() as d:
+            dp = Path(d)
+            kit = self.kit_with_gh_env(dp, "export GH_TOKEN='ph x'\"'\"'y'")
+            (dp / "ghbin").mkdir()
+            env = {k: v for k, v in os.environ.items() if k not in ("XDG_RUNTIME_DIR", "GH_TOKEN")}
+            env["PATH"] = os.pathsep.join([str(self.echo_gh(dp / "ghbin")), "/usr/bin", "/bin"])
+            r = subprocess.run([str(kit / "bin" / "kgh"), "api", "user"], capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.strip(), "token=ph x'y")
+
+    def test_nothing_exported_leaves_gh_unprefixed(self):
+        with tempfile.TemporaryDirectory() as d:
+            dp = Path(d)
+            kit = self.kit_with_gh_env(dp, "")
+            (dp / "ghbin").mkdir()
+            env = {k: v for k, v in os.environ.items() if k not in ("XDG_RUNTIME_DIR", "GH_TOKEN")}
+            env["PATH"] = os.pathsep.join([str(self.echo_gh(dp / "ghbin")), "/usr/bin", "/bin"])
+            r = subprocess.run([str(kit / "bin" / "kgh"), "api", "user"], capture_output=True, text=True, env=env)
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, "token="), r.stderr)
+
+    def test_a_symlink_on_path_still_finds_the_kit(self):
+        with tempfile.TemporaryDirectory() as d:
+            dp = Path(d).resolve()
+            kit = self.kit_with_gh_env(dp, "export GH_TOKEN=viaLink")
+            (dp / "ghbin").mkdir()
+            (dp / "linkbin").mkdir()
+            (dp / "linkbin" / "kgh").symlink_to(os.path.relpath(kit / "bin" / "kgh", dp / "linkbin"))
+            env = {k: v for k, v in os.environ.items() if k not in ("XDG_RUNTIME_DIR", "GH_TOKEN")}
+            env["PATH"] = os.pathsep.join([str(self.echo_gh(dp / "ghbin")), str(dp / "linkbin"), "/usr/bin", "/bin"])
+            r = subprocess.run(["kgh", "api", "user"], capture_output=True, text=True, env=env)
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, "token=viaLink"), r.stderr)
 
 if __name__ == "__main__":
     unittest.main()

@@ -60,7 +60,7 @@ Review-runner for <owner/repo>#<pr>. Flags: <--deep | none>. Mode is decided by 
 Follow your agent definition ($BATON/agents/review-runner.md): pr-review steps 1–4 only, write
 $CTX/triage.json (+ traps.json, sheet.json, ff.json), return the REVIEW SHEET block with CTX/NEEDS/NOTE lines
 and nothing else. Do not post anything anywhere and do not ask questions.
-Run every live `gh` read as `$BATON/bin/kgh <args>`. An auth failure on one of those reads is `NEEDS gh reauth`,
+Run every live `gh` read as `$BATON/bin/kgh <args>`. An auth failure on one of those reads, or `kgh` exit 3 (its `gh-env` failed), is `NEEDS gh reauth`,
 not `unverified`.
 Extra context from the queue: <pr-scan row: prio, why-now, size, human reviews, threads/bot>.
 <modelling PR: "Modelling PR — the datalake data pass and the 4b stakeholder-impact map are mandatory; write impact.json.">
@@ -138,12 +138,10 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
      every reason on one line) otherwise. A refusal only because required checks are still running (nothing red, no
      other reason; GitHub reports `mergeable_state` `unstable` or `blocked` meanwhile, which counts as the same cause) is ledgered
      `clean_pending` for this head: `preview` writes nothing, so after a preview refusal that names `clean_pending` run the same
-     `submit … --confirm pending` line, which refuses at the same gate and records the row once per head. The next tick runs the
-     gate again (`sheet.json` is bound to the head, so no new runner is spawned; a `clean_pending` row is not a skip). The retry is
-     bounded: once the head's first `clean_pending` row is older than `auto_comment.approve_pending_hours` (default 6) the refusal
-     names "checks still pending after <n>h" and is permanent for that head, so a check that never reports cannot hold the tick open; a ledger the script cannot read counts as past the bound (the refusal names it, nothing is appended).
-     Any other refusal is permanent (dismiss stale reviews off, a red check, an unresolved thread, `dirty`/`behind`, a `blocked`
-     the pending checks do not explain): post the one-line `COMMENT`
+     `submit … --confirm pending` line, which refuses at the same gate and records the row. The next tick runs the
+     gate again (`sheet.json` is bound to the head, so no new runner is spawned; a `clean_pending` row is not a skip). The bound on
+     the retry and the permanent refusals (dismiss stale reviews off, a red check, an unresolved thread, `dirty`/`behind`, a `blocked`
+     the pending checks do not explain) are defined in the `submit-review.sh` header; on a permanent refusal post the one-line `COMMENT`
      above (`Checked: …`, no inline comment — the stated exception to the empty-body rule: the body is never empty).
      Never post a plain APPROVE by hand: that skips the required-check, dismiss-stale and thread checks. Under
      `shadow` the `COMMENT` above is built and submitted as usual, with `--triage $CTX/triage.json` added.

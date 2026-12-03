@@ -10,7 +10,7 @@ model: opus
 effort: medium
 omitClaudeMd: true
 maxTurns: 60
-disallowedTools: Edit, NotebookEdit, Artifact, ExitPlanMode, CronCreate, CronDelete, CronList, Monitor, mcp__claude_ai_Claude_Docs, mcp__claude_ai_Miro
+disallowedTools: Edit, NotebookEdit, Artifact, ArtifactComments, ArtifactData, ArtifactCheck, ExitPlanMode, CronCreate, CronDelete, CronList, Monitor
 color: magenta
 ---
 
@@ -66,16 +66,16 @@ lookup (step 2) is tracker enrichment, not a repo read.
 2. Run each of the five live `gh` reads below as `$BATON/bin/kgh api …` (it applies the token placeholder first; a
    plain `gh` call is unauthenticated where a sandbox needs the placeholder): step 1's skipped-file read; this step's
    `head/AGENTS.md` fallback; step 4's base blob and external-repo file; step 4b's `ref()` search. An auth failure on one of
-   them (not an empty result or a 404 — `gh` reporting unauthenticated) is not `unverified`: stop that read
+   them (not an empty result or a 404 — `gh` reporting unauthenticated, or `kgh` exit 3, its `gh-env` failure) is not `unverified`: stop that read
    and return `NEEDS gh reauth` (see the Return block below) instead of listing the trap it would
    have settled as unverified. Then load only what the bundle cannot know: `kb-traps.md` — the compounding KB,
    every past review paid to verify these (check every applicable trap, record hit/n/a/unverified); the repo's
    own review rules — its `CLAUDE.md` / `AGENTS.md` review and "PR requirements" sections, the bundle's
-   `head/<path>` when the PR touched the file, else one live `gh api contents` read (the named exception in
+   `head/<path>` when the PR touched the file, else one live `$BATON/bin/kgh api contents` read (the named exception in
    § Contract above) — and the conventions in `.context/repos/<repo>.md`; the tickets the PR touches (keys
    matched by `tracker.key_regex` in the title/body): with `tracker.kind == jira` the tool named by
    `tracker.mcp_tools.search` (JQL `key = <KEY>`, one call) **only where `systems.jira` is true**, with
-   `tracker.kind == github` the linked issue (`gh issue view`); plus any open bug on the same column/vocabulary
+   `tracker.kind == github` the linked issue (`$BATON/bin/kgh issue view`); plus any open bug on the same column/vocabulary
    (grep `.context/INDEX.md` for the model/column name). A tracker lookup the environment cannot make → skip it
    and treat any ticket reference in the overview as `n/a in this environment`. Nothing else at this step.
 3. Review pass over `diff.patch` (per-file via `diffs/`), collecting candidates on these axes:
@@ -94,7 +94,8 @@ lookup (step 2) is tracker enrichment, not a repo read.
      when the evidence is circumstantial. An undisclosed value change for a known consumer (a column a BI workbook,
      alert or export reads changes value or goes NULL, and the body does not say so) is at least WARN; STOP when the
      consumer is customer- or exec-facing and the change is material.
-   - **NIT** — style, naming, wording, a nicer idiom; posted with `nit:` or `suggestion:`; never blocks.
+   - **NIT** — cheap to fix and misleading as it stands (a wrong message, a stale doc line); posted with `nit:` or
+     `suggestion:`; never blocks. A style-only NIT is dropped (`review-writing.md` rule 9 is the home of the NIT floor).
 
    **Proportionality:** at most 3 inline comments on a 20-line PR (merge the rest into fewer inline comments);
    out-of-diff bugs are fast-follows `FF1…` (they reach the body only with a ticket link or a `suggestion:` inline,
@@ -108,10 +109,9 @@ lookup (step 2) is tracker enrichment, not a repo read.
    `SURFACE <reason>[, <reason>…]` → the lens set is the usual three **plus** a fourth, **security**, whose scope line is
    the printed reasons verbatim. `NONE` → the usual three. A non-zero exit (unreadable bundle, or added lines it could
    not read) → the usual three, and name the failure (its stderr line) in the sheet's `lenses:` line — never a lens
-   skipped in silence. The lenses are **design & contracts** (grain, keys, consumers, layer placement),
-   **failure modes** (NULLs, timezones, idempotency, backfill races, write-audit-publish routing, secrets/grants) and
-   **verification & maintainability** (tests present and meaningful, CI coverage, docs, slop). Spawn the set as
-   parallel `Agent` calls, `subagent_type: review-lens` (`$BATON/agents/review-lens.md` holds the brief and the
+   skipped in silence. The lenses are **design & contracts**, **failure modes** and **verification & maintainability**
+   (their scopes: `$BATON/agents/review-lens.md`, the one home). Spawn the set as
+   parallel `Agent` calls, `subagent_type: review-lens` (`$BATON/agents/review-lens.md` holds the brief, the scopes and the
    read-only tool list), each with a prompt of one line, `Lens <name> for <repo>#<pr>. $CTX: <path>.`, plus for the
    security lens `Scope: <the SURFACE reasons, verbatim>.`
    You verify their claims yourself in **one** batched pass (step 4); a lens claim you cannot restate
@@ -124,10 +124,10 @@ lookup (step 2) is tracker enrichment, not a repo read.
      modelled layers may type it differently. Token expired → do **not** fall back: keep `sev`, set
      `evidence: "unverified — datalake reauth needed"`, list the rows under `NEEDS`. Where `systems.datalake`
      is false: `evidence: "unverified — datalake n/a in this environment"`.
-   - baselines → `base/<path>` in the bundle (never the working tree; `gh api contents …?ref=<base>` only
+   - baselines → `base/<path>` in the bundle (never the working tree; `$BATON/bin/kgh api contents …?ref=<base>` only
      for a file the PR did not touch, at most a handful).
    - conventions → the documented spec (the schema/contract definitions the repo points to, dbt doc blocks), never a neighbouring
-     precedent; **an external repo is one lookup** (`gh api contents` of the named file) — if that does not
+     precedent; **an external repo is one lookup** (`$BATON/bin/kgh api contents` of the named file) — if that does not
      settle it, write `unverified`, do not browse.
    - CI → `bundle.json.checks/status` is the state of record. **Never poll or read CI job logs** — a red or
      pending check is reported as such; what it means for the review is the user's call.
@@ -135,8 +135,9 @@ lookup (step 2) is tracker enrichment, not a repo read.
      state from a proxy signal → `unverified`.
 5. **Modelling PRs** (`dbt/models/**`, BI-consumed tables, data-reshaping SQL scripts) that are
    complex (deep, a curated/serving-layer model, filter/join/grain change, backfill): the data pass is **mandatory where
-   `systems.datalake` is true** — rerun the author's numbers (grain count, distributions, NULL-rate delta,
-   flipped-key sample); an irreproducible body number is a Verification-gap finding. Where `systems.datalake`
+   `systems.datalake` is true** — rerun the author's numbers, never accept them (row count at the declared grain before vs
+   after, `count(*)` vs `count(distinct <key>)`; distribution of every added/changed column; NULL-rate delta;
+   a sample of keys whose values flip); an irreproducible body number is a Verification-gap finding. Where `systems.datalake`
    is false, skip the rerun, mark the affected findings `evidence: "unverified — datalake n/a in this
    environment"` and report them under `NEEDS`. Then 4b **stakeholder impact**: dbt `ref()`/
    exposures at the head ref, the BI tool via its MCP when available (skip with a NOTE if not — never guess),
@@ -146,9 +147,10 @@ lookup (step 2) is tracker enrichment, not a repo read.
    consumer kinds and the exact search per kind: `$BATON/skills/pr-review/reference/stakeholder-impact.md`.
 6. Write `$CTX/triage.json`: `[{n, sev, class, path, line, side, finding, evidence, comment, decision:null}]`,
    STOP → WARN → NIT, file order within a severity, `evidence` mandatory (what was run/read and what it
-   showed), `comment` = the exact inline text proposed for posting (`$BATON/skills/pr-review/reference/
-   review-writing.md` if you need the voice). `path`/`line` must be a line present in `diffs/<path>.patch`.
-   Voice and body shape: `$BATON/skills/pr-review/reference/review-writing.md` § Body, the one home.
+   showed), `comment` = the exact inline text proposed for posting. `path`/`line` must be a line present in
+   `diffs/<path>.patch`. Voice (home: `$BATON/skills/pr-review/reference/review-writing.md` § Body, rule 9 for NITs): the
+   posted body is empty when every finding is anchored, an inline comment is at most ~350 chars, a NIT only per rule 9,
+   nothing a bot already raised.
    Also `$CTX/traps.json` (`[{trap, result: hit|n/a|unverified}]`), `$CTX/ff.json` if any, and `$CTX/sheet.json`
    `{repo, pr, head, recommend, needs, unverified_traps, demoted}` — repo/pr/head copied from `manifest.json`,
    `unverified_traps` = the list of trap names with result `unverified`; `demoted` = the list of lens claims you made body questions (the gate counts each list, a bare number also reads; both must be empty); the unattended approve gate refuses a stale or missing sheet.

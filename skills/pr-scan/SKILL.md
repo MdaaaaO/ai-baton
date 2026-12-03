@@ -137,7 +137,7 @@ alone is not done — its head leaves only through the `auto_commented` row of t
 `STATE` = `.state_label` from `queue.json` (`row-state.py`, no `gh` call): the row's state and the brief section it
 renders in. A ledger `clean_pending` on the head (the `approve_on_clean` gate refused only for checks still running)
 shows as `approve pending checks (retry gate)` in New: the session runs the gate again, no new runner
-(`pr-review/reference/runner.md` 2a).
+(`pr-review/reference/runner.md` step 2; the gate's semantics are the `submit-review.sh` header).
 
 ## Answer
 

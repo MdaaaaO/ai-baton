@@ -45,14 +45,12 @@
 #          The head is re-read right before the POST (moved -> exit 3, nothing posted) and the review is pinned to it
 #          via commit_id. Any miss refuses (exit 8) with one line naming every reason. A refusal only because required
 #          checks are still running (nothing red, no other reason; mergeable_state unstable or blocked meanwhile counts
-#          as the same cause) is ledgered clean_pending for the head: preview writes nothing, so after a preview
-#          refusal that names clean_pending the session runs the same `submit ... --confirm pending` line, which
-#          refuses at the same gate and records the row once per head. The next tick runs the gate again (sheet.json
-#          is bound to the head, so no new runner); a clean_pending row is not a skip. The retry is bounded: once the
-#          head's first clean_pending row is older than auto_comment.approve_pending_hours (default 6) the refusal
-#          names "checks still pending after <n>h" and is permanent for that head; a ledger the script cannot read
-#          counts as past the bound (the refusal names it, nothing is appended). Any other refusal is permanent: the
-#          session posts the one-line COMMENT ("Checked: ...", no inline comment) instead. Modes: off - a clean sheet
+#          as the same cause) is ledgered clean_pending for the head, once per head, by `submit ... --confirm
+#          pending` (preview writes nothing). The retry is bounded: once the head's first clean_pending row is older
+#          than auto_comment.approve_pending_hours (default 6) the refusal names "checks still pending after <n>h"
+#          and is permanent for that head; a ledger the script cannot read counts as past the bound (the refusal names
+#          it, nothing is appended). Any other refusal is permanent. What the main session does with each is in
+#          skills/pr-review/reference/runner.md step 2, the one home of that action. Modes: off - a clean sheet
 #          posts the plain COMMENT; live - the APPROVE is posted, ledger auto_approved_clean; shadow - the main
 #          session posts the COMMENT exactly as off would, with --triage; the script evaluates the same gate beside
 #          it and, once the COMMENT is posted, ledgers shadow_approve_clean (would approve) or shadow_approve_refused

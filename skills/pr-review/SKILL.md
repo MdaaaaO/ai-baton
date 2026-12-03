@@ -17,7 +17,7 @@ Skip rhythm of `notion-page-review`). `--post` (or "review and post") skips that
 STOP finding; APPROVE / REQUEST_CHANGES are always the user's explicit call.
 
 References in `reference/`: `runner.md` (where each step runs, spawn, return), `walk.md` (steps 5–7 in
-full), `scope.md` (classes, STOP/WARN/NIT, event policy, follow-up ledger), `review-writing.md`, `slop.md`,
+full), `scope.md` (classes, event policy, follow-up ledger; severity is `agents/review-runner.md` step 3), `review-writing.md`, `slop.md`,
 `verify.md`, `stakeholder-impact.md`, `kb-writeback.md`, `auto-approve.md`. State: `.context/state/pr-review/`
 (config, ledger, `.submitted/`; override with `PR_REVIEW_HOME`). GitHub facts (login, `github.org`,
 `github.bots`) come from the env store via `kit_profile.py review-facts`, never from `config.json`.

@@ -10,7 +10,7 @@ model: haiku
 effort: low
 omitClaudeMd: true
 maxTurns: 40
-disallowedTools: Edit, Write, NotebookEdit, Agent, Artifact, ExitPlanMode, CronCreate, CronDelete, CronList, mcp__claude_ai_Claude_Docs, mcp__claude_ai_Miro
+disallowedTools: Edit, Write, NotebookEdit, Agent, Artifact, ArtifactComments, ArtifactData, ArtifactCheck, ExitPlanMode, CronCreate, CronDelete, CronList
 color: cyan
 ---
 
@@ -46,5 +46,5 @@ what to read and what shape of brief to return. Rules that always apply:
   the failure it prevents.
 - `gh` token: run every `gh` call as `$BATON/bin/kgh <args>` (the same arguments; it applies the token placeholder a
   sandbox proxy needs). Never set a token value by hand.
-  Paginate every listing (`gh api --paginate "...?per_page=100"`) — 30 items per page has hidden verdicts before.
+  Paginate every listing (`$BATON/bin/kgh api --paginate "...?per_page=100"`) — 30 items per page has hidden verdicts before.
 - The user's GitHub login is `$WORKSPACE_GITHUB_LOGIN` (`kit_profile.py review-facts` prints it with the org and bot list); the review bot, where the env config names one, is `github.review_bot` (empty in environments with no bot). Tracker keys follow `tracker.key_regex` (`<tracker.project>-nnnn` on a `jira` tracker, `#n` on `github`).

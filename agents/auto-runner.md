@@ -24,13 +24,13 @@ gate's output object. Do this:
    `bash $BATON/skills/pr-review/scripts/fetch-context.sh <owner/repo> <pr>` (it prints `context: $CTX`).
    Non-zero exit, or `manifest.json.head != HEAD` → `AUTO: fallback — head moved / fetch failed`.
    Everything you need is under `$CTX`: `head/<path>` (file at head), `base/<path>`, `diffs/`, `bundle.json`.
-2. Run each live `gh api` read below as `$BATON/bin/kgh api …` (it applies the token placeholder).
+2. Run each live `gh api` read below as `$BATON/bin/kgh api …` (it applies the token placeholder; `kgh` exit 3 means its `gh-env` failed: a `NEEDS gh reauth`, like an auth failure).
    **docs**: every path, command, flag, table, DAG id or model name the changed text names must exist at
-   the head ref — grep `head/` first, then at most 5 `gh api repos/<o>/<r>/contents/<path>?ref=<HEAD>`
+   the head ref — grep `head/` first, then at most 5 `$BATON/bin/kgh api repos/<o>/<r>/contents/<path>?ref=<HEAD>`
    existence checks for paths outside the bundle. No statement may contradict the code it describes; no
    secret-shaped strings; links must resolve (WebFetch HEAD, ≤ 5). Generated files (badges) are fine.
    **patch-bump**: for each package in `trivial.json.packages`, read the release notes between `from` and
-   `to` (`gh api repos/<owner>/<repo>/releases` when the package is a GitHub project, else the PyPI/npm
+   `to` (`$BATON/bin/kgh api repos/<owner>/<repo>/releases` when the package is a GitHub project, else the PyPI/npm
    project page via WebFetch) and look for "breaking", "behaviour", "deprecat", "security", "migration";
    confirm lockfile ↔ manifest consistency in `diffs/` (`uv.lock` ↔ `pyproject.toml`, `package-lock.json` ↔
    `package.json`); confirm `bundle.json.checks` has no red or pending run.

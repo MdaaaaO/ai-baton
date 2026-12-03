@@ -15,7 +15,8 @@ RUNNER = KIT / "agents" / "review-runner.md"
 RUNNER_REF = KIT / "skills" / "pr-review" / "reference" / "runner.md"
 AUTO_RUNNER = KIT / "agents" / "auto-runner.md"
 KGH = "$BATON/bin/kgh"
-GH_ENV_FILES = ("agents/review-runner.md", "agents/auto-runner.md", "skills/pr-review/reference/runner.md")
+GH_ENV_FILES = ("agents/review-runner.md", "agents/auto-runner.md", "skills/pr-review/reference/runner.md",
+                "skills/pr-event-brief/SKILL.md", "skills/swarm-inbox/SKILL.md")
 
 
 def norm(text: str) -> str:
@@ -57,7 +58,7 @@ class BundleContract(unittest.TestCase):
 
     def test_step_2_review_rules_read_is_bundle_first_with_a_named_live_exception(self):
         flat = norm(self.runner)
-        self.assertIn("`head/<path>` when the PR touched the file, else one live `gh api contents` read", flat,
+        self.assertIn("`head/<path>` when the PR touched the file, else one live `$BATON/bin/kgh api contents` read", flat,
                       "agents/review-runner.md step 2 does not name the live-read exception for an "
                       "untouched review-rules file")
         self.assertNotIn("(live via `gh api contents", flat,
@@ -65,10 +66,10 @@ class BundleContract(unittest.TestCase):
 
 
 class GhEnvBeforeLiveReads(unittest.TestCase):
-    """A sandbox that needs `github.sandbox_token_prefix` (kit_profile.py gh-env) must not have its live
-    `gh` reads fail silently: both the agent definition the runner actually follows and the prompt template
-    the main session spawns it with carry the same setup line `fetch-context.sh` already runs, and an auth
-    failure on one of those reads is a `NEEDS` hand-back — never folded into an `unverified` trap."""
+    """A sandbox that needs `github.sandbox_token_prefix` must not have its live `gh` reads fail silently: every
+    runner and triage-fork file names `$BATON/bin/kgh` (which applies the placeholder inside the call; the agent
+    paragraphs carry no eval line), and an auth failure on one of those reads is a `NEEDS` hand-back — never folded
+    into an `unverified` trap."""
 
     def test_live_reads_go_through_kgh_not_a_bare_gh_or_eval_line(self):
         # #787: the token placeholder is applied inside bin/kgh, once per call, so the prompt carries no eval line
