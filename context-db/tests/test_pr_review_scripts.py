@@ -12,6 +12,8 @@ And one submit-review.sh / reply-threads.sh regression (#156): the bare-tracker-
 lint itself keys off the generic `tracker.key_regex` (so a non-Jira tracker with a configured key format got no
 lint), and folded ANY nonzero exit from that lookup (a broken store, not just "unset") into "skip the lint",
 posting with unlinted keys instead of stopping.
+#799: both scripts call the one outbound lint (outbound_lint.py) — secret shapes, attribution lines and the config
+footer are refused before any gh read, and a refusal names the rule, the item and the matched text.
 Stdlib unittest, no network. Run: make -C .claude/context-db test."""
 from __future__ import annotations
 import json
@@ -383,16 +385,36 @@ class TrackerKeyLint(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("digest:", r.stdout)
 
-    # --- item 1: an unreadable lookup (not just "absent") must stop the script, never post unlinted ---
+    # --- item 1: an unreadable lookup (not just "absent") must stop the script, never post unlinted. Since #799 the
+    # lookup lives in outbound_lint.py: a key_regex that does not compile is "not checked" (exit 3) ---
 
-    def _python_shim(self, intercept_keys, rc=2, stderr_msg="kit_profile: simulated store I/O error (test)"):
+    def test_submit_review_stops_when_the_key_regex_does_not_compile(self):
+        self.write_env_config(kind="jira", key_regex="([A-Z]{3,}-[0-9]+", url_template="https://tracker.example/{key}")
+        req = self.write_request("req.json", {"event": "COMMENT", "body": "see ABC-123 for details", "comments": []})
+        r = subprocess.run(["bash", str(SUBMIT), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD,
+                            "--request", req], env=self.base_env(), capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertNotIn("digest:", r.stdout)  # never got to a printed preview
+        self.assertIn("unreadable", r.stderr)
+
+    def test_reply_threads_stops_when_the_key_regex_does_not_compile(self):
+        self.write_env_config(kind="jira", key_regex="([A-Z]{3,}-[0-9]+", url_template="https://tracker.example/{key}")
+        req = self.write_request("req.json", {"replies": [
+            {"thread_id": "PRRT_x", "body": "see ABC-123 for details", "resolve": False}]})
+        r = subprocess.run(["bash", str(REPLY), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD,
+                            "--request", req], env=self.base_env(), capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertNotIn("digest:", r.stdout)
+        self.assertIn("unreadable", r.stderr)
+
+    def _python_shim(self, rc, stderr_msg):
+        """A `python3` on PATH that fails every outbound_lint.py call with `rc` and `stderr_msg`, and runs the rest."""
         real = sys.executable
         shim_dir = self.tmp / "pyshim"
         shim_dir.mkdir(exist_ok=True)
         shim = shim_dir / "python3"
-        conds = " || ".join(f'[[ "$*" == *"get {k}"* ]]' for k in intercept_keys)
         shim.write_text(f"""#!/usr/bin/env bash
-if {conds}; then
+if [[ "$*" == *outbound_lint.py* ]]; then
   printf '%s\\n' "{stderr_msg}" >&2
   exit {rc}
 fi
@@ -401,56 +423,33 @@ exec "{real}" "$@"
         shim.chmod(0o755)
         return shim_dir
 
-    def test_submit_review_stops_when_the_key_regex_lookup_itself_fails(self):
-        self.write_env_config(kind="jira", key_regex="[A-Z]{3,}-[0-9]+", url_template="https://tracker.example/{key}")
-        req = self.write_request("req.json", {"event": "COMMENT", "body": "see ABC-123 for details", "comments": []})
-        shim_dir = self._python_shim(["tracker.kind", "tracker.key_regex"])
-        env = self.base_env()
-        env["PATH"] = f"{shim_dir}{os.pathsep}{env['PATH']}"
-        r = subprocess.run(["bash", str(SUBMIT), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD,
-                            "--request", req], env=env, capture_output=True, text=True, timeout=30)
-        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        self.assertNotIn("digest:", r.stdout)  # never got to a printed preview
-        self.assertIn("unreadable", r.stderr)
+    # --- the lint's own exit: 3 (not checked) and an exit 1 WITH stderr (the Python-floor guard, a traceback) are
+    # a real failure, never folded into "warnings only" the way an empty-stderr exit 1 is ---
 
-    def test_reply_threads_stops_when_the_key_regex_lookup_itself_fails(self):
-        self.write_env_config(kind="jira", key_regex="[A-Z]{3,}-[0-9]+", url_template="https://tracker.example/{key}")
-        req = self.write_request("req.json", {"replies": [
-            {"thread_id": "PRRT_x", "body": "see ABC-123 for details", "resolve": False}]})
-        shim_dir = self._python_shim(["tracker.kind", "tracker.key_regex"])
-        env = self.base_env()
-        env["PATH"] = f"{shim_dir}{os.pathsep}{env['PATH']}"
-        r = subprocess.run(["bash", str(REPLY), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD,
-                            "--request", req], env=env, capture_output=True, text=True, timeout=30)
-        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        self.assertNotIn("digest:", r.stdout)
-        self.assertIn("unreadable", r.stderr)
+    def test_submit_review_treats_a_lint_that_did_not_check_as_fatal(self):
+        req = self.write_request("req.json", {"event": "COMMENT", "body": "fine", "comments": []})
+        for rc, msg in ((3, "outbound_lint.py: not checked — tracker config unreadable"),
+                        (1, "Traceback (most recent call last):\nSomeError: boom")):
+            with self.subTest(rc=rc):
+                env = self.base_env(); env["PATH"] = f"{self._python_shim(rc, msg)}{os.pathsep}{env['PATH']}"
+                r = subprocess.run(["bash", str(SUBMIT), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD,
+                                    "--request", req], env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertNotIn("digest:", r.stdout)
+                self.assertIn("did not check", r.stderr)
 
-    # --- rc 1 is ambiguous: kit_profile.py also exits 1 on its Python-floor guard and on an uncaught traceback.
-    # rc 1 with stderr must be treated as a real failure, not folded into "absent" the way an empty-stderr rc 1 is. ---
-
-    def test_submit_review_treats_rc1_with_stderr_as_fatal(self):
-        self.write_env_config(kind="jira", key_regex="[A-Z]{3,}-[0-9]+", url_template="https://tracker.example/{key}")
-        req = self.write_request("req.json", {"event": "COMMENT", "body": "see ABC-123 for details", "comments": []})
-        shim_dir = self._python_shim(["tracker.kind"], rc=1, stderr_msg="Traceback (most recent call last):\nSomeError: boom")
-        env = self.base_env(); env["PATH"] = f"{shim_dir}{os.pathsep}{env['PATH']}"
-        r = subprocess.run(["bash", str(SUBMIT), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD,
-                            "--request", req], env=env, capture_output=True, text=True, timeout=30)
-        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        self.assertNotIn("digest:", r.stdout)
-        self.assertIn("unreadable", r.stderr)
-
-    def test_reply_threads_treats_rc1_with_stderr_as_fatal(self):
-        self.write_env_config(kind="jira", key_regex="[A-Z]{3,}-[0-9]+", url_template="https://tracker.example/{key}")
-        req = self.write_request("req.json", {"replies": [
-            {"thread_id": "PRRT_x", "body": "see ABC-123 for details", "resolve": False}]})
-        shim_dir = self._python_shim(["tracker.kind"], rc=1, stderr_msg="Traceback (most recent call last):\nSomeError: boom")
-        env = self.base_env(); env["PATH"] = f"{shim_dir}{os.pathsep}{env['PATH']}"
-        r = subprocess.run(["bash", str(REPLY), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD,
-                            "--request", req], env=env, capture_output=True, text=True, timeout=30)
-        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        self.assertNotIn("digest:", r.stdout)
-        self.assertIn("unreadable", r.stderr)
+    def test_reply_threads_treats_a_lint_that_did_not_check_as_fatal(self):
+        req = self.write_request("req.json", {"replies": [{"thread_id": "PRRT_x", "body": "fine", "resolve": False}]})
+        for rc, msg in ((3, "outbound_lint.py: not checked — tracker config unreadable"),
+                        (1, "Traceback (most recent call last):\nSomeError: boom")):
+            with self.subTest(rc=rc):
+                env = self.base_env(); env["PATH"] = f"{self._python_shim(rc, msg)}{os.pathsep}{env['PATH']}"
+                env["STUB_GRAPHQL_JSON"] = MATCHING_THREAD_GRAPHQL
+                r = subprocess.run(["bash", str(REPLY), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD,
+                                    "--request", req], env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertNotIn("digest:", r.stdout)
+                self.assertIn("did not check", r.stderr)
 
     # --- no env store at all is a documented, graceful state ("kit defaults apply") — never an error. `get`
     # says so with a stderr warning + exit 1; `source` (checked first, no warning) tells the two states apart. ---
@@ -490,6 +489,98 @@ exec "{real}" "$@"
                             "--request", req], env=self.base_env(), capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertNotIn("digest:", r.stdout)
+
+
+# assembled at run time, so no token or trailer shape sits in the repo for the leak scans to trip on
+TOKEN = "gh" + "p_" + "Q7x" * 12
+ATTRIBUTION = "Co-Authored-" + "By: Claude <noreply" + "@anthropic.com>"
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
+class OutboundLint(unittest.TestCase):
+    """#799: both posting scripts call context-db/bin/outbound_lint.py before any gh read — a secret shape and an
+    attribution line are refused (the token never printed), the config footer is linted before it is appended, and
+    a refusal names the rule, the item (body, comments[i], replies[i], config footer) and the matched text."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kit-outbound-test."))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.state_dir = self.tmp / "ws" / ".context" / "state" / "pr-review"
+        self.state_dir.mkdir(parents=True)
+        self.write_footer("")
+        (self.tmp / "bin").mkdir()
+        gh = self.tmp / "bin" / "gh"
+        gh.write_text(GH_STUB)
+        gh.chmod(0o755)
+        self.log = self.tmp / "gh.log"
+
+    def write_footer(self, footer):
+        self.state_dir.joinpath("config.json").write_text(json.dumps({
+            "footer": footer, "auto_approve": {"mode": "off"}, "submitted_retention_days": 14}))
+
+    def env(self):
+        return {
+            **{k: v for k, v in os.environ.items() if k not in ("CONTEXT_ROOT", "PR_REVIEW_HOME")},
+            "PATH": f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
+            "CONTEXT_ROOT": str(self.tmp / "ws" / ".context"), "WORKSPACE_GITHUB_LOGIN": "tester",
+            "STUB_LOG": str(self.log),
+            "STUB_PR_JSON": json.dumps({"head": {"sha": HEAD}, "base": {"sha": BASE}, "state": "open",
+                                         "user": {"login": "author"}}),
+            "STUB_FILES_JSON": json.dumps([{"filename": "a.txt"}]),
+            "STUB_GRAPHQL_JSON": MATCHING_THREAD_GRAPHQL,
+        }
+
+    def run_script(self, script, payload):
+        req = self.tmp / "req.json"
+        req.write_text(json.dumps(payload))
+        return subprocess.run(["bash", str(script), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD,
+                               "--request", str(req)], env=self.env(), capture_output=True, text=True, timeout=30)
+
+    def gh_calls(self):
+        return self.log.read_text() if self.log.exists() else ""
+
+    def test_both_scripts_refuse_a_token_and_an_attribution_line_before_any_gh_read(self):
+        for text, rule in ((f"use {TOKEN} here", "secret"), (f"done\n\n{ATTRIBUTION}", "attribution")):
+            for script, payload in (
+                    (SUBMIT, {"event": "COMMENT", "body": text, "comments": []}),
+                    (REPLY, {"replies": [{"thread_id": "PRRT_x", "body": text, "resolve": False}]})):
+                with self.subTest(script=script.name, rule=rule):
+                    self.log.unlink(missing_ok=True)
+                    r = self.run_script(script, payload)
+                    self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                    self.assertIn(f"block {rule}", r.stderr)
+                    self.assertEqual(self.gh_calls(), "")  # refused before any gh read
+                    self.assertNotIn(TOKEN, r.stdout + r.stderr)  # the token is never printed
+                    if rule == "secret":
+                        self.assertIn("GitHub token", r.stderr)  # its kind only
+
+    def test_a_clean_request_still_previews(self):
+        for script, payload in ((SUBMIT, {"event": "COMMENT", "body": "see #12", "comments": []}),
+                                (REPLY, {"replies": [{"thread_id": "PRRT_x", "body": "fixed in #12", "resolve": False}]})):
+            with self.subTest(script=script.name):
+                r = self.run_script(script, payload)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("digest:", r.stdout)
+
+    def test_a_config_footer_with_an_attribution_line_is_refused(self):
+        self.write_footer(f"thanks\n{ATTRIBUTION}")
+        r = self.run_script(SUBMIT, {"event": "COMMENT", "body": "looks right", "comments": []})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("block attribution config footer line 2:", r.stderr)
+        self.assertEqual(self.gh_calls(), "")
+
+    def test_a_refusal_names_the_rule_the_index_and_the_matched_text(self):
+        store = "." + "context/notes.md"  # assembled: no path-shaped literal in the source
+        r = self.run_script(SUBMIT, {"event": "COMMENT", "body": "", "comments": [
+            {"path": "a.txt", "line": 1, "body": "fine"},
+            {"path": "a.txt", "line": 2, "body": f"first line\nsee {store}"}]})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("block local-path comments[1] line 2: .context/", r.stderr)
+        r = self.run_script(REPLY, {"replies": [
+            {"thread_id": "PRRT_x", "body": "ok", "resolve": False},
+            {"thread_id": "PRRT_x", "body": f"see {store}", "resolve": False}]})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("block local-path replies[1] line 1: .context/", r.stderr)
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")

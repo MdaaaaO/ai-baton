@@ -31,11 +31,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "context-db" / "bin"))
 import kit_profile as profile  # noqa: E402
+from outbound_lint import PATH_RE as LOCAL_PATH_RE  # noqa: E402  the one local-path list (#799)
 
 TEMPLATE = HERE / "ledger-template.html"
 DATA_RE = re.compile(r'(<script id="data" type="application/json">)(.*?)(</script>)', re.S)
 FM_RE = re.compile(r"\A---\n(.*?)\n---\n", re.S)
-LOCAL_PATH_RE = re.compile(r"(?<![\w/])\.context/|\.worktrees/|/Users/|/home/", re.I)
 # A template placeholder that leaked into a composed week file: an angle-bracket hint (`<one sentence…>`,
 # `<Evidence link>`, `<step 1's Monday>`), a literal ellipsis, or an unfilled `TBD`/`TODO` marker — none of
 # these belong in a published card. `PLACEHOLDER_TAIL_RE` covers the non-bracket shapes; the angle-bracket
