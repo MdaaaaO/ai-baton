@@ -44,15 +44,16 @@ re-derived every time a session opens the ticket. `ticket-open` writes one line 
 
 `<model>` is one of the table's three; the decision is exactly `delegate` or `main session`; the reason is
 free text on the same line — `context-db/bin/sizing.py format <model> "<decision>" "<reason>"` writes it,
-`sizing.py parse <file>` reads it back, so a hand-edited line never drifts from the shape a reader expects.
+`sizing.py parse --body <file> [--comments <file>]` reads it back, so a hand-edited line never drifts from the shape a reader expects.
 
 **The pickup check** (`ticket-pickup`): read the line, then verify it still holds against the current
 default branch before honoring it — a cited symptom that no longer reproduces, or a Plan step the default
 branch already implements, narrows the plan or changes the call; nothing changed, the call stands. A ticket
 with no Sizing line (or a malformed one) is sized now, the same way `ticket-open` would have, and written
-back as a new comment so the next pickup reads it directly. A reader passes the description followed by the
-comments, oldest first; the **last** Sizing line wins, so a correction overrides the opening call without
-editing anyone's text.
+back into the body so the next pickup reads it directly. A correction edits the body's line the same way, and no
+comment carries it. A reader passes the body and the comments as two inputs: the body's Sizing line wins, and the
+comments are read only when the body has none (there the last comment's line wins, for tickets opened before this
+rule). The one-file form `sizing.py parse <file>` stays for a caller with a single text.
 
 ## The worker brief
 
