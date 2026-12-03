@@ -1,0 +1,133 @@
+"""pr_body_check.py: the one PR-body check — footer last, a Closes/Refs line on a GitHub tracker, the
+operator/verified/length checks, and with --pr the diagram marker, a label and the recorded Head.
+Stdlib unittest; `gh` is a stub on PATH, never the network. Run: make -C context-db test."""
+from __future__ import annotations
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parents[2]
+SCRIPT = KIT / "skills" / "pr-open" / "pr_body_check.py"
+
+HEAD = "abc1234de"
+GOOD = f"""Closes #803
+
+## Diagrams
+
+SKIP, no diagram needed.
+
+<!-- diagram-plan: facets=service dominant=service intent=feature where=service,runs=service -->
+
+## For the operator
+
+Can now: Nothing.
+Do differently: Nothing.
+Check with: Nothing.
+Not covered: Nothing.
+
+## Verified
+
+Head: `{HEAD}`
+- `make ci` → `Ran 10 tests OK`
+
+session `kit-test`
+"""
+
+# A stub `gh`: answers by the arguments it is given, labels and head from the environment.
+STUB = """#!/bin/sh
+all="$*"
+case "$all" in
+  *"/files"*) printf 'a.py\\t3\\n' ;;
+  *"labels: ["*) printf '{"labels": [%s], "body": "%s"}\\n' "$STUB_LABEL_JSON" "$STUB_BODY" ;;
+  *"| length"*) printf '%s\\n' "$STUB_LABELS" ;;
+  *".head.sha"*) printf '%s\\n' "$STUB_HEAD" ;;
+  *) echo "stub gh: unexpected $all" >&2; exit 9 ;;
+esac
+"""
+
+
+class PrBodyCheck(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        gh = self.bin / "gh"
+        gh.write_text(STUB)
+        gh.chmod(0o755)
+
+    def run_check(self, body, *extra, head=HEAD + "00000000000000000000000000000", labels="1"):
+        f = self.tmp / "body.md"
+        f.write_text(body, encoding="utf-8")
+        env = dict(os.environ)
+        env["PATH"] = f"{self.bin}{os.pathsep}{env.get('PATH', '')}"
+        env.update(STUB_HEAD=head, STUB_LABELS=labels,
+                   STUB_LABEL_JSON='"enhancement"' if labels != "0" else "",
+                   STUB_BODY=body.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n"))
+        env.pop("XDG_RUNTIME_DIR", None)
+        return subprocess.run([sys.executable, str(SCRIPT), str(f), "--tracker-kind", "github", *extra],
+                              capture_output=True, text=True, env=env)
+
+    def test_a_clean_body_exits_0(self):
+        r = self.run_check(GOOD)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("OK FOOTER", r.stdout)
+        self.assertIn("LENGTH: ok", r.stdout)
+
+    def test_dw1_footer_not_last_exits_3_and_names_the_rule(self):
+        r = self.run_check(GOOD + "\nExtra trailing line.\n")
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("FOOTER:", r.stdout)
+
+    def test_footer_followed_by_only_a_comment_is_last(self):
+        r = self.run_check(GOOD + "\n<!-- a marker -->\n")
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_dw1_no_closes_or_refs_on_github_exits_3_and_names_the_rule(self):
+        r = self.run_check(GOOD.replace("Closes #803\n", "Overview.\n"))
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("CLOSES:", r.stdout)
+
+    def test_refs_line_passes_and_other_tracker_needs_none(self):
+        self.assertEqual(self.run_check(GOOD.replace("Closes #803", "Refs #803")).returncode, 0)
+        f = self.tmp / "b.md"
+        f.write_text(GOOD.replace("Closes #803\n", "Overview.\n"))
+        r = subprocess.run([sys.executable, str(SCRIPT), str(f), "--tracker-kind", "jira"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_missing_file_and_empty_tracker_kind_exit_2(self):
+        r = subprocess.run([sys.executable, str(SCRIPT), str(self.tmp / "none.md"), "--tracker-kind", "github"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        f = self.tmp / "b.md"
+        f.write_text(GOOD)
+        r = subprocess.run([sys.executable, str(SCRIPT), str(f), "--tracker-kind", " "], capture_output=True, text=True)
+        self.assertIn("--tracker-kind needs a value", r.stdout)
+        self.assertEqual(r.returncode, 2)
+
+    def test_dw2_stale_head_prints_stale_and_exits_3(self):
+        r = self.run_check(GOOD, "--pr", "o/r", "7", head="deadbeef9" + "0" * 31)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("STALE abc1234de → deadbeef9", r.stdout)
+
+    def test_dw2_pr_with_no_label_exits_3(self):
+        r = self.run_check(GOOD, "--pr", "o/r", "7", labels="0")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("LABELS:", r.stdout)
+
+    def test_with_pr_a_matching_head_and_a_label_is_clean(self):
+        r = self.run_check(GOOD, "--pr", "o/r", "7")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("OK LABELS", r.stdout)
+
+    def test_dw3_over_length_but_clean_exits_0_and_prints_the_length_line(self):
+        long = GOOD.replace("SKIP, no diagram needed.", "SKIP, no diagram needed. " + "word " * 1100)
+        r = self.run_check(long)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("LENGTH: over", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
