@@ -49,7 +49,7 @@ Record it through the ledger, then in the context doc's Session log (and the ses
 and a one-line gist of what it says. A second `add` for the same channel and thread prints `exists <first id>` and writes
 nothing. The gist is what §3 diffs against once it goes out. When §3 finds the outcome, `drafts.py close <draft_id>
 --outcome sent|sent-edited|gone`. When the create returned `attached_draft_exists`,
-or a new `draft_id` for a conversation that already had one, record that result in the Session log only (`add` refuses a
+or a new `draft_id` for a conversation that already had one, record that result too, in the Session log only (`add` refuses a
 second open draft for the conversation and keeps the first): those lines are the evidence that settles the slot rule.
 A ledger that has a bad line skips it with a warning; delete that line from `state/drafts.ndjson` to silence it.
 
@@ -77,7 +77,7 @@ follow-up to the same people, or acting on "no reply yet".
      was updated.
    - **Gone or doubled** (no matching message and a recreate in the same conversation succeeds) → the
      first draft is gone, or the new one now sits beside it; which is unconfirmed, so say both and
-     note the new `draft_id` with the create result in the Session log (§ 2); the ledger keeps the first. This recreate is the one place a duplicate
+     record the new `draft_id` with the create result in the Session log only (§ 2); the ledger keeps the first. This recreate is the one place a duplicate
      can arise: if the user later reports two drafts, the recorded line says which. A create that
      succeeds in another thread, or at the channel's top level, proves nothing about this draft.
 3. Never infer "sent" or "vanished" from the draft tool alone — the tool cannot list, update or delete
