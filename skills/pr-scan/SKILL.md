@@ -32,13 +32,22 @@ mode flags appended:
 bash $BATON/skills/pr-scan/pr-scan.sh --brief --mark <arguments>
 ```
 
-Decide **NO-OP vs brief**: if it prints `NO-OP` (the summary says `new=0` **and** `pending_auto=0`), answer with the single word `NO-OP` and nothing else. Otherwise show the brief as printed. Its rows are marked already (`--mark`), so there is no trailer to run. On a
-non-zero exit with no brief, name the exit (§ The sweep) in one line.
+Decide **NO-OP vs brief**: if it prints `NO-OP` and exits 0 (the summary says `new=0` **and** `pending_auto=0`), answer with the single word `NO-OP` and nothing else. Then by exit code:
+
+- `NO-OP` with exit 1: a `gh` call failed, and a failed call is not an empty queue. Run `head -20 <run>/errors.txt`
+  (`out=` in the stderr summary line) and tell the user in one line.
+- A brief with exit 0 or 1: show it as printed. `--mark` marked its rows, so there is no trailer to run. On exit 1 the
+  brief's `**Errors**` line names the failure.
+- Exit 7: the brief printed but its rows were not marked. Show it, then run the `--mark-only --run '<run>'` command
+  its stderr line names, once.
+- Exit 3 prints `NO-OP` (another sweep holds the lock): answer `NO-OP`. Any other exit: name it (§ The sweep) in one line.
 
 Arm it recurring with `/loop 2h /pr-scan`; widen the interval (`/loop 4h /pr-scan`) when the queue is calm. Each tick
-still wakes the session, as before: the same number of wakes as the old fork, but one Bash call instead of a 12-turn
-Haiku fork, and a quiet tick adds one word to the prefix. The kit documents no session cron with a shell pre-check
-that skips the model turn on NO-OP, so this is the default.
+still wakes the session, as before: the same number of wakes as the old fork. A quiet tick costs one main-model turn
+on a cold cache: the loop prompt, this skill's body (about 11 KB, read again each tick), one Bash call and its
+`NO-OP` plus the stderr summary line. That replaces the 12-turn Haiku fork, and the prefix grows by those tokens, not
+by a fork's return. The kit documents no session cron with a shell pre-check that skips the model turn on NO-OP, so
+this is the default.
 
 ## `--monitor`: for a session that is awake anyway
 

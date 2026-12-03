@@ -8,7 +8,7 @@ Loaded from `SKILL.md` § Answer. The rules below are the code's rules: a change
 
 The summary says `new=0` and `pending_auto=0`: the whole output is the single word `NO-OP`, no table and no trailer,
 and `printed.json` is `[]`, so `--mark` marks nothing. A sweep error does not change the word; `pr-scan.sh` exits 1
-on it, and the Monitor path turns that exit into its own `PR SCAN ERRORS` line (`SKILL.md` § Monitor path).
+on it, and the Monitor path turns that exit into its own `PR SCAN ERRORS` line (`SKILL.md` § `--monitor`: for a session that is awake anyway).
 
 ## Template
 

@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -343,10 +344,19 @@ class BriefAndMarkThroughASweep(unittest.TestCase):
 
     # --- the Monitor loop ---
 
-    def monitor(self, *args, fail_brief: bool = False, every: str = "0"):
+    def monitor(self, *args, fail_brief: bool = False, every: str = "60", due: bool = True):
+        """One tick. `due` backdates the last-tick stamp, the way a tick a full interval later finds it."""
+        if due:
+            (self.state / ".scan-monitor.stamp").write_text("0\n")
         argv = list(args) or ["--once"]
         return subprocess.run(["bash", str(MONITOR), "--every", every, *argv], env=self.env(fail_brief),
                               capture_output=True, text=True, timeout=90)
+
+    def start_waiting_loop(self, *args) -> subprocess.Popen:
+        p = subprocess.Popen(["bash", str(MONITOR), *args], env=self.env(),
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (p.poll() is None and p.terminate(), p.communicate(timeout=10)))
+        return p
 
     def runs(self) -> list[Path]:
         return sorted(self.out.glob("run.*")) if self.out.exists() else []
@@ -380,11 +390,43 @@ class BriefAndMarkThroughASweep(unittest.TestCase):
 
     def test_monitor_reports_a_failed_scan_once_per_distinct_text(self):
         self.state.joinpath("ledger.jsonl").write_text("{not json\n")
-        r = self.monitor("--ticks", "3")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        lines = r.stdout.splitlines()
-        self.assertEqual(len(lines), 1, r.stdout)   # three failing ticks, one line
+        # three ticks, each in a fresh process as after a Monitor re-arm: the line is printed once
+        out = "".join(self.monitor().stdout for _ in range(3))
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 1, out)
         self.assertRegex(lines[0], r"^PR SCAN FAILED rc=4: FAIL ledger parse")
+        self.state.joinpath("ledger.jsonl").write_text("")
+        self.assertTrue(self.monitor().stdout.startswith("PR QUEUE: "))   # a clean tick clears the memory
+        self.state.joinpath("ledger.jsonl").write_text("{not json\n")
+        self.assertRegex(self.monitor().stdout, r"^PR SCAN FAILED rc=4: ")   # so the same failure is new again
+
+    def test_monitor_flag_without_value_exits_2_at_once(self):
+        for flag in ("--every", "--ticks"):
+            r = subprocess.run(["bash", str(MONITOR), flag], env=self.env(), capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.returncode, 2, flag + r.stderr)
+            self.assertIn(f"{flag} needs a value", r.stderr)
+
+    def test_monitor_refuses_an_interval_under_60_seconds(self):
+        r = subprocess.run(["bash", str(MONITOR), "--every", "5", "--once"], env=self.env(), capture_output=True,
+                           text=True, timeout=10)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("at least 60 seconds", r.stderr)
+
+    def test_monitor_unwritable_state_dir_is_a_failure_not_a_second_loop(self):
+        self.state.chmod(0o555)
+        self.addCleanup(self.state.chmod, 0o755)
+        r = self.monitor(due=False)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"^PR SCAN FAILED rc=2: the pr-review state dir is not writable")
+
+    def test_a_stamp_from_the_future_never_waits_past_the_interval(self):
+        (self.state / ".scan-monitor.stamp").write_text(f"{int(time.time()) + 100000}\n")
+        p = self.start_waiting_loop("--every", "60", "--once")
+        time.sleep(1.5)
+        p.terminate()
+        _, err = p.communicate(timeout=10)
+        waits = [int(n) for n in re.findall(r"next in (\d+)s", err)]
+        self.assertTrue(waits and waits[0] <= 60, err)
 
     def test_monitor_render_failure_names_brief_py(self):
         r = self.monitor(fail_brief=True)
@@ -422,9 +464,7 @@ class BriefAndMarkThroughASweep(unittest.TestCase):
 
     def test_a_second_monitor_loop_refuses_to_start(self):
         self.monitor()   # leaves a fresh stamp, so the first loop below sleeps instead of sweeping
-        p = subprocess.Popen(["bash", str(MONITOR), "--every", "3600"], env=self.env(),
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.addCleanup(lambda: (p.poll() is None and p.terminate(), p.communicate(timeout=10)))
+        p = self.start_waiting_loop("--every", "3600")
         subprocess.run(["sleep", "1.5"])   # it takes the loop lock, reads the stamp, sleeps
         self.assertIsNone(p.poll(), "the first loop should still be sleeping")
         r = self.monitor()
