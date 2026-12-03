@@ -58,9 +58,9 @@ Run both at `read` and at `merged`, in `$CTX/tree`. Any change you make there to
 
 1. **Done when.** The CI-command id (its check is `swarm.ci_command`) takes the hosted run as evidence, at `phase=read`
    the PR head `HEAD`, at `phase=merged` the merge commit on the default branch: `ci_evidence.py check --repo <repo>
-   --sha <full sha> --event pull_request` (`--event push` at `phase=merged`; in `$BATON/context-db/bin/`). Only its
-   exit 0 (`CI: pass …`, the `` `cmd` → `output` ``) gives the probe `--skip DW-<n>`; any other exit: the fallback is the
-   local run as `$BATON/docs/swarm.md` § Hosted CI as evidence says. The worker's line is never this evidence. Then run both of these:
+   --sha <full sha> --event pull_request` (`--event push` at `phase=merged`; in `$BATON/context-db/bin/`). Exit 0 (`CI: pass …`, the `` `cmd` → `output` ``) gives the
+   probe `--skip DW-<n>`; exit 1 is `FAIL DW-<n>` with the `CI: failed` line as evidence, never the local run; exit 3: wait; exit 2: fix the call; the other exits (4
+   after the window, 5, 6, 7): the fallback is the local run (`$BATON/docs/swarm.md` § Hosted CI as evidence). The worker's line is never this evidence. Then run both:
    ```
    python3 $BATON/context-db/bin/done_when.py probe --ticket $CTX/ticket.md --repo-dir $CTX/tree --timeout 900 [--skip DW-<n>]
    python3 $BATON/context-db/bin/done_when.py coverage --ticket $CTX/ticket.md --body $CTX/body.md

@@ -19,7 +19,8 @@ Usage:
                                                                          stale or neutral runs (no evidence either way)
         `CI: other sha — run <id> of <workflow> is at <sha'>, not <sha>` exit 5 — gh answered with another commit
         `CI: not available — <why>`                                     exit 6 — no gh, or no such workflow here
-        `CI: error — <why>`                                             exit 7 — gh failed otherwise, or bad JSON
+        `CI: error — <why>`                                             exit 7 — gh failed otherwise, or bad JSON,
+                                                                         or the run list came back cut at 100
       The sha must be the full 40 (or 64) hex characters: a short one is refused (exit 2), never matched by prefix.
       What each exit makes the caller do is docs/swarm.md § Hosted CI as evidence.
   ci_evidence.py merge-only --repo-dir <clone> --from <read sha> --to <head> --base <ref>
@@ -84,8 +85,11 @@ def full_sha(sha: str) -> str:
 
 
 # ── check ────────────────────────────────────────────────────────────────────────────────────
+RUN_LIMIT = 100
+
+
 def check(repo: str, sha: str, workflow: str, event: str | None = None) -> tuple[int, str]:
-    cmd = ["gh", "run", "list", "-R", repo, "--workflow", workflow, "--commit", sha, "--limit", "100",
+    cmd = ["gh", "run", "list", "-R", repo, "--workflow", workflow, "--commit", sha, "--limit", str(RUN_LIMIT),
            "--json", "databaseId,status,conclusion,headSha,createdAt,event,headBranch"]
     if event:
         cmd += ["--event", event]
@@ -106,6 +110,8 @@ def check(repo: str, sha: str, workflow: str, event: str | None = None) -> tuple
             raise ValueError("not a list of runs")
     except ValueError as e:
         return EXIT_ERROR, f"CI: error — gh printed no run list ({e})"
+    if len(runs) >= RUN_LIMIT:
+        return EXIT_ERROR, f"CI: error — run list truncated at {RUN_LIMIT}"
     if event:
         runs = [r for r in runs if r.get("event") == event]
     if not runs:
@@ -171,11 +177,11 @@ def git_version() -> tuple[int, int]:
 
 
 def merge_only(repo_dir: str, frm: str, to: str, base: str) -> tuple[int, str]:
+    if git(repo_dir, "rev-parse", "--git-dir", ok=(0, 128)).returncode != 0:
+        raise UsageError(f"--repo-dir {repo_dir!r} is not a git repository")
     have = git_version()
     if have < MIN_GIT:
         raise GitError(f"git {have[0]}.{have[1]} is older than {MIN_GIT[0]}.{MIN_GIT[1]}: no `merge-tree --write-tree`")
-    if git(repo_dir, "rev-parse", "--git-dir", ok=(0, 128)).returncode != 0:
-        raise UsageError(f"--repo-dir {repo_dir!r} is not a git repository")
     a, b, base_sha = resolve(repo_dir, frm, "--from"), resolve(repo_dir, to, "--to"), resolve(repo_dir, base, "--base")
     if a == b:
         return EXIT_PASS, f"MERGE-ONLY: yes — 0 merges of {base} from {a[:7]} to {b[:7]}"

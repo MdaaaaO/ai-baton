@@ -62,6 +62,12 @@ class Check(unittest.TestCase):
         self.assertIn(f"--commit {SHA}", call)
         self.assertIn("--workflow ci", call)
 
+    def test_a_run_list_cut_at_the_limit_is_an_error_never_a_pass(self):
+        rows = [{"databaseId": i, "status": "completed", "conclusion": "success", "headSha": SHA,
+                 "event": "pull_request"} for i in range(ce.RUN_LIMIT)]
+        p = self.check(self.runs(*rows))
+        self.assertEqual((p.returncode, p.stdout.strip()), (7, f"CI: error — run list truncated at {ce.RUN_LIMIT}"))
+
     def test_a_pending_run_is_not_a_pass(self):
         p = self.check(self.runs({"databaseId": 8, "status": "in_progress", "conclusion": "", "headSha": SHA}))
         self.assertEqual((p.returncode, p.stdout.strip()), (3, f"CI: pending ci run 8 at {SHA} (in_progress)"))
@@ -286,7 +292,9 @@ class RuleText(unittest.TestCase):
         t = self.text("agents/verifier.md")
         for needle in ("swarm.ci_command", "ci_evidence.py check", "at `phase=read` the PR head `HEAD`",
                        "at `phase=merged` the merge commit on the default branch", "--skip DW-<n>",
-                       "the fallback is the local run", "The worker's line is never this evidence"):
+                       "exit 1 is `FAIL DW-<n>` with the `CI: failed` line as evidence, never the local run",
+                       "the other exits (4 after the window, 5, 6, 7): the fallback is the local run",
+                       "The worker's line is never this evidence"):
             self.assertIn(needle, t)
 
     def test_the_builder_and_the_template_state_the_fix_round_rule(self):
@@ -305,12 +313,12 @@ class RuleText(unittest.TestCase):
                                           "merge-only` exits 0 against the read head AND `ci_evidence.py check` exits 0 "
                                           "at the new head"],
             "skills/swarm-run/reference/integrate.md": [
-                "keeps that read on two conditions, both:", "exits 0 AND `ci_evidence.py check` exits 0 at the new head",
+                "keeps that read on two conditions, both:", "exits 0 AND `ci_evidence.py check … --event pull_request` exits 0 at the new head",
                 "Either condition missing", "--note"],
             "docs/swarm.md": [
                 "A merge-only head keeps its read, on two conditions, both.",
-                "AND `ci_evidence.py check` exits 0 at the new head: hosted CI is read again there",
-                "merge-only against it AND where `ci_evidence.py check` passes, both",
+                "AND `ci_evidence.py check … --event pull_request` exits 0 at the new head: hosted CI is read again there",
+                "merge-only against it AND where `ci_evidence.py check … --event pull_request` passes, both",
                 "This is the one exception to"],
         }
         for rel, needles in both.items():

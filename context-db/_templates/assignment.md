@@ -77,7 +77,7 @@ updated: {{DATE}}
 <!-- First `READY`: no PR exists yet, so no hosted run; it keeps the full local run of the repo's CI command
      (`swarm.ci_command`), exit 0 at the head it names, one run at a time on a shared machine.
      Fix round (after a re-brief, the draft PR exists): run only the test files you touched, plus the skill check when
-     a skill or agent file changed; push; loop `ci_evidence.py check --repo <o/r> --sha <full pushed sha>` while it
+     a skill or agent file changed; push; loop `ci_evidence.py check --repo <o/r> --sha <full pushed sha> --event pull_request` while it
      exits 3 (pending), or 4 (no run) inside the window; send `READY` only on `CI: pass` at exactly that sha, and name
      the run in the body's CI line. Every other exit: docs/swarm.md § Hosted CI as evidence (exit 1 is a fix, never
      the local run; the rest is the full local run). -->

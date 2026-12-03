@@ -1144,7 +1144,8 @@ Usage:
                                                                          stale or neutral runs (no evidence either way)
         `CI: other sha — run <id> of <workflow> is at <sha'>, not <sha>` exit 5 — gh answered with another commit
         `CI: not available — <why>`                                     exit 6 — no gh, or no such workflow here
-        `CI: error — <why>`                                             exit 7 — gh failed otherwise, or bad JSON
+        `CI: error — <why>`                                             exit 7 — gh failed otherwise, or bad JSON,
+                                                                         or the run list came back cut at 100
       The sha must be the full 40 (or 64) hex characters: a short one is refused (exit 2), never matched by prefix.
       What each exit makes the caller do is docs/swarm.md § Hosted CI as evidence.
   ci_evidence.py merge-only --repo-dir <clone> --from <read sha> --to <head> --base <ref>

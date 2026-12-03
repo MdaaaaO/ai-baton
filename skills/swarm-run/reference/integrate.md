@@ -44,7 +44,7 @@ rules; the calls, each in a clone and with the `gh-env` line:
   --event pull_request` exits 0. Any other exit: what to do is the exit table of that section, not a rule here.
 - A moved head after a `PASS … phase=read` keeps that read on two conditions, both: `python3
   $BATON/context-db/bin/ci_evidence.py merge-only --repo-dir <clone> --from <read head> --to <new head> --base
-  origin/<base>` exits 0 AND `ci_evidence.py check` exits 0 at the new head. Record it before the ready:
+  origin/<base>` exits 0 AND `ci_evidence.py check … --event pull_request` exits 0 at the new head. Record it before the ready:
   `swarm.py progress <key> <t> --head <new head> --note "read <read head> carried: <MERGE-ONLY line>; <CI line>"`.
   Either condition missing (a hand edit, a conflict, any other commit, no hosted pass) → a new `READY` and a new read.
 - Fix rounds: after `swarm.fix_rounds` (default 2) re-briefs with findings, only a `BLOCK`, a failed check or a
