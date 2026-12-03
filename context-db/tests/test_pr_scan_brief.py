@@ -87,7 +87,9 @@ def documented_example() -> str:
 
 class BriefRendersTheDocumentedTemplate(unittest.TestCase):
     def setUp(self):
-        self.run_dir = Path(tempfile.mkdtemp(prefix="kit-prscan-brief-test."))
+        # resolved: macOS's temp dir is a symlink (/var -> /private/var), and the run paths the script prints
+        # must equal the paths these tests build
+        self.run_dir = Path(tempfile.mkdtemp(prefix="kit-prscan-brief-test.")).resolve()
         self.addCleanup(shutil.rmtree, self.run_dir, True)
 
     def render(self, rows, summary, *extra):
@@ -223,7 +225,9 @@ class BriefAndMarkThroughASweep(unittest.TestCase):
     PRS = (101, 102, 103)
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="kit-prscan-brief-sweep."))
+        # resolved: macOS's temp dir is a symlink (/var -> /private/var), and the run paths the script prints
+        # must equal the paths these tests build
+        self.tmp = Path(tempfile.mkdtemp(prefix="kit-prscan-brief-sweep.")).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.bin = self.tmp / "bin"; self.bin.mkdir()
         gh = self.bin / "gh"; gh.write_text(GH_STUB); gh.chmod(0o755)
