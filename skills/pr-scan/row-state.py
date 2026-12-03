@@ -40,7 +40,7 @@ that actually needs a human decision — lands in the Follow-up section, matchin
 section's "— manual" name.
 
 Reads queue.json (a JSON array) and ledger.jsonl (JSON-lines, may be missing or
-empty); writes the same array back to stdout with `state`, `section` and
+empty; a line that is not one JSON object is skipped with one stderr line); writes the same array back to stdout with `state`, `section` and
 `state_label` added to every row.
 """
 import argparse
@@ -58,14 +58,19 @@ def load_ledger(path):
     rows = []
     try:
         with open(path) as f:
-            for line in f:
+            for n, line in enumerate(f, 1):
                 line = line.strip()
                 if not line:
                     continue
                 try:
-                    rows.append(json.loads(line))
+                    row = json.loads(line)
                 except ValueError:
+                    row = None
+                if not isinstance(row, dict):
+                    # one stderr line per skipped line: a glued or hand-written row is visible, not silent
+                    print(f"row-state: skipped ledger line {n} of {path}: not a JSON object: {line[:80]}", file=sys.stderr)
                     continue
+                rows.append(row)
     except FileNotFoundError:
         pass
     return rows

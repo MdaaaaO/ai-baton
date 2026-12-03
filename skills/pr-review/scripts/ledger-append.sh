@@ -24,13 +24,15 @@
 #
 # Exit codes (distinct, never a bare non-zero — a caller branches on these, per pr-review/reference/runner.md):
 #   0  appended (or nothing on stdin to append)
-#   1  a stdin line is not a single valid JSON object — bad input; NOTHING is written (all rows in the
+#   1  a stdin line is not exactly one JSON object (two on a line, `7 {...}`) — bad input; NOTHING is written (all rows in the
 #      same call succeed or none do), the first bad line's number and content (truncated) on stderr
 #   2  usage error: missing <ledger-path>, unknown flag, or --lock with no value
 #   3  could not acquire the lock within LEDGER_APPEND_TIMEOUT — another writer held it throughout;
 #      safe to retry the whole call, nothing was written
 #   4  could not write <ledger-path> (its parent directory is missing, or the `>>` itself failed —
-#      permissions, disk full); the lock IS released, nothing was written
+#      permissions, disk full), or the directory of the lock is missing or not writable: both are
+#      checked before the first lock attempt, one stderr line names the directory, no wait; nothing was
+#      written (a failed `>>` after the lock was taken releases it)
 set -uo pipefail
 KIT=$(cd "$(dirname "$0")/../../.." && pwd)
 # shellcheck source=../../_lib/portable.sh
@@ -54,11 +56,26 @@ rows=$(cat); rows=$(printf '%s\n' "$rows" | sed '/^[[:space:]]*$/d')
 n=0
 while IFS= read -r line; do
   n=$((n+1))
-  if ! jq -e 'type=="object"' >/dev/null 2>&1 <<<"$line"; then
+  # slurp: a line holding two values (`{"a":1} {"b":2}`, `7 {"x":1}`, `{"a":1}{"b":2}`) is no single row
+  if ! jq -e -s 'length==1 and (.[0]|type=="object")' >/dev/null 2>&1 <<<"$line"; then
     echo "ledger-append: stdin line $n is not a single JSON object: $(printf '%s' "$line" | head -c 160)" >&2
     exit 1
   fi
 done <<<"$rows"
+
+# A missing or unwritable directory is not a busy lock: `with_lock` cannot open its lock file there and
+# would read as "held" for the whole timeout (exit 3, "safe to retry"). Say exit 4 at once instead.
+# A path that already exists as a writable file needs no write access to its directory.
+for target in "$LEDGER" "$LOCK"; do
+  d=$(dirname "$target")
+  if [ ! -d "$d" ]; then
+    echo "ledger-append: directory $d does not exist (for $target)" >&2; exit 4
+  fi
+  if [ ! -w "$d" ] || [ ! -x "$d" ]; then
+    if [ -e "$target" ] && [ -w "$target" ] && [ -x "$d" ]; then continue; fi
+    echo "ledger-append: directory $d is not writable (for $target)" >&2; exit 4
+  fi
+done
 
 timeout=${LEDGER_APPEND_TIMEOUT:-10}
 acquired=""

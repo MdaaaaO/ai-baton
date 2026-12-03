@@ -2,7 +2,7 @@
 name: pr-scan
 description: "Review-queue sweep: direct and team requests, then open PRs minus bots, drafts and seen heads. A script renders the <=8-row brief or NO-OP in one call, no fork; hand a row to `pr-review`. Use when sweeping the queue, often armed with `/loop 2h /pr-scan` (`--monitor`, `--fork` options)."
 metadata:
-  version: "35"
+  version: "36"
   updated: "2026-12-03"
   reviewed: "2026-12-03"
   facts: "github.display_names"
@@ -159,6 +159,6 @@ reports eligibility in the `**AUTO-COMMENT**` line; the scan never spawns a runn
 
 ## Skip / tune (the user's call, main session executes)
 
-- Skip a PR for its current head: append `{"repo":"<org>/x","pr":N,"head":"<sha>","status":"skipped","ts":"…"}` to the ledger.
+- Skip a PR for its current head: append `{"repo":"<org>/x","pr":N,"head":"<sha>","status":"skipped","ts":"…"}` to the ledger: pipe the row to `bash $BATON/skills/pr-review/scripts/ledger-append.sh .context/state/pr-review/ledger.jsonl` (the one locked writer; never a bare `>>`).
 - Change repos, freshness window, bot list, or row cap: edit `.context/state/pr-review/config.json`.
 - Change the cadence: `/loop 4h /pr-scan`, or re-arm the Monitor with `--every <seconds>` (`--every 14400` for 4 hours).

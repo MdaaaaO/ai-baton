@@ -180,6 +180,18 @@ class RowStateSections(unittest.TestCase):
         self.assertEqual(by_pr[609]["section"], "Handled this tick")  # no ledger event to stand in for it
         self.assertIn("600006", by_pr[606]["state_label"])            # review id off the row when the ledger has none
 
+    def test_a_skipped_ledger_line_prints_one_stderr_line(self):
+        self.ledger_path.write_text('{"repo":"a/b","pr":1} {"x":2}\n7\n{"repo":"a/b","pr":2,"head":"h","status":"held"}\n')
+        r = subprocess.run(
+            [sys.executable, str(ROW_STATE), "--queue", str(self.queue_path), "--ledger", str(self.ledger_path)],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lines = [ln for ln in r.stderr.splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 2, r.stderr)
+        self.assertIn("ledger line 1", lines[0])
+        self.assertIn("ledger line 2", lines[1])
+
 
 if __name__ == "__main__":
     unittest.main()

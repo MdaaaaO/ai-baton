@@ -115,6 +115,48 @@ class LedgerAppend(unittest.TestCase):
         lines = [ln for ln in self.ledger.read_text().splitlines() if ln.strip()]
         self.assertEqual(len(lines), n_writers, lines)
 
+    def test_missing_ledger_directory_exits_4_at_once_and_names_it(self):
+        missing = self.tmp / "no-such-dir"
+        t0 = time.time()
+        r = run(missing / "ledger.jsonl", '{"a":1}\n', env={"LEDGER_APPEND_TIMEOUT": "10"})
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertLess(time.time() - t0, 1)
+        self.assertIn(str(missing), r.stderr)
+        self.assertFalse(missing.exists())
+
+    def test_missing_lock_directory_exits_4_at_once(self):
+        missing = self.tmp / "no-lock-dir"
+        t0 = time.time()
+        r = run(self.ledger, '{"a":1}\n', args=["--lock", str(missing / ".l")])
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertLess(time.time() - t0, 1)
+        self.assertIn(str(missing), r.stderr)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root ignores directory modes")
+    def test_read_only_parent_directory_exits_4(self):
+        ro = self.tmp / "ro"
+        ro.mkdir()
+        ro.chmod(0o500)
+        self.addCleanup(ro.chmod, 0o700)
+        t0 = time.time()
+        r = run(ro / "ledger.jsonl", '{"a":1}\n')
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertLess(time.time() - t0, 1)
+        self.assertIn(str(ro), r.stderr)
+        self.assertFalse((ro / "ledger.jsonl").exists())
+
+    def test_two_values_on_one_line_exit_1_and_write_nothing(self):
+        for bad in ('{"a":1} {"b":2}', '7 {"repo":"a/b"}', '{"a":1}{"b":2}'):
+            with self.subTest(line=bad):
+                r = run(self.ledger, bad + "\n")
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertFalse(self.ledger.exists())
+
+    def test_a_single_object_including_empty_still_appends(self):
+        r = run(self.ledger, '{}\n{"a":1}\n')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.rows(), [{}, {"a": 1}])
+
     def test_cannot_acquire_the_lock_within_the_timeout_writes_nothing(self):
         lock = self.tmp / ".ledger.lock"
         started = self.tmp / "holder.started"
