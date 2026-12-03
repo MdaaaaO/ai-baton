@@ -28,7 +28,7 @@ the draft text as a prose question. The session only ever creates the draft; sen
   Never paste draft text in the terminal (WORKSPACE.md § Rules). Formatting: `reference/formatting.md`
   beside this file (`**bold**`, `<url|label>`, ≤55-char code-block lines).
 - **One attached draft per conversation** — a channel's top level, or one thread. Before creating, run
-  `python3 $BATON/context-db/bin/drafts.py open` and, for a person's ask, `drafts.py asked --to <who> --about <ref>`:
+  `python3 $BATON/context-db/bin/drafts.py open` and, for a person's ask, `python3 $BATON/context-db/bin/drafts.py asked --to <who> --about <ref>`:
   an open draft for the conversation, or an ask already open or sent for that item, means no second create. If the
   tool returns `attached_draft_exists`, a draft is pending there: do not create a second. The tool has no update
   call, so a session never claims to have updated a draft; it tells the user in one line what to change in the
@@ -47,7 +47,7 @@ Record it through the ledger, then in the context doc's Session log (and the ses
 `python3 $BATON/context-db/bin/drafts.py add --channel <id> [--thread <thread_ts>] --draft-id <id> --gist "<one line>"
 [--to <who> --about <ref>] [--key <epic key>] [--session <name>]` — the channel id, the `thread_ts` if any, the `draft_id`
 and a one-line gist of what it says. A second `add` for the same channel and thread prints `exists <first id>`, and an `add` of a `draft_id` that is already
-open prints `id <id> is already open in channel …`: both exit 0 and write nothing, and go in the Session log only. The gist is what §3 diffs against once it goes out. When §3 finds the outcome, `drafts.py close <draft_id>
+open prints `id <id> is already open in channel …`: both exit 0 and write nothing, and go in the Session log only. The gist is what §3 diffs against once it goes out. When §3 finds the outcome, `python3 $BATON/context-db/bin/drafts.py close <draft_id>
 --outcome sent|sent-edited|gone`. When the create returned `attached_draft_exists`,
 or a new `draft_id` for a conversation that already had one, record that result too, in the Session log only (`add` refuses a
 second open draft for the conversation and keeps the first): those lines are the evidence that settles the slot rule.
@@ -82,7 +82,7 @@ follow-up to the same people, or acting on "no reply yet".
      succeeds in another thread, or at the channel's top level, proves nothing about this draft.
 3. Never infer "sent" or "vanished" from the draft tool alone — the tool cannot list, update or delete
    drafts, and a successful re-create proves only that the connector accepted a new one. A thread read shows sent
-   messages only: no matching message leaves the draft *pending (unverified)*, never *gone*; *gone* is the user's word.
+   messages only: no matching message leaves the draft *pending* (its gist says unverified), never *gone*; *gone* is the user's word.
 
 ## 4. Duplicates
 

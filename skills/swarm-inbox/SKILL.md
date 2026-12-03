@@ -40,7 +40,7 @@ state change rides a trailer the main session runs. Item grammar and the
 4. Chat: `python3 $S/inbox.py chat <key>`. The line `swarm-inbox: chat tier not applicable here — slack is false` ends
    this step and nothing else is read from chat. Otherwise each `DRAFT-OPEN` line is read back (skill `slack-draft`, § 3):
    the sent message matches the draft → `draft-sent`; it reads
-   differently → `draft-edited`; no matching message → `draft-pending (unverified)`: a thread read shows sent messages
+   differently → `draft-edited`; no matching message → kind `draft-pending` with `unverified` in the gist: a thread read shows sent messages
    only, so it cannot show an unsent draft gone; a human reply in that thread → `chat`. `draft-gone` only when the user
    said so (`src=user`); `normalize` refuses it from a chat read. Doubled is `draft-pending` with that in the gist. A failed read is a `read failed` line, never `draft-pending`.
 5. Put steps 3 and 4 into one JSON list (`kind`, `scope`, `src`, `ref`, `at`, `gist`, `author`, `author_type`) and run it

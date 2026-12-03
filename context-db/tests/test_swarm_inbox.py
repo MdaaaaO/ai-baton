@@ -279,6 +279,12 @@ class Chat(Case):
         self.assertEqual(old.read_bytes(), before, "chat is read-only: the old file is not renamed")
         self.assertFalse((self.root / "state" / "drafts.ndjson").exists(), "chat writes no ledger")
 
+    def test_a_pending_draft_with_unverified_in_the_gist_is_kept(self):
+        got = self.out("normalize", stdin=json.dumps([
+            {"kind": "draft-pending", "scope": "674", "src": "chat", "ref": "D3", "gist": "unverified: no matching message"}]))
+        self.assertIn('ITEM draft-pending 674 src=chat ref=D3', got)
+        self.assertIn("unverified", got)
+
     def test_draft_gone_needs_the_users_word(self):
         """DW-3: a chat read cannot show an unsent draft gone, so `normalize` refuses it without src=user."""
         p = self.run_cli("normalize", stdin=json.dumps([{"kind": "draft-gone", "scope": "674", "src": "chat", "ref": "D9", "gist": "gone"}]))

@@ -49,7 +49,7 @@ Rules for the proposals:
   `python3 $BATON/context-db/bin/kit_profile.py get systems.slack` once — never infer Slack from loaded MCP
   tools. Where it is true they become a Slack draft to that person (`slack-draft`) with the page link + the
   exact section to comment on — **one draft per person for all of that person's redirects** (a list, not one draft per
-  question; `drafts.py asked --to <who> --about <page>` first, and record it with `drafts.py add`); otherwise they go in the overview below as *redirected* — recipient,
+  question; `python3 $BATON/context-db/bin/drafts.py asked --to <who> --about <page>` first, and record it with `python3 $BATON/context-db/bin/drafts.py add`); otherwise they go in the overview below as *redirected* — recipient,
   section, question — for the user to route themselves, and into the § 5 flush. The rule: a question
   for one person is a message to that person, never a comment on the page.
 - Group the deliverable first as an overview (aligned / to discuss / to clarify), then start the loop.
