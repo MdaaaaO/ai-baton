@@ -64,6 +64,7 @@ Usage from shell:       python3 kit_profile.py                # environment name
                                                                #   from identity, the rest from github.* in the store; exit 1
                                                                #   + one stderr line per --need fact that is empty
                         python3 kit_profile.py scratch [--stable] [sub]  # scratch dir, created: per session (0700, $XDG_RUNTIME_DIR/ai-baton-kit/ or <tmp>/ai-baton-kit-<uid>/; KIT_SCRATCH overrides; exit 2 on a symlinked/foreign root), or --stable per user (survives logout)
+                        python3 kit_profile.py scratch --sweep-orphan-pr-review  # remove pr-review/ subtrees of other sessions whose owner process is gone or untouched for 24 h; exit 2 on a bad scratch root
                         python3 kit_profile.py scratch --sweep-pr-review  # wind-down: remove this session's own pr-review/ scratch subtree only (next.md, session-name stay); exit 2 on a symlinked/escaping one
                         python3 kit_profile.py dir            # deprecated: always "" (kept for old callers)
 Exit: 0 ok · 1 the thing asked about is absent (`get` of an unset key — or, with `--nonempty`, one set to
@@ -80,6 +81,7 @@ import shlex
 import shutil
 import stat
 import sys
+import time
 
 MIN_PYTHON = (3, 9)  # zoneinfo (stdlib, imported below), Path.is_relative_to, str.removeprefix — the kit-wide floor
 
@@ -654,6 +656,70 @@ def sweep_pr_review() -> tuple[Path, int]:
     freed = tree_bytes(target)
     shutil.rmtree(target)
     return target, freed
+
+
+def _pid_alive(pid: int) -> bool:
+    """True when a process with this pid exists (a pid we may not signal still exists)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return True   # unsure: never read it as gone
+    return True
+
+
+def _newest_mtime(path: Path, depth: int = 3) -> float:
+    """The newest mtime among `path` and the directories under it down to `depth` levels (the
+    `<repo>/<pr>` snapshot dirs change when a bundle is rewritten; the top dir alone does not)."""
+    newest = os.lstat(path).st_mtime
+    if depth <= 0:
+        return newest
+    try:
+        with os.scandir(path) as it:
+            for e in it:
+                if e.is_dir(follow_symlinks=False):
+                    newest = max(newest, _newest_mtime(Path(e.path), depth - 1))
+    except OSError:
+        pass
+    return newest
+
+
+def sweep_orphan_pr_review(root: Path | None = None, max_age_hours: float = 24, now: float | None = None,
+                           skip: Path | None = None) -> list[tuple[Path, int, str]]:
+    """Remove the `pr-review/` subtree of every session scratch dir under the per-user root whose owner is gone: a
+    `pid-<n>` dir whose process no longer runs, or any dir whose `pr-review/` tree has not changed in
+    `max_age_hours` (default 24). Only the `pr-review` subtree goes — `next.md`, `session-name` and the rest of the
+    session dir stay. A symlinked root, session dir or subtree, the `skip` dir (this session's own) and the shared
+    `uid-<uid>` dir (no owner to test: age only) are never followed. Returns (subtree, bytes freed, why) per removal;
+    [] when `root` is None (a fixed scratch dir: nothing shared to sweep) or missing."""
+    root = session_scratch_root() if root is None else root
+    if root is None or not root.is_dir() or root.is_symlink():
+        return []
+    now = time.time() if now is None else now
+    done: list[tuple[Path, int, str]] = []
+    for d in sorted(root.iterdir()):
+        try:
+            if d.is_symlink() or not d.is_dir() or (skip is not None and d.resolve() == skip.resolve()):
+                continue
+            target = d / "pr-review"
+            if target.is_symlink() or not target.is_dir():
+                continue
+            m = re.fullmatch(r"pid-(\d+)", d.name)
+            if m and not _pid_alive(int(m.group(1))):
+                why = f"owner process {m.group(1)} is gone"
+            elif now - _newest_mtime(target) > max_age_hours * 3600:
+                why = f"older than {max_age_hours:g} hours"
+            else:
+                continue
+            freed = tree_bytes(target)
+            shutil.rmtree(target)
+            done.append((target, freed, why))
+        except OSError:
+            continue   # a dir that vanished or will not go: the next sweep tries again
+    return done
 
 
 class ScratchError(RuntimeError):
@@ -1242,6 +1308,17 @@ def main(argv: list[str]) -> int:
     elif cmd == "template":
         t = template(argv[2])
         print(t or "")
+    elif cmd == "scratch" and "--sweep-orphan-pr-review" in argv[2:]:
+        try:
+            own = scratch()
+            gone = sweep_orphan_pr_review(skip=own)
+        except (ScratchError, OSError) as e:
+            print(f"kit_profile: {e}", file=sys.stderr)
+            return 2
+        for t, freed, why in gone:
+            print(f"removed {t} ({freed} bytes): {why}")
+        if not gone:
+            print("no orphan pr-review scratch to remove")
     elif cmd == "scratch" and "--sweep-pr-review" in argv[2:]:
         try:
             gone, freed = sweep_pr_review()

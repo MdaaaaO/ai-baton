@@ -49,7 +49,7 @@ Return the AUTO:/CTX:/NEEDS lines only.")
 `submit-review.sh --auto` re-runs `trivial-check.py --head <sha>` and refuses unless the gate still passes on that
 exact head and `auto_approve.mode == live`. It also refuses (exit 2) an inline comment, a body over 3 lines or 300 characters, or attribution wording; handle that exit as `AUTO: fallback`. In `shadow`, append
 `{"repo","pr","head","status":"shadow_approve"|"shadow_fallback","ts","reason"}` by piping the row to
-`bash $BATON/skills/pr-review/scripts/ledger-append.sh "$ROOT/ledger.jsonl"` (exit 0 appended, 1 bad JSON, 3 lock
+`bash $BATON/skills/pr-review/scripts/ledger-append.sh "${PR_REVIEW_HOME:-.context/state/pr-review}/ledger.jsonl"` (exit 0 appended, 1 bad JSON, 3 lock
 timeout, 4 write failure; see its header).
 
 ## Fallback

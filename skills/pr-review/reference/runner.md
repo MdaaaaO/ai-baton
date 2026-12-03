@@ -49,7 +49,9 @@ so the runner writes `not assessed` instead of trying.
 The runner works from the **bundle** `fetch-context.sh` writes (`head/`, `base/`, `diffs/`, `bundle.json`,
 `kb-traps.md`) — it should not spend turns on `gh api contents`, `git show` or CI logs. If a returned sheet
 shows it did (many `gh`/`git` calls in its transcript, or `NEEDS fetch failed`), that is a bundle gap to
-fix in the script, not a prompt to repeat.
+fix in the script, not a prompt to repeat. A file left out on purpose is a line in `skipped.tsv` (`size:` over
+`bundle_blob_max_kb`, `glob:` from `bundle_skip_globs`, `cap:`, `fetch-failed:`): its diff is still in `diffs/` and
+`diff.patch`, and `files.json` carries no `patch` field.
 
 ## Prompt template
 
@@ -146,7 +148,7 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
      An exit 2 that names the body (over 300 characters beside inline comments, or "Not checked" next to a CI phrase) posts nothing and
      writes no ledger row: move the unanchored body text into inline comments once and preview again; if it still refuses, append
      a `held` row with a `reason` for the head and leave the PR to the interactive walk (pr-scan labels it "needs you (body refused)"):
-     `printf '%s\n' '{"repo":"<o/r>","pr":<n>,"head":"<sha>","status":"held","reason":"body_refused","ts":"<iso utc>"}' | bash $BATON/skills/pr-review/scripts/ledger-append.sh "$ROOT/ledger.jsonl"`
+     `printf '%s\n' '{"repo":"<o/r>","pr":<n>,"head":"<sha>","status":"held","reason":"body_refused","ts":"<iso utc>"}' | bash $BATON/skills/pr-review/scripts/ledger-append.sh "${PR_REVIEW_HOME:-.context/state/pr-review}/ledger.jsonl"`
      (`ledger-append.sh` takes any single-line JSON object, so the extra field passes).
    - **No STOP and a clean sheet** with `auto_comment.approve_on_clean` = `live` (2a): build `request.json`
      with `event: "APPROVE"`, an empty `comments` array and a ≤3-line scope body ("Checked: <what>, <axis>.", `review-writing.md` § Body), preview, then
