@@ -11,8 +11,9 @@ CALL = re.compile(r"sketch\.py stamp\b")
 
 def stamp_calls(text: str):
     """Yield (line number, the call's text). In a fence a call is its line plus the lines it continues with a
-    trailing backslash (no cap); in prose it is the code span, which may wrap onto the next lines up to its
-    closing backtick or a blank line."""
+    trailing backslash or an indented continuation line (no cap); in a prose code span it runs to the closing
+    backtick, which may be on a later line; in prose with no span only the rest of its own line, up to the first
+    sentence break (`. `, `;`, `, then`)."""
     lines = text.splitlines()
     fenced = False
     for i, ln in enumerate(lines):
@@ -22,11 +23,14 @@ def stamp_calls(text: str):
         for m in CALL.finditer(ln):
             rest, j, chunk = ln[m.start():], i, []
             if fenced:
-                while rest.rstrip().endswith("\\") and j + 1 < len(lines):
-                    chunk.append(rest.rstrip()[:-1])
+                while j + 1 < len(lines) and (rest.rstrip().endswith("\\")
+                                              or lines[j + 1][:1] in (" ", "\t") and lines[j + 1].strip()):
+                    chunk.append(rest.rstrip().rstrip("\\"))
                     j += 1
                     rest = lines[j]
                 chunk.append(rest)
+            elif ln[:m.start()].count("`") % 2 == 0:
+                chunk.append(re.split(r"\. |;|, then", rest)[0])
             else:
                 while True:
                     if "`" in rest:
@@ -58,6 +62,18 @@ class StampCalls(unittest.TestCase):
     def test_a_long_backslash_wrapped_fenced_call_with_it_last_passes(self):
         text = ("```\npython3 s/sketch.py stamp \\\n  --repo-slug a/b \\\n  --paths x \\\n  --components y \\\n"
                 "  --extra z \\\n  --tracker jira\n```\n")
+        self.assertEqual([("--tracker" in c) for _, c in stamp_calls(text)], [True])
+
+    def test_prose_with_a_later_tracker_in_the_same_sentence_is_flagged(self):
+        text = "Run sketch.py stamp --repo-slug a/b, then pass --tracker jira later.\n"
+        self.assertEqual([("--tracker" in c) for _, c in stamp_calls(text)], [False])
+
+    def test_an_unticked_call_is_not_saved_by_the_next_line(self):
+        text = "Run sketch.py stamp --repo-slug a/b\nand --tracker jira.\n"
+        self.assertEqual([("--tracker" in c) for _, c in stamp_calls(text)], [False])
+
+    def test_a_fenced_indented_continuation_without_a_backslash_is_joined(self):
+        text = "```\npython3 s/sketch.py stamp --repo-slug a/b\n  --tracker jira\n```\n"
         self.assertEqual([("--tracker" in c) for _, c in stamp_calls(text)], [True])
 
 
