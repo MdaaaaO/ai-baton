@@ -22,6 +22,17 @@
 - Do not watch PRs another session owns — one watcher per PR *across sessions*. Within your own session
   that is still one **process** for several PRs (the multi-PR form), not one Monitor each.
 
+## Replies
+
+`bash $BATON/skills/pr-watch/reply.sh <o/r> <pr> <PRRT_id> <file> [--resolve] [--again]` replies in a review thread of your own PR;
+`… <o/r> <pr> --comment <file> [--again]` answers a top-level comment; `… <o/r> <pr> <PRRT_id> --resolve-only` resolves without posting.
+
+1. **In the thread, short.** Answer a review thread in that thread (a top-level comment only with `--comment`, for a top-level comment). A fix is exactly `Fixed in <sha7>.`; anything else is an answer of two sentences at most. `reply.sh` refuses an empty body, one over 60 words and one with a diff fence: never restate the diff.
+2. **Never twice in a row.** When the last comment of the thread (of the PR's top-level comments, with `--comment`) is ours, do not reply until someone answers; `reply.sh` refuses it unless `--again`. The brief marks such a thread `(ours last)`. A thread whose opener approved after our reply gets `--resolve-only`, never a second reply.
+3. **The footer closes it.** The script appends the session footer as the last line and runs `public-text-check` (the rule above) on the final text before posting; it prints only the reply's URL on stdout. `--resolve` only where the resolve rule above allows it.
+
+Exits: 0 done (posted, resolved when asked); 1 refused (repeat, empty, long or diff body, resolved thread, `public-text-check` hits); 2 usage, unreadable body, no identity or footer (no registered session), a failed `gh` call, `public-text-check` failing to run for another reason than exit 3; 3 `public-text-check` could not load the env store. Nothing is posted on a non-zero exit, except exit 2 after `--resolve`: "posted, but resolve failed", the URL already printed — resolve it with `--resolve-only`, never post the reply again.
+
 Source of truth for the scripts: this directory — whichever session improves them copies the change back here (no master session since 2026-09-12).
 
 ## pr-merge.sh phases

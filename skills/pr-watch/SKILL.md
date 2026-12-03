@@ -2,8 +2,8 @@
 name: pr-watch
 description: "Low-noise PR watch: one Monitor per repo/session surfaces only actionable events, triages via `pr-event-brief`, keeps branches synced, merges via `pr-merge.sh` once gates hold. Use when your session owns an open PR."
 metadata:
-  version: "36"
-  updated: "2026-11-05"
+  version: "37"
+  updated: "2026-12-03"
   reviewed: "2026-11-04"
 ---
 
@@ -76,8 +76,8 @@ heads the successor re-arms from) and end the session.
 
 Don't read the PR yourself at full prefix when a line lands. Invoke the forked skill
 `pr-event-brief <owner/repo> <n> "<event line>"` (Skill tool; it runs on the `triage` agent and blocks until it
-returns). You get a ≤10-line brief ending in one `ACTION:` (`REPLY+RESOLVE` / `FIX+PUSH` / `RE-REQUEST-BOT` /
-`UPDATE-BRANCH` / `MERGE` / `WAIT(<who>)` / `INVESTIGATE-CHECK` / `REDRAW`). **You perform the action** — replies,
+returns). You get a ≤10-line brief ending in one `ACTION:` (`REPLY+RESOLVE` / `RESOLVE` / `REPLY` / `FIX+PUSH` / `RE-REQUEST-BOT` /
+`UPDATE-BRANCH` / `MERGE` / `WAIT(<who>)` / `INVESTIGATE-CHECK` / `REDRAW`). **You perform the action** — replies (through `bash $BATON/skills/pr-watch/reply.sh`, `reference/rules.md` § Replies),
 resolves, re-requests, merges post to GitHub and stay on the main model. On a real `HEAD MOVED`, re-request the bot
 and run `python3 $BATON/skills/pr-open/diagram-plan.py --pr <o/r> <n> --check` yourself — `OK` / `NO MARKER` →
 nothing; `DRIFT` (incl. a malformed marker) → fork `pr-event-brief` with the HEAD MOVED line only and act on its
