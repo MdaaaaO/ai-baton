@@ -90,5 +90,5 @@ protocol break, however obviously right the fix.
 
 ## When it runs
 
-`/kit-health lint`, on request. `session-retro` offers it in one line when the session touched three or more
+`/kit-health lint`, on request. `session-retro` adds it as an option of the closing carousel (headless: the `Decisions` block) when the session touched three or more
 docs of the store. It is never scheduled and never runs inside a health run.

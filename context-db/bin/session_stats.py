@@ -296,6 +296,9 @@ PR_COMMENT_RE = re.compile(r"(?<![\w-])gh\s+pr\s+comment\s+(\d+)")
 # state change is a `close` / `reopen`, or an `edit` that moves a label or the milestone (the GitHub adapter's
 # transitions); a backslash-newline continuation stays inside one command.
 _GH = r"(?:^\s*|[;&|(\n]\s*)(?:\w+=\S*\s+)*gh\s+"
+# `tracker_post.py post|edit <n>` (the checked tracker write, #795): the same segment anchor, an optional `python3`
+_TP = r"(?:^\s*|[;&|(\n]\s*)(?:\w+=\S*\s+)*(?:python3?\s+(?:-\w+\s+)*)?\S*tracker_post\.py\s+"
+TRACKER_POST_RE = re.compile(_TP + r"(?:post|edit)\b")
 _REF = r"(?:\s+(?:-R|--repo)[\s=]+\S+)*"
 _ARGS = r"(?:[^;|&\n]|\\\n)*?"
 # (counter kind, activity label, regex with an optional `n` group for the issue number)
@@ -304,6 +307,8 @@ TICKET_SHAPES = tuple((kind, label, re.compile(rx)) for kind, label, rx in (
     ("comment", "commented", _GH + r"issue\s+comment" + _REF + r"\s+(?P<n>\d+)"),
     ("transition", "closed", _GH + r"issue\s+close" + _REF + r"\s+(?P<n>\d+)"),
     ("transition", "reopened", _GH + r"issue\s+reopen" + _REF + r"\s+(?P<n>\d+)"),
+    ("comment", "commented", _TP + r"post" + _REF + r"\s+#?(?P<n>\d+)"),
+    ("transition", "edited", _TP + r"edit" + _REF + r"\s+#?(?P<n>\d+)" + _ARGS + r"--add-label\b"),
     ("transition", "edited", _GH + r"issue\s+edit" + _REF + r"(?:\s+(?P<n>\d+))?" + _ARGS
      + r"--(?:add-label|remove-label|milestone|remove-milestone)\b"),
 ))
@@ -337,11 +342,14 @@ def _api_ticket_write(segment: str) -> tuple[str, str | None] | None:
     return None
 
 
-def ticket_events(cmd: str) -> list[tuple[str, str]]:
+def ticket_events(cmd: str, tracker_post: bool = True) -> list[tuple[str, str]]:
     """(counter kind, activity line) for each ticket-write shape one Bash command contains — the single source
-    `ticket_writes` (counters) and `collect_activity` (listing) both read, so they agree on every shape."""
+    `ticket_writes` (counters) and `collect_activity` (listing) both read, so they agree on every shape.
+    `tracker_post=False` leaves out the `tracker_post.py post|edit` shapes: a call whose result was an error."""
     events: list[tuple[str, str]] = []
     for kind, label, rx in TICKET_SHAPES:
+        if not tracker_post and rx.pattern.startswith(_TP):
+            continue
         m = rx.search(cmd)
         if m:
             n = m.groupdict().get("n")
@@ -354,14 +362,35 @@ def ticket_events(cmd: str) -> list[tuple[str, str]]:
     return events
 
 
-def ticket_writes(cmd: str) -> set[str]:
+def ticket_writes(cmd: str, tracker_post: bool = True) -> set[str]:
     """Which ticket-counter kinds (`created`, `comment`, `transition`) one Bash command feeds — the GitHub-tracker
     shapes: `gh issue create|comment|close|reopen|edit --add-label|--remove-label|--milestone|--remove-milestone`
     and the `gh api …/issues…` forms. Only a command at the start of a shell segment counts, never a `gh issue …`
     quoted inside another command's text. A PR number through the issues endpoint counts too; the kit cannot tell
     them apart without a network call. A kind counts once per command however often it repeats, like every other
     per-call counter here."""
-    return {kind for kind, _ in ticket_events(cmd)}
+    return {kind for kind, _ in ticket_events(cmd, tracker_post)}
+
+
+def tool_results(records) -> dict[str, bool]:
+    """tool_use_id -> is_error, from the `tool_result` blocks of the user records (a call with no entry has no result)."""
+    out: dict[str, bool] = {}
+    for o in records:
+        if o.get("type") != "user":
+            continue
+        c = (o.get("message") or {}).get("content")
+        for b in c if isinstance(c, list) else []:
+            if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id"):
+                out[b["tool_use_id"]] = bool(b.get("is_error"))
+    return out
+
+
+def call_outcome(results: dict[str, bool], call_id, inp: dict) -> str:
+    """`ok`, `failed` or `unconfirmed` for one Bash call. No result (a cut transcript) or a background run (its
+    immediate result says nothing about the command) is `unconfirmed`, never a success or a failure."""
+    if call_id not in results or inp.get("run_in_background"):
+        return "unconfirmed"
+    return "failed" if results[call_id] else "ok"
 
 
 def _nearest_repo(path: str) -> tuple[str, str]:
@@ -383,7 +412,9 @@ def collect_activity(path: str) -> list[dict]:
     """What the session did, one pass over the raw transcript records (`transcripts.records` — the same
     reader `session_retro.py` walks; no second parser). Returns an ordered list of non-empty groups
     ({"header", "count", "lines"}) in the fixed order files / commits+pushes / PRs / tickets / drafts /
-    compactions — a header with no matching activity is simply absent (Done #53)."""
+    compactions — a header with no matching activity is simply absent (Done #53). A PR line is a hint, not a fact:
+    `merged` / `created` need a call whose result is no error; an error reads `failed`, no result or a background
+    run reads `unconfirmed`, and `gh pr view --json state` = MERGED decides whether a PR landed."""
     files: list[tuple[str, str]] = []
     seen_files: set[tuple[str, str]] = set()
     commits: list[str] = []
@@ -392,7 +423,10 @@ def collect_activity(path: str) -> list[dict]:
     drafts = 0
     compactions: list[str] = []
 
-    for o in transcripts.records(path):
+    records = list(transcripts.records(path))
+    results = tool_results(records)
+
+    for o in records:
         if o.get("isCompactSummary"):
             ts = o.get("timestamp")
             compactions.append(profile.local_str(ts, LOCAL_TZ) if ts else "?")
@@ -422,15 +456,19 @@ def collect_activity(path: str) -> list[dict]:
                     commits.append("commit")
                 elif GIT_PUSH_RE.search(cmd):
                     commits.append("push")
+                # a create or a merge counts only when its result is there and no error: `merge failed` for an
+                # error, `merge unconfirmed` for no result or a background run (the line is a hint; `gh pr view
+                # --json state` decides). A `pr-merge.sh` launched through a `Monitor` call is not seen here.
+                outcome = call_outcome(results, b.get("id"), inp)
                 if PR_CREATE_RE.search(cmd) or PR_CREATE_API_RE.search(cmd):
-                    prs.append("created")
+                    prs.append("created" if outcome == "ok" else f"create {outcome}")
                 m = PR_MERGE_RE.search(cmd)
                 if m:
-                    prs.append(f"merged #{m.group(1)}")
+                    prs.append(f"merged #{m.group(1)}" if outcome == "ok" else f"merge {outcome} #{m.group(1)}")
                 m = PR_COMMENT_RE.search(cmd)
                 if m:
                     prs.append(f"commented #{m.group(1)}")
-                tickets.extend(line for _, line in ticket_events(cmd))
+                tickets.extend(line for _, line in ticket_events(cmd, results.get(b.get("id")) is not True))
             elif name.endswith("slack_send_message_draft"):
                 drafts += 1
 
@@ -537,6 +575,9 @@ def collect(path: str) -> dict:
     subagents = 0
     spend = 0.0
 
+    # `tracker_post.py post|edit` calls counted so far, by tool_use_id: (kinds only they fed, whether they fed gh_writes);
+    # an error result that arrives in the next user record takes them back (one pass over the file, #133)
+    tp_pending: dict[str, tuple[set[str], bool]] = {}
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             try:
@@ -566,6 +607,13 @@ def collect(path: str) -> dict:
                 has_result = isinstance(c, list) and any(
                     isinstance(b, dict) and b.get("type") == "tool_result" for b in c
                 )
+                for b in c if isinstance(c, list) else []:
+                    if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("is_error") and b.get("tool_use_id") in tp_pending:
+                        kinds, gw_fed = tp_pending.pop(b["tool_use_id"])
+                        tk_created -= "created" in kinds
+                        tk_comments -= "comment" in kinds
+                        tk_transitions -= "transition" in kinds
+                        gh_writes -= gw_fed
                 if text and not has_result and not o.get("isMeta") and not text.lstrip().startswith(("<", "[SYSTEM")):
                     prompts += 1
                 continue
@@ -616,10 +664,16 @@ def collect(path: str) -> dict:
                     if ENQUEUE_RE.search(cmd):
                         sign_jobs += 1
                     tw = ticket_writes(cmd)
+                    tp_only = tw - ticket_writes(cmd, tracker_post=False)
                     tk_created += "created" in tw
                     tk_comments += "comment" in tw
                     tk_transitions += "transition" in tw
                     gw = GH_WRITE_RE.search(cmd)
+                    tp_gw = not gw and bool(TRACKER_POST_RE.search(cmd))
+                    if tp_gw:
+                        gh_writes += 1
+                    if (tp_only or tp_gw) and b.get("id"):
+                        tp_pending[b["id"]] = (tp_only, tp_gw)
                     if gw:
                         gh_writes += 1
                         if gw.group("pr_verb") == "create":

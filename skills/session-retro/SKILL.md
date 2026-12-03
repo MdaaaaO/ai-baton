@@ -2,8 +2,8 @@
 name: session-retro
 description: "Sonnet-forked self-check of this session against the kit: corrections, denials, failures and rule slips. Use when winding down after session-handoff, or on \"run a retro\". Not for self-assessment or the handoff."
 metadata:
-  version: "4"
-  updated: "2026-11-04"
+  version: "5"
+  updated: "2026-12-02"
   reviewed: "2026-11-04"
 user-invocable: true
 argument-hint: "[<session-id> | <transcript.jsonl>]"
@@ -89,12 +89,12 @@ The main session shows the findings as returned, then asks once, listing every p
   catch it next time) and add its `MEMORY.md` line (`session-handoff` step 4). Update an existing note rather than
   adding a duplicate. When the rule is already in § Rules word for word, offer nothing: it was a one-off.
 - `CLEAN`: say so in one line. Offer nothing.
-- A session that added memory notes (a `MEMORY.md` line, a slip note above) → suggest `/memory-prune` in one line.
-- A session that touched three or more docs of the store → offer `/kit-health lint` in one line
-  (`docs/knowledge-lint.md`). Offer only; never run it from the retro.
+- A session that added memory notes (a `MEMORY.md` line, a slip note above) → add `/memory-prune` as an option of the same carousel (`docs/carousel.md`), never a prose line.
+- A session that touched three or more docs of the store → add `/kit-health lint` as an option of the same carousel
+  (`docs/knowledge-lint.md`). Offer only; never run it from the retro. Headless, the offers go into the `Decisions` block.
 
 ## Related
 
-- `session-handoff`: its last, optional step offers this retro. Run the retro after the flush, not instead of it.
+- `session-handoff`: its step 12 puts this retro's offer, and the two above, into the final turn's one carousel. Run the retro after the flush, not instead of it.
 - `ticket-open` / `ticket-update`: how a kit-gap issue is written.
 - `self-assessment`: the weekly review of the work shipped. This skill reviews one session's conduct.
