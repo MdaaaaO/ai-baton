@@ -1409,7 +1409,7 @@ Every subcommand takes the epic key first:
             progress; --ref records the worker's ref after the spawn and moves no row; --stall counts a stall;
             --head <full sha> --carry-read --note "…" moves the READY in force to a head that moved only by a merge of
             the base (docs/swarm.md § Hosted CI as evidence, rule 2): a `carry` log line, no status move
-  pass     `DW-<n> --evidence "…" --by verifier`, on a merged row with no FAIL recorded. The last DW moves the row to
+  pass      `DW-<n> --evidence "…" --by verifier`, on a merged row with no FAIL recorded. The last DW moves the row to
             verified
   tick      the orchestrator's input: ready and assignable tickets, stalled workers (assigned and claimed only), READY
             lines with no PR yet, open re-briefs, recorded FAILs, budget state, watches due, whether a digest is due, open decisions, STOPs and HOLDs

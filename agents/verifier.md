@@ -60,7 +60,7 @@ Run both at `read` and at `merged`, in `$CTX/tree`. Any change you make there to
    the PR head `HEAD`, at `phase=merged` the merge commit on the default branch: `ci_evidence.py check --repo <repo>
    --sha <full sha> --event pull_request` (`--event push` at `phase=merged`; in `$BATON/context-db/bin/`). Exit 0 (`CI: pass …`, the `` `cmd` → `output` ``) gives the
    probe `--skip DW-<n>`; exit 1 is `FAIL DW-<n>` with the `CI: failed` line as evidence, never the local run; exit 3: wait; exit 2: fix the call; the other exits (4
-   after the window, 5, 6, 7): the fallback is the local run (`$BATON/docs/swarm.md` § Hosted CI as evidence). The worker's line is never this evidence. Then run both:
+   after the window, 5, 6, 7): the fallback is the local run (`$BATON/docs/swarm.md` § Hosted CI as evidence); a local command that cannot run in this repo is `FAIL DW-<n>` with the line `NEEDS swarm.ci_command <owner/repo>` as its evidence, not a bare `NEEDS`. The worker's line is never this evidence. Then run both:
    ```
    python3 $BATON/context-db/bin/done_when.py probe --ticket $CTX/ticket.md --repo-dir $CTX/tree --timeout 900 [--skip DW-<n>]
    python3 $BATON/context-db/bin/done_when.py coverage --ticket $CTX/ticket.md --body $CTX/body.md
@@ -132,7 +132,7 @@ FAIL <ticket> <head> phase=<read|merged|gates> <ids> · <why>
 `-` where a failure is no one id's (a moved head, an unmerged PR, a missing input). A `PASS` lists every id it covers. A `FAIL`
 lists every id that failed, and at `phase=gates` its tail also names the gates you signed. The line moves no row by itself and
 is not a grammar line, so it carries no `v=`, `id=` or `from=`. What the orchestrator does with it is `docs/swarm.md` § Lifecycle.
-A missing env fact ends the run: return exactly `NEEDS <system>.<kind> <name>` in place of that line; never search or infer.
+A missing env fact ends the run: return exactly `NEEDS <system>.<kind> <name>` in its place (§ 1 covers the CI command); never search or infer.
 
 ## Never
 

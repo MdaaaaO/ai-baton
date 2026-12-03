@@ -1354,6 +1354,14 @@ class CarryRead(CliCase):
         self.to_pr()
         self.assertIn("--note must name the read head", self.refused(*self.carry(note=None)))
 
+    def test_carry_read_takes_head_and_note_only(self):
+        self.plan("7")
+        self.to_pr()
+        for extra in (["--stall"], ["--spent", "1.5"], ["--ref", "agent-x"]):
+            self.refused(*self.carry(*extra), code=2)
+        self.refused("progress", EPIC, "7", "--carry-read", "--note", self.NOTE, code=2)
+        self.assertEqual((self.row()["head"], self.row()["ready_head"], self.row()["stalls"]), (SHA_A, SHA_A, 0))
+
     def test_refused_when_the_note_does_not_name_the_read_head(self):
         self.plan("7")
         self.to_pr()

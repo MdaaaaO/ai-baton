@@ -294,7 +294,9 @@ class RuleText(unittest.TestCase):
                        "at `phase=merged` the merge commit on the default branch", "--skip DW-<n>",
                        "exit 1 is `FAIL DW-<n>` with the `CI: failed` line as evidence, never the local run",
                        "the other exits (4 after the window, 5, 6, 7): the fallback is the local run",
-                       "The worker's line is never this evidence"):
+                       "The worker's line is never this evidence",
+                       "a local command that cannot run in this repo is `FAIL DW-<n>` with the line "
+                       "`NEEDS swarm.ci_command <owner/repo>` as its evidence, not a bare `NEEDS`"):
             self.assertIn(needle, t)
 
     def test_the_builder_and_the_template_state_the_fix_round_rule(self):
@@ -330,7 +332,9 @@ class RuleText(unittest.TestCase):
                 "merge-only against it AND where `ci_evidence.py check … --event pull_request` passes, both",
                 "--carry-read", "moves the ledger's `ready_head` to the new head", "writes a `carry` log line",
                 "From then on the pinned head IS the new head: `status ready-to-merge --head`, `pr-merge.sh`'s sha and "
-                "the verifier's `HEAD` at `phase=merged` all take it", "This is the one exception to"],
+                "the verifier's `HEAD` at `phase=merged` all take it", "This is the one exception to",
+                "pinned to the READY head in force (the ledger's `ready_head`; after a carry-over the new head, "
+                "§ Hosted CI as evidence, rule 2)"],
             "agents/verifier.md": ["`HEAD` is the ledger's READY head in force (the carried head after a carry-over)"],
         }
         for rel, needles in both.items():
