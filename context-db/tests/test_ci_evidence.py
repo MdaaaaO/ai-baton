@@ -18,6 +18,7 @@ sys.path.insert(0, str(BIN))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import ci_evidence as ce  # noqa: E402
+from tests import hermetic_env  # noqa: E402
 from tests.fakes.gh_stub import write_gh_stub  # noqa: E402
 
 SHA = "a" * 40
@@ -130,9 +131,7 @@ class MergeOnly(unittest.TestCase):
     def setUp(self):
         self._td = tempfile.TemporaryDirectory()
         self.repo = str(Path(self._td.name).resolve() / "r")
-        self.env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
-                    "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
-                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+        self.env = hermetic_env(Path(self._td.name).resolve())
         os.makedirs(self.repo)
         self.git("init", "-q", "-b", "main")
         self.commit("a.txt", "one\n", "base")
@@ -158,8 +157,9 @@ class MergeOnly(unittest.TestCase):
     def head(self) -> str:
         return self.git("rev-parse", "HEAD")
 
-    def merge_only(self, to: str) -> subprocess.CompletedProcess:
-        return run_("merge-only", "--repo-dir", self.repo, "--from", self.read, "--to", to, "--base", "main")
+    def merge_only(self, to: str, frm: str | None = None) -> subprocess.CompletedProcess:
+        return run_("merge-only", "--repo-dir", self.repo, "--from", frm or self.read, "--to", to, "--base", "main",
+                    env=self.env)
 
     def test_a_conflict_free_merge_of_the_base_passes(self):
         self.git("merge", "-q", "--no-edit", "main")
@@ -196,12 +196,11 @@ class MergeOnly(unittest.TestCase):
         self.assertIn("not in main", p.stdout)
 
     def test_a_read_head_off_the_chain_is_refused(self):
-        p = run_("merge-only", "--repo-dir", self.repo, "--from", self.git("rev-parse", "main"), "--to", self.read,
-                 "--base", "main")
+        p = self.merge_only(self.read, frm=self.git("rev-parse", "main"))
         self.assertEqual(p.returncode, 1, p.stdout)
 
     def test_a_ref_that_does_not_resolve_is_a_bad_call(self):
-        p = run_("merge-only", "--repo-dir", self.repo, "--from", "nope", "--to", self.read, "--base", "main")
+        p = self.merge_only(self.read, frm="nope")
         self.assertEqual((p.returncode, p.stdout), (2, ""))
 
 
