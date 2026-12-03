@@ -611,6 +611,47 @@ class AutoCommentGate(ScanHarness, unittest.TestCase):
         row402 = self.row(402)
         self.assertTrue(row402["auto_comment"]["eligible"], row402["auto_comment"])  # cap slot not stolen
 
+    # --- a head with an `uncertain` row (submit-review.sh exit 7): the review may have landed, so no runner
+    # starts again; it stays an ordinary row, reads needs_you, and is not pending auto work ---
+
+    def _scan_uncertain(self, uncertain_head: str, head: str, reviews=None):
+        self.write_config(prios=[1], max_per_tick=2)
+        self.write_ledger([{"repo": REPO, "pr": 501, "head": uncertain_head, "status": "uncertain",
+                            "event": "COMMENT", "ts": "2026-01-01T00:00:00Z"}])
+        env = self.env(
+            STUB_DIRECT_JSON=json.dumps([direct_entry(501, "alice", "2026-01-03T00:00:00Z")]),
+            STUB_PR_501_JSON=json.dumps(pr_json(501, "alice", head)),
+            STUB_REVIEWS_501_JSON=json.dumps(reviews or []),
+        )
+        r = self.run_scan(env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r
+
+    def test_uncertain_head_is_not_eligible_not_pending_and_needs_you(self):
+        head = "6" * 40
+        r = self._scan_uncertain(head, head)
+        row = self.row(501)
+        self.assertFalse(row["auto_comment"]["eligible"], row["auto_comment"])
+        self.assertEqual(row["auto_comment"]["reason"], "uncertain")
+        self.assertEqual(row["state"], "uncertain")
+        self.assertEqual(row["section"], "Needs you")
+        self.assertIn(" auto_comment=0 ", r.stdout)
+        self.assertIn(" pending_auto=0 ", r.stdout)
+
+    def test_uncertain_head_with_our_review_listed_follows_the_existing_rule(self):
+        head = "6" * 40
+        self._scan_uncertain(head, head, reviews=[my_review("APPROVED", head, 5010)])
+        row = self.row(501)
+        self.assertFalse(row["auto_comment"]["eligible"])
+        self.assertEqual(row["auto_comment"]["reason"], "already reviewed")   # the existing rule wins
+        self.assertEqual(row["state"], "watching")
+
+    def test_uncertain_row_on_an_older_head_does_not_block_the_new_head(self):
+        r = self._scan_uncertain("6" * 40, "7" * 40)
+        row = self.row(501)
+        self.assertTrue(row["auto_comment"]["eligible"], row["auto_comment"])
+        self.assertIn(" pending_auto=1 ", r.stdout)
+
 
 def my_review(state: str, head: str, review_id: int) -> dict:
     return {"id": review_id, "user": {"login": ME}, "state": state, "body": "", "commit_id": head}

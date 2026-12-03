@@ -112,7 +112,7 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
 
 1. **Spawn.** The normal **`review-runner`** child (§ Spawn above, not `auto-runner`) — one per `C` row,
    up to `auto_comment.max_per_tick` per tick. Skip a row whose ledger already carries `auto_commented` /
-   `shadow_comment` / `auto_approved_clean` / `skipped` / `held` for this exact head (`shadow_approve_clean`
+   `shadow_comment` / `auto_approved_clean` / `skipped` / `held` / `uncertain` for this exact head (`shadow_approve_clean`
    alone is not one — it always sits beside the `auto_commented` row of the COMMENT it rode on), so a quiet queue does not re-spawn a runner
    every tick. The user's own PRs never arrive as `C` rows — `pr-scan` excludes every row whose author is the
    login, for every prio, before it ever reaches the `C` gate; they take this path only when the user asked for
@@ -169,9 +169,9 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
    next interactive walk whether or not the path would actually have posted. `live` — posts for real, per
    step 2.
 4. **Logging.** Same ledger as `--auto`: `$PR_REVIEW_HOME/ledger.jsonl` (default `<context>/state/pr-review/ledger.jsonl`, `<context>` from `kit_profile.py context`)
-   (`{"repo","pr","head","status":"auto_commented"|"auto_approved_clean"|"clean_pending"|"shadow_comment"|"shadow_approve_clean"|"held"|"shadow_approve_refused","ts",...}`,
+   (`{"repo","pr","head","status":"auto_commented"|"auto_approved_clean"|"clean_pending"|"shadow_comment"|"shadow_approve_clean"|"held"|"uncertain"|"shadow_approve_refused","ts",...}`,
    written by `submit-review.sh` for `auto_commented`, `auto_approved_clean`, `clean_pending` (on `submit` only), `shadow_approve_clean` and
-   `shadow_approve_refused` (the last two beside the COMMENT's row, with its `comment_review_id`), by the main
+   `shadow_approve_refused` (the last two beside the COMMENT's row, with its `comment_review_id`), `uncertain` (an exit 7, any `submit`), by the main
    session via `ledger-append.sh` for `shadow_comment` and `held`).
 5. Step 8 KB write-back still runs for every row this path posts or shadow-decides.
 6. Kill switch: `auto_comment.mode: off` (stops the whole path); `approve_on_clean: off` (back to `COMMENT`

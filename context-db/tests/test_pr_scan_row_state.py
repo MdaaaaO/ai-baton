@@ -26,7 +26,7 @@ HEADS = {
     601: "a" * 40, 602: "b" * 40, 603: "c" * 40, 604: "d" * 40,
     605: "e" * 40, 606: "f" * 40, 607: "1" * 40, 608: "2" * 40,
     609: "3" * 40, 610: "4" * 40, 611: "5" * 40, 612: "6" * 40, 613: "7" * 40,
-    614: "8" * 40, 615: "c" * 39 + "d", 616: "9" * 39 + "a", 617: "9" * 39 + "b",
+    614: "8" * 40, 615: "c" * 39 + "d", 616: "9" * 39 + "a", 617: "9" * 39 + "b", 618: "9" * 39 + "c",
 }
 OLD_HEAD_607 = "0" * 40  # the head our prior review on #607 was posted against
 OLD_HEAD_608 = "9" * 40  # ditto for #608
@@ -53,8 +53,9 @@ QUEUE = [
     row(614),                                   # held on this head only because the body was refused
     row(615),                                   # held for a STOP and for a refused body
     row(613, kind="done", mine={"state": "APPROVED", "review_id": 130013}),  # clean_pending, then the retry approved
-    row(616, eligible=True),                    # a submit ended in exit 7 (uncertain); reviews fetch degraded, none listed
+    row(616),                                   # a submit ended in exit 7 (uncertain); reviews fetch degraded, none listed
     row(617, kind="done", mine={"state": "COMMENTED", "review_id": 170017}),  # uncertain, but our review is listed
+    row(618),                                   # uncertain on an OLDER head only: the new head is an ordinary row
 ]
 
 LEDGER = [
@@ -85,6 +86,7 @@ LEDGER = [
      "review_id": 130013, "ts": "2026-09-01T00:05:00Z"},
     {"repo": REPO, "pr": 616, "head": HEADS[616], "status": "uncertain", "event": "COMMENT", "review_id": 160016, "ts": "2026-09-01T00:00:00Z"},
     {"repo": REPO, "pr": 617, "head": HEADS[617], "status": "uncertain", "event": "COMMENT", "review_id": 170017, "ts": "2026-09-01T00:00:00Z"},
+    {"repo": REPO, "pr": 618, "head": "9" * 40, "status": "uncertain", "event": "COMMENT", "review_id": 180018, "ts": "2026-09-01T00:00:00Z"},
 ]
 
 EXPECTED = {
@@ -105,6 +107,7 @@ EXPECTED = {
     615: ("needs_you", "Needs you"),
     616: ("uncertain", "Needs you"),          # not new (auto): nothing posts again until the walk checks GitHub
     617: ("handled", "Handled this tick"),    # our review is listed: the existing rule wins
+    618: ("new", "New — not started"),        # an uncertain row on an older head does not block this head
 }
 
 

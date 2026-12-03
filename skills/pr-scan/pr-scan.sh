@@ -359,13 +359,14 @@ while IFS= read -r row; do
   # (`prios`), never a follow-up, never a head we already reviewed, never a re-request on a PR we already
   # reviewed (unless `auto_comment.include_re_review`), never a bot author, never a head already `held` (a
   # STOP finding sent it back to the interactive walk — it stays an ordinary row but never re-counts toward
-  # the cap), capped at `max_per_tick` runners this tick.
+  # the cap) or `uncertain` (a submit that ended in exit 7), capped at `max_per_tick` runners this tick.
   ac_eligible=false; ac_reason="mode off"
   if [ "$AUTOC_MODE" != off ]; then
     if [ "$kind" = follow_up ]; then ac_reason="follow-up"
     elif [ "$kind" = "done" ]; then ac_reason="already reviewed"
     elif [ "$kind" = re_review ] && [ "$AUTOC_REREVIEW" != true ]; then ac_reason="re-review"
     elif has held; then ac_reason="held"
+    elif has uncertain; then ac_reason="uncertain"   # exit 7: the review may have landed; no runner posts again (row-state.py 5c)
     elif in_list "$author" "$BOTS"; then ac_reason="bot author"
     elif ! jq -ne --argjson p "$prio_val" --argjson list "$AUTOC_PRIOS" '$list | index($p) != null' >/dev/null; then ac_reason="prio $prio_val not in auto_comment.prios"
     elif [ "$ac_count" -ge "$AUTOC_MAX" ]; then ac_reason="max_per_tick reached"
