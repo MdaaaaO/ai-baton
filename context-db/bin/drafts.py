@@ -23,11 +23,11 @@ import json
 import os
 import re
 import sys
-from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fsutil  # noqa: E402
 import kit_profile as profile  # noqa: E402
+import swarm  # noqa: E402
 
 OUTCOMES = ("sent", "sent-edited", "gone")
 GIST = 120
@@ -39,10 +39,6 @@ class DraftsError(Exception):
 
 def ledger_path():
     return profile.context_root() / "state" / "drafts.ndjson"
-
-
-def now_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def one_line(text: str) -> str:
@@ -109,7 +105,7 @@ def add(channel: str, thread: str | None, draft_id: str, gist: str, to: str = ""
             if d.get("channel") == channel and (d.get("thread") or "") == (thread or ""):
                 return False, d["draft_id"]
         _append({"event": "open", "draft_id": draft_id, "channel": channel, "thread": thread or "", "gist": one_line(gist),
-                 "to": to or "", "about": about or "", "key": key or "", "session": session or "", "created": now_iso(),
+                 "to": to or "", "about": about or "", "key": key or "", "session": session or "", "created": swarm.now_iso(),
                  "outcome": None})
     return True, draft_id
 
@@ -119,7 +115,7 @@ def close(draft_id: str, outcome: str, key: str | None = None) -> bool:
     with fsutil.locked(str(path)):
         if draft_id not in {d["draft_id"] for d in open_drafts(key)}:
             return False
-        _append({"event": "close", "draft_id": draft_id, "outcome": outcome, "at": now_iso()})
+        _append({"event": "close", "draft_id": draft_id, "outcome": outcome, "at": swarm.now_iso()})
     return True
 
 
