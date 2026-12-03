@@ -107,7 +107,7 @@ def head_line_count(body: str) -> int:
 
 
 def tracker_kind(flag: str | None) -> tuple[str | None, str]:
-    """(kind, "") · ("", "") when the key is absent (kit_profile.py get exit 1: no tracker) · (None, why) on any
+    """(kind, "") · ("", "") when the key is absent (the profile reader exits 1: no tracker) · (None, why) on any
     other failure (exit 2: an unreadable store) or an empty --tracker-kind."""
     if flag is not None:
         if not flag.strip():
