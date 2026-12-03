@@ -308,5 +308,78 @@ class TrackerKeys(unittest.TestCase):
         self.assertIn("not a string", r.stderr)
 
 
+class Extract(unittest.TestCase):
+    """`extract()` (#800): the surface and text of a post from one tool call, a heredoc included."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kit-outbound-extract-test."))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def ex(self, cmd: str) -> dict | None:
+        return ol.extract("Bash", {"command": cmd}, str(self.tmp))
+
+    def test_a_heredoc_in_the_same_command_is_the_body_of_gh_pr_create_dash_f(self):  # DW-7
+        body = "Closes #1\n\nit's the body, with a \"quote\"\n\nsession `lane-a`"
+        for cmd in (f"cat > body.md <<'EOF'\n{body}\nEOF\ngh pr create -t \"feat: x\" -F body.md",
+                    f"cat <<'EOF' > body.md\n{body}\nEOF\ngh pr create -t \"feat: x\" -F body.md",
+                    f"cat > {self.tmp}/body.md <<EOF\n{body}\nEOF\ngh pr create -t \"feat: x\" -F body.md",
+                    f"cat > body.md <<'EOF' && gh pr create -t \"feat: x\" --body-file body.md\n{body}\nEOF"):
+            with self.subTest(cmd=cmd):
+                (self.tmp / "body.md").write_text("stale text on disk")  # the heredoc wins: it is what gets posted
+                p = self.ex(cmd)
+                self.assertIsNotNone(p)
+                self.assertEqual((p["surface"], p["what"], p["footer"]), ("pr", "gh pr create", True))
+                self.assertIn(("body", body), p["texts"])
+
+    def test_a_body_file_on_disk_is_read_and_one_it_cannot_read_is_not_checked(self):
+        (self.tmp / "b.md").write_text("from disk")
+        self.assertIn(("body", "from disk"), self.ex("gh issue comment 3 -F b.md")["texts"])
+        self.assertIn(("body", "from disk"), self.ex("cd / && gh issue comment 3 -F " + str(self.tmp / "b.md"))["texts"])
+        self.assertIn(("body (a missing or unreadable file)", None), self.ex("gh issue comment 3 -F missing.md")["texts"])
+        self.assertIn(("body (stdin from another program)", None),
+                      self.ex("python3 gen.py | gh pr comment 3 --body-file -")["texts"])
+
+    def test_each_command_form(self):
+        cases = [  # (command, surface, what, a (label, text) it must carry)
+            ('gh pr comment 5 --body "hi"', "comment", "gh pr comment", ("body", "hi")),
+            ('gh issue create -t "T" -b "B"', "comment", "gh issue create", ("title", "T")),
+            ('gh pr edit 5 --title "T"', "pr", "gh pr edit", ("title", "T")),
+            ('gh pr review 5 --comment -b "R"', "comment", "gh pr review", ("body", "R")),
+            ("gh api repos/o/r/issues/5/comments -f body='A'", "comment", "gh api", ("api body", "A")),
+            ('gh pr merge 5 --squash --subject "S" --body "M"', "commit", "gh pr merge", ("merge body", "M")),
+            ('git commit -m "feat: x" -m "more"', "commit", "git commit", ("commit message", "feat: x\n\nmore")),
+            ('git commit -am "feat: x"', "commit", "git commit", ("commit message", "feat: x")),
+            ("git commit -m \"$(cat <<'EOF'\nfeat: x\n\nbody\nEOF\n)\"", "commit", "git commit",
+             ("commit message", "feat: x\n\nbody")),
+            ('eval "$(python3 kit_profile.py gh-env)" && gh pr comment 5 --body "hi"', "comment", "gh pr comment",
+             ("body", "hi")),
+        ]
+        for cmd, surface, what, text in cases:
+            with self.subTest(cmd=cmd):
+                p = self.ex(cmd)
+                self.assertIsNotNone(p)
+                self.assertEqual((p["surface"], p["what"]), (surface, what))
+                self.assertIn(text, p["texts"])
+
+    def test_what_is_no_post(self):
+        for cmd in ("ls -la", "gh pr view 5 --comments", "gh pr list", "git status", "git log --grep commit",
+                    "gh pr review 5 --approve", "git commit --amend --no-edit", "echo 'gh pr comment 5 --body x'",
+                    "gh issue edit 5 --add-label bug", "unbalanced 'quote"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.ex(cmd))
+
+    def test_mcp_tools(self):
+        p = ol.extract("mcp__github__create_pull_request", {"title": "T", "body": "B"})
+        self.assertEqual((p["surface"], p["footer"]), ("pr", True))
+        self.assertEqual(ol.extract("mcp__github__add_issue_comment", {"body": "B"})["surface"], "comment")
+        self.assertEqual(ol.extract("mcp__github__create_or_update_file", {"message": "M", "content": "c"})["surface"],
+                         "commit")
+        self.assertIsNone(ol.extract("mcp__github__search_issues", {"query": "x"}))
+        self.assertEqual(ol.extract("mcp__slack__slack_send_message", {"message": "m"})["chat"], "send")
+        self.assertEqual(ol.extract("mcp__slack__slack_send_message_draft", {"message": "m"})["chat"], "draft")
+        self.assertIsNone(ol.extract("mcp__slack__slack_read_channel", {"channel_id": "C1"}))
+        self.assertIsNone(ol.extract("Read", {"file_path": "x"}))
+
+
 if __name__ == "__main__":
     unittest.main()

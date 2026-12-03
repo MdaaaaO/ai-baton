@@ -78,7 +78,8 @@ flowchart TB
   re-exports plugin `userConfig` identity as `WORKSPACE_*`, plus `CLAUDE_PROJECT_DIR` and `BATON`, and
   `workspace-rules` injects `WORKSPACE.md`. On both paths the ctx-store adapter (`context-db/bin/ctx_adapter.py`) runs
   at `PreToolUse`, `PostToolUse` and `SessionStart`, a silent no-op until ctx-store is installed and a store is named
-  (`docs/troubleshooting.md` § ctx-store hooks). After every context write the `PostToolUse` pass also commits and
+  (`docs/troubleshooting.md` § ctx-store hooks); its swarm STOP deny and the outbound lint (§ Outbound lint below)
+  run at `PreToolUse` without ctx. After every context write the `PostToolUse` pass also commits and
   pushes a `.context/` that is its own git repository, and `SessionStart` pulls it (`context-db/bin/ctx_sync.py`,
   `docs/context-sync.md`).
 - **Writes to the context DB go through ctx**: on an adopted store (`ctx_adapter.py adopt`, run once by `setup.sh`)
@@ -90,3 +91,40 @@ flowchart TB
   plugin's `mcpServers` entry, or on a clone the workspace root's `.mcp.json` (`setup.sh` adds it,
   `settings.json` approves it); both start `ctx_adapter.py mcp`, which runs the pinned `ctx mcp` on the content root. A plugin install has no `sync.sh`: the kit moves with
   `claude plugin update` (`docs/sync.md`).
+
+## Outbound lint
+
+Every text that leaves the workspace goes through one lint, `context-db/bin/outbound_lint.py`; its docstring holds
+the shape lists. It runs in two places:
+
+- **Before a post leaves**: the `PreToolUse` hook (`ctx_adapter.py hook pre-tool-use`) lets a post candidate past
+  its fast path: a `gh pr|issue` create, comment, edit, review, merge, close or reopen, a `gh api` write (`-f`/`-F`,
+  `--input`, `-X`, `graphql`), `gh release create|edit`, a `git commit`, a GitHub or Slack MCP tool whose name says
+  it writes. Any other call, a `gh api` read and an MCP read included, still exits there, before any import.
+  `extract()` reads the command whole: line continuations joined, a value that starts with `-` or is attached
+  (`-mTEXT`), a body on stdin (`-F -`, `--body-file -`, `--input -` from a heredoc, `<<<`, `< file` or a piped `cat`,
+  `echo` or `printf`), a body file a heredoc in the same command writes, a `$(cat <<'EOF' … EOF)` body with quotes in
+  it, `--trailer`, the wrappers `timeout`, `env`, `nice`, `sudo`, `xargs`, `command`, `bash -c` and `eval`, and the
+  `gh api` fields whose key ends in `body`, `title` or `message` plus a `graphql` query. `check_post()` judges it:
+  - **deny**, through the hook's deny output, naming the rule and never the token: a secret shape, an AI attribution
+    line (in a post, a commit message or a commit trailer), and a chat send that is not a draft unless the env store's
+    `outbound.chat_send` is `allow` (default `deny`; any other value or an unreadable store keeps the deny and says so).
+    A shape quoted inside a code fence is still a hit: the text leaves with it.
+  - **warn**, as `additionalContext` the model reads, the call goes through: a local path, a bare tracker key on a
+    tracker that is not GitHub, a missing `session `<name>`` footer on a new PR, a chat format hit. A commit message is
+    checked for the deny rules only.
+  - **not checked** (a warning, never clean and never a deny): a call the candidate test matched whose text the hook
+    cannot read — a command whose quotes do not parse, a value holding `$VAR`, `$(…)` or a backtick (its typed text is
+    still linted), a body from another program's output, a missing or unreadable body file, a file an earlier part
+    of the same command writes (the copy on disk is stale), `gh pr create --fill`, an MCP file content or canvas,
+    and a post form the parser does not place on a command word (`ssh host gh pr comment …`, `find -exec git commit`,
+    an unquoted backtick). Only a call that is positively no post passes silently: a read (`gh pr view`, `gh api -X
+    GET`, `git log --grep commit`), a post form that types no text (`git commit --no-edit`), a mention (`echo gh pr
+    comment …`, `grep "git commit"`).
+  - **not read at all**: a post the candidate test does not see — a script file, a shell function or alias, a command
+    name in a variable (`"$GH" pr comment`); a mail send; a `gh` call other than the forms above.
+  - **fail open**: an error anywhere in the lint lets the call through and writes one line to the scratch dir's
+    `hooks.log`; so does a text it could not read.
+- **After the session**: `session_retro.py` finds the posts with the same parser (`outbound_lint.scan`, `_opts`,
+  `_gh`) and reports them as candidates; it reads `gh pr|issue|api` and `git commit` as it did before, and it also
+  looks for `gh` past the command word, a finder that may over-find.
