@@ -14,7 +14,9 @@ skip a repeat, read an edit back.
         guard + check, then `SKIP duplicate <url>` when the login's last comment has the same body, else posts
         and prints the URL. `--for close` lets a closed ticket through, to post the outcome comment on a ticket a
         merged PR already closed; the duplicate skip still stops a second identical comment.
-  tick --repo <o/r> --pr <n> [--child <c>]
+  tick --repo <o/r> --pr <n> [--child <c>]   |   tick --repo <o/r> --child <c> --no-pr
+        (--no-pr: a child closed as won't-do or cancelled, or done with no delivering PR: no PR is read; the child
+        must be CLOSED, else exit 5; the Parent lookup and the box edit are the same.)
         reads `Closes #<c>` (any GitHub closing keyword; `#n`, `<o/r>#n` or an issues URL of the same repo; not in a
         fence or a quote) from a MERGED PR's body (not merged, several, none: exit 5; --child picks one) and
         `Parent: #<p>` (any case, as typed; a link or bold form is refused) anywhere in the child's body (none, or two that differ: exit 5), ticks the parent's
@@ -256,6 +258,18 @@ def _parents(body: str) -> list[str]:
 
 
 def cmd_tick(a) -> int:
+    if a.no_pr:
+        child = a.child.lstrip("#")
+        if not child.isdigit():
+            print("tracker_post: --no-pr needs --child <n>", file=sys.stderr)
+            return 2
+        d = _view(child, a.repo, "state,body")
+        if d is None:
+            return 6
+        if str(d.get("state", "")).upper() != "CLOSED":
+            print(f"REFUSED: #{child} is not closed; close it first (the box follows a closed child)", file=sys.stderr)
+            return 5
+        return _tick_parent(a, child, d)
     p = _gh(["pr", "view", a.pr, "-R", a.repo, "--json", "body,state,mergedAt"])
     if p.returncode != 0:
         print(f"tracker_post: cannot read PR {a.pr}: {p.stderr.strip()}", file=sys.stderr)
@@ -282,6 +296,10 @@ def cmd_tick(a) -> int:
     d = _view(child, a.repo, "body")
     if d is None:
         return 6
+    return _tick_parent(a, child, d)
+
+
+def _tick_parent(a, child: str, d: dict) -> int:
     parents = _parents(str(d.get("body") or ""))
     if not parents:
         print(f"REFUSED: #{child} has no `Parent: #<n>` reference", file=sys.stderr)
@@ -344,10 +362,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--body-file", required=True)
     p.add_argument("--title-has", default="")
     p.add_argument("--for", dest="purpose", choices=("comment", "close"), default="comment")
-    t = sub.add_parser("tick", formatter_class=fmt, description="tick --repo <o/r> --pr <n>: ticks the parent's `- [ ] #<child>` line, the child from the PR body's `Closes #<n>`, the parent from the child's `Parent: #<n>` (any case, in prose; a link or bold form is refused). Exit 5 when the PR is not merged, has no Closes reference, the child has no (or two differing) Parent reference or no open matching box; exit 7 on a read-back difference; prints LAST CHILD when no open box is left and never closes the parent.")
+    t = sub.add_parser("tick", formatter_class=fmt, description="tick --repo <o/r> (--pr <n> | --child <n> --no-pr): ticks the parent's `- [ ] #<child>` line, the child from the PR body's `Closes #<n>`, the parent from the child's `Parent: #<n>` (any case, in prose; a link or bold form is refused). With --no-pr no PR is read and the child must be closed (else exit 5). Exit 5 when the PR is not merged, has no Closes reference, the child has no (or two differing) Parent reference or no open matching box; exit 7 on a read-back difference; prints LAST CHILD when no open box is left and never closes the parent.")
     t.add_argument("--repo", required=True)
-    t.add_argument("--pr", required=True)
-    t.add_argument("--child", default="", help="the child's number when the PR closes several")
+    tg = t.add_mutually_exclusive_group(required=True)
+    tg.add_argument("--pr", help="the merged PR whose `Closes #<n>` names the child")
+    tg.add_argument("--no-pr", action="store_true", help="a child with no delivering PR (won't do, cancelled, done "
+                    "without one): needs --child, which must be closed")
+    t.add_argument("--child", default="", help="the child's number when the PR closes several; required with --no-pr")
     e = sub.add_parser("edit", formatter_class=fmt, description="edit <key>: writes, reads back, exit 7 on a difference (the write may have applied: read the ticket before retrying), exit 6 when gh fails; exit 2 with no change asked; exit 4 on a tracker kind other than github.")
     e.add_argument("key")
     e.add_argument("--repo", required=True)

@@ -99,7 +99,7 @@ elif a[:2] == ["issue", "view"]:
     s["views"] = s.get("views", 0) + (a[2] == "50")
     if s.get("race") and a[2] == "50" and s["views"] == 2:
         s["bodies"]["50"] += "- [ ] #99 raced in\\n"
-    print(json.dumps({"body": s["bodies"][a[2]]}))
+    print(json.dumps({"body": s["bodies"][a[2]], "state": s.get("child_state", "CLOSED")}))
 elif a[:2] == ["issue", "edit"]:
     s["bodies"][a[2]] = open(a[a.index("--body-file") + 1]).read()
 json.dump(s, open(p, "w"))
@@ -148,6 +148,37 @@ class Tick(Base):
         rc, out, _ = self.run_tick()
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.bodies()["50"], "- [x] #12 this\n")
+
+    def run_no_pr(self, *extra):
+        return self.run_main("tick", "--repo", REPO, "--no-pr", *extra)
+
+    def test_no_pr_ticks_the_box_of_a_closed_child(self):
+        self.tick_state("", "- [ ] #11 a\n- [ ] #12 this\n")
+        rc, out, err = self.run_no_pr("--child", "12")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.bodies()["50"], "- [ ] #11 a\n- [x] #12 this\n")
+        self.assertFalse([c for c in self.calls() if c[:2] == ["pr", "view"]])
+
+    def test_no_pr_on_the_last_box_prints_last_child(self):
+        self.tick_state("", "- [x] #11 a\n- [ ] #12 this\n")
+        self.assertIn("LAST CHILD", self.run_no_pr("--child", "12")[1])
+
+    def test_no_pr_refuses_an_open_child(self):
+        self.tick_state("", "- [ ] #12 this\n")
+        s = json.loads(self.state.read_text())
+        s["child_state"] = "OPEN"
+        self.state.write_text(json.dumps(s))
+        rc, _, err = self.run_no_pr("--child", "12")
+        self.assertEqual(rc, 5)
+        self.assertIn("not closed", err)
+        self.assertFalse([c for c in self.calls() if c[:2] == ["issue", "edit"]])
+
+    def test_pr_and_no_pr_exclude_each_other_and_one_is_required(self):
+        self.tick_state("Closes #12\n", "- [ ] #12 this\n")
+        self.assertEqual(self.run_main("tick", "--repo", REPO, "--pr", "7", "--no-pr", "--child", "12")[0], 2)
+        self.assertEqual(self.run_main("tick", "--repo", REPO)[0], 2)
+        self.assertEqual(self.run_no_pr()[0], 2)
+        self.assertEqual(self.calls(), [])
 
     def test_a_lower_case_parent_reference_is_read(self):
         self.tick_state("Closes #12\n", "- [ ] #12 this\n", "parent: #50\n")

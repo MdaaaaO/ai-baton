@@ -343,7 +343,9 @@ skip a repeat, read an edit back.
         guard + check, then `SKIP duplicate <url>` when the login's last comment has the same body, else posts
         and prints the URL. `--for close` lets a closed ticket through, to post the outcome comment on a ticket a
         merged PR already closed; the duplicate skip still stops a second identical comment.
-  tick --repo <o/r> --pr <n> [--child <c>]
+  tick --repo <o/r> --pr <n> [--child <c>]   |   tick --repo <o/r> --child <c> --no-pr
+        (--no-pr: a child closed as won't-do or cancelled, or done with no delivering PR: no PR is read; the child
+        must be CLOSED, else exit 5; the Parent lookup and the box edit are the same.)
         reads `Closes #<c>` (any GitHub closing keyword; `#n`, `<o/r>#n` or an issues URL of the same repo; not in a
         fence or a quote) from a MERGED PR's body (not merged, several, none: exit 5; --child picks one) and
         `Parent: #<p>` (any case, as typed; a link or bold form is refused) anywhere in the child's body (none, or two that differ: exit 5), ticks the parent's
@@ -1087,7 +1089,8 @@ Usage:
       `not delivered — <why>` (an em dash, an en dash or a hyphen) or a pointer evidence_check.py accepts (`delivered in #<n>`, a URL, a commit, a
       `cmd` → `output`); a bare word after ` · ` is no evidence. Lines in a ``` or ~~~ fence are skipped. With `--key` a line
       qualified with another ticket's key is ignored, as `coverage --key` does. Prints `CLOSE: ok`, or exit 3 with `CLOSE: missing DW-<n>…` and one line per
-      `DW-<n>` line that carries no evidence after its ` · `.
+      `DW-<n>` line that carries no evidence after its ` · `. Exit 1: the ticket has no `DW-<n>` ids, so the
+      gate does not apply; exit 2: a bad call, an unreadable file or a malformed block.
 
 Exit codes: 0 ok (`coverage`: covered); 1 the ticket has no `DW-<n>` criteria (it predates the ids, including a
 `## Done when` block of plain checkboxes); 2 bad usage, an unreadable file, or a block that uses ids but is
@@ -1099,6 +1102,9 @@ positional arguments:
     parse               list the ticket's criteria
     coverage            which criteria a PR body covers
     close               check a close comment names every id with evidence
+                        (exit 0 ok · 1 the ticket has no DW ids, the gate does
+                        not apply · 2 bad call or unreadable file · 3 an id
+                        skipped or a line without evidence)
     probe               run each command check and report passing/failing
 
 options:

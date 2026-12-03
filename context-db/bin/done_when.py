@@ -43,7 +43,8 @@ Usage:
       `not delivered — <why>` (an em dash, an en dash or a hyphen) or a pointer evidence_check.py accepts (`delivered in #<n>`, a URL, a commit, a
       `cmd` → `output`); a bare word after ` · ` is no evidence. Lines in a ``` or ~~~ fence are skipped. With `--key` a line
       qualified with another ticket's key is ignored, as `coverage --key` does. Prints `CLOSE: ok`, or exit 3 with `CLOSE: missing DW-<n>…` and one line per
-      `DW-<n>` line that carries no evidence after its ` · `.
+      `DW-<n>` line that carries no evidence after its ` · `. Exit 1: the ticket has no `DW-<n>` ids, so the
+      gate does not apply; exit 2: a bad call, an unreadable file or a malformed block.
 
 Exit codes: 0 ok (`coverage`: covered); 1 the ticket has no `DW-<n>` criteria (it predates the ids, including a
 `## Done when` block of plain checkboxes); 2 bad usage, an unreadable file, or a block that uses ids but is
@@ -325,7 +326,7 @@ def _main(argv: list[str]) -> int:
     p_cov.add_argument("--body", required=True, help="the PR body file, or - for stdin")
     p_cov.add_argument("--key", help="this ticket's key as the body writes it (#654, KEY-123): a line qualified "
                        "`DW-<n> (<other key>) · …` is then ignored; without it every line counts")
-    p_close = sub.add_parser("close", help="check a close comment names every id with evidence")
+    p_close = sub.add_parser("close", help="check a close comment names every id with evidence (exit 0 ok · 1 the ticket has no DW ids, the gate does not apply · 2 bad call or unreadable file · 3 an id skipped or a line without evidence)")
     p_close.add_argument("--ticket", required=True, help="the ticket text, or - for stdin")
     p_close.add_argument("--comment", required=True, help="the close comment file, or - for stdin")
     p_close.add_argument("--key", help="this ticket's key as the comment writes it: a line qualified with "

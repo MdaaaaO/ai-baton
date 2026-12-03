@@ -408,6 +408,11 @@ class Close(unittest.TestCase):
         self.assertEqual(p.returncode, 3)
         self.assertIn("CLOSE: missing DW-2", p.stdout)
 
+    def test_a_ticket_with_no_ids_exits_1_and_a_missing_file_2(self):
+        p = self._run_key("## Done when\n\n- [ ] plain box\n", "DW-1 · delivered in #5\n")
+        self.assertEqual(p.returncode, 1)
+        self.assertEqual(run("close", "--ticket", "/nonexistent/t.md", "--comment", "/nonexistent/c.md").returncode, 2)
+
     def test_a_tilde_fenced_line_does_not_count(self):
         p = self._run("DW-1, DW-3 · delivered in #5\n~~~\nDW-2 · delivered in #826\n~~~\n")
         self.assertEqual(p.returncode, 3)
