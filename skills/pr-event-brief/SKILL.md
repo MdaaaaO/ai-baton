@@ -114,8 +114,8 @@ The main session performs `ACTION` directly only when standing go already covers
 Pick one ACTION: `RE-REQUEST-BOT` when a bot is configured, the head has no Assessment, **and** no
 unresolved thread is bot-authored (when a bot-authored thread is open, this rule does not fire — the
 existing FIX+PUSH / REPLY+RESOLVE rules below decide instead, exactly as they would for a human thread);
-`REPLY+RESOLVE` when unresolved threads are the only gate, never for a thread marked `(ours last)` whose opener has not
-approved since (the `WAIT` rule below decides it: that thread is `WAIT(<opener>)`, a second reply is not the action);
+`REPLY+RESOLVE` when unresolved threads are the only gate, never for a thread marked `(ours last)`: that thread is `RESOLVE`
+(its opener approved since, see below) or `WAIT(<opener>)`, a second reply is never the action;
 `REPLY` when `COMMENTS:` lists an unanswered top-level comment (answered with `reply.sh --comment`) and no gate above is the more urgent one; `UPDATE-BRANCH` when `mergeable_state` is `behind`; `MERGE`
 when `reviewDecision` APPROVED + zero unresolved threads + `clean`, **and** (bot configured: 🟢 on the
 head) or (`BOT: n/a`: no bot condition at all); `WAIT(<login>)` when a

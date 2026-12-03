@@ -37,7 +37,8 @@ case "$path" in
 esac
 case "$q" in
   *addPullRequestReviewThreadReply*) cp "$bodyfile" "$STUB_POSTED"; echo "https://example.test/o/r/pull/7#discussion_r1"; exit 0 ;;
-  *resolveReviewThread*) echo resolved >> "$STUB_LOG"; exit 0 ;;
+  *resolveReviewThread*) [ -n "${STUB_RESOLVE_FAIL:-}" ] && { echo "stub gh: simulated resolve failure" >&2; exit 1; }
+    echo resolved >> "$STUB_LOG"; exit 0 ;;
   *PullRequestReviewThread*) printf '%s\n%s\n' "$STUB_RESOLVED" "$STUB_LAST"; exit 0 ;;
 esac
 echo "stub gh: unhandled call" >&2; exit 9
@@ -66,7 +67,7 @@ class ReplyStub(unittest.TestCase):
         self.posted = self.tmp / "posted.txt"
 
     def run_reply(self, body: str | None, *, last: str = "reviewer", flags=(), session: bool = True,
-                  me: str = "tester", resolved: bool = False, comment: bool = False, issue_logins: str = "reviewer"):
+                  me: str | None = "tester", resolved: bool = False, comment: bool = False, issue_logins: str = "reviewer", extra_env: dict | None = None):
         (self.scratch / "session-name").unlink(missing_ok=True)
         if session:
             (self.scratch / "session-name").write_text("tester-1\n")
@@ -76,8 +77,12 @@ class ReplyStub(unittest.TestCase):
             CONTEXT_ROOT=str(self.tmp / "ws" / ".context"),
             STUB_LOG=str(self.log), STUB_POSTED=str(self.posted),
             STUB_RESOLVED="true" if resolved else "false", STUB_LAST=last, STUB_ISSUE_LOGINS=issue_logins,
-            PR_WATCH_SELF=me, KIT_SCRATCH=str(self.scratch), TMPDIR=str(self.tmp),
+            KIT_SCRATCH=str(self.scratch), TMPDIR=str(self.tmp),
         )
+        env.pop("PR_WATCH_SELF", None)
+        if me is not None:
+            env["PR_WATCH_SELF"] = me
+        env.update(extra_env or {})
         args = ["o/r", "7"]
         if body is not None:
             bodyf = self.tmp / "body.txt"
@@ -209,6 +214,37 @@ class ReplyStub(unittest.TestCase):
         r = self.run_reply(" ".join(["w"] * 61), comment=True)
         self.assertEqual(r.returncode, 1, r.stderr)
 
+    def test_comment_mode_skips_bot_comments_after_ours(self):
+        r = self.run_reply("Fixed in abc1234.", comment=True, issue_logins="reviewer\ntester\nsomebot[bot]")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertFalse(self.posted.exists())
+
+    def test_comment_mode_skips_configured_bots_after_ours(self):
+        (self.tmp / "ws" / ".context" / "reference" / "env" / "config.json").write_text(json.dumps({
+            "github": {"review_bot": "rbot", "sandbox_token_prefix": "", "bots": ["ci-helper"]},
+            "tracker": {"repos": ["o/r"]}}))
+        r = self.run_reply("Fixed in abc1234.", comment=True, issue_logins="tester\nCI-Helper\nrbot")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        r = self.run_reply("Fixed in abc1234.", comment=True, issue_logins="tester\nsomeone")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_failed_resolve_says_posted_and_exits_2_with_url(self):
+        r = self.run_reply("Fixed in abc1234.", flags=("--resolve",), extra_env={"STUB_RESOLVE_FAIL": "1"})
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("posted, but resolve failed", r.stderr)
+        self.assertIn("discussion_r1", r.stdout)
+        self.assertTrue(self.posted.exists())
+
+    def test_resolve_only_needs_no_identity(self):
+        r = self.run_reply(None, last="tester", flags=("--resolve-only",), me=None)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("api user", self.calls())
+
+    def test_resolve_only_on_resolved_thread_says_so_on_stderr(self):
+        r = self.run_reply(None, flags=("--resolve-only",), resolved=True)
+        self.assertIn("already resolved", r.stderr)
+        self.assertEqual(r.stdout, "")
+
 
 class BriefTemplate(unittest.TestCase):
     def setUp(self):
@@ -221,6 +257,9 @@ class BriefTemplate(unittest.TestCase):
 
     def test_comments_line_in_template(self):
         self.assertRegex(self.template, r"(?m)^COMMENTS: ")
+
+    def test_reply_resolve_never_for_ours_last(self):
+        self.assertRegex(self.text, r"REPLY\+RESOLVE` when unresolved threads are the only gate, never for a thread marked `\(ours last\)`: that thread is `RESOLVE`")
 
     def test_resolve_action_for_approved_ours_last(self):
         action = next(l for l in self.template.splitlines() if l.startswith("ACTION:"))

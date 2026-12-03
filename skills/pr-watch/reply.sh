@@ -15,6 +15,8 @@
 # Exit 0 = done (posted, and resolved when asked); 1 = refused by a rule above (hits of public-text-check included);
 #   2 = usage, unreadable body, unresolvable identity or footer, a failed gh call, public-text-check failing to run
 #   for a reason other than exit 3; 3 = public-text-check could not load the env store (nothing posted).
+#   Nothing is posted on a non-zero exit EXCEPT exit 2 after --resolve: the reply is then already posted (its URL is on
+#   stdout, the message says "posted, but resolve failed") and only the resolve failed — never post it again.
 set -u
 usage() { echo "usage: reply.sh <o/r> <pr> <thread-id> <body-file> [--resolve] [--again] | <o/r> <pr> <thread-id> --resolve-only | <o/r> <pr> --comment <body-file> [--again]" >&2; exit 2; }
 [ $# -ge 4 ] || usage
@@ -49,21 +51,38 @@ if [ $mode != resolve ]; then
   fi
 fi
 
-# 2. Identity.
-if [ -n "${PR_WATCH_SELF:-}" ]; then me=$PR_WATCH_SELF
-elif [ -n "${WORKSPACE_GITHUB_LOGIN:-}" ]; then me=$WORKSPACE_GITHUB_LOGIN
-else
-  me=$(gh api user --jq .login 2>"$ERRF") || { echo "reply.sh: cannot resolve our GitHub login ($(head -1 "$ERRF")) — set PR_WATCH_SELF" >&2; exit 2; }
-  [ -n "$me" ] || { echo "reply.sh: empty GitHub login — set PR_WATCH_SELF" >&2; exit 2; }
+# 2. Identity (not needed to resolve only).
+if [ $mode != resolve ]; then
+  if [ -n "${PR_WATCH_SELF:-}" ]; then me=$PR_WATCH_SELF
+  elif [ -n "${WORKSPACE_GITHUB_LOGIN:-}" ]; then me=$WORKSPACE_GITHUB_LOGIN
+  else
+    me=$(gh api user --jq .login 2>"$ERRF") || { echo "reply.sh: cannot resolve our GitHub login ($(head -1 "$ERRF")) — set PR_WATCH_SELF" >&2; exit 2; }
+    [ -n "$me" ] || { echo "reply.sh: empty GitHub login — set PR_WATCH_SELF" >&2; exit 2; }
+  fi
+  me=$(norm "$me")
 fi
-me=$(norm "$me")
 
 # 3. The last comment (and, for a thread, whether it is resolved).
 isres=false
 if [ $mode = comment ]; then
   gh api "repos/$R/issues/$PR/comments?per_page=100" --paginate --jq '.[] | (.user.login // "")' >"$FINAL" 2>"$ERRF"; rc=$?
   if [ "$rc" -ne 0 ]; then echo "reply.sh: reading $R#$PR comments failed (exit $rc): $(head -1 "$ERRF")" >&2; exit 2; fi
-  last=$(tail -n 1 "$FINAL")
+  # Bots comment after us (review bot, CI, coverage): skip them, or a bot line would hide that our comment is the last.
+  botnames=$(python3 "$KIT/context-db/bin/kit_profile.py" get github.bots 2>"$ERRF"); rc=$?
+  if [ $rc -ne 0 ]; then echo "reply.sh: cannot read github.bots (exit $rc): $(head -1 "$ERRF")" >&2; exit 2; fi
+  rbot=${PR_WATCH_BOT_LOGIN:-}
+  if [ -z "$rbot" ]; then
+    rbot=$(python3 "$KIT/context-db/bin/kit_profile.py" get github.review_bot 2>"$ERRF"); rc=$?
+    if [ $rc -ne 0 ]; then echo "reply.sh: cannot read github.review_bot (exit $rc): $(head -1 "$ERRF")" >&2; exit 2; fi
+  fi
+  botlist=$(printf '%s\n' "$rbot" | tr -d '"'; printf '%s' "$botnames" | tr -d '[]" ' | tr ',' '\n')
+  last=""
+  while IFS= read -r l; do
+    n=$(norm "$l")
+    case "$(printf '%s' "$l" | tr '[:upper:]' '[:lower:]')" in *\[bot\]) continue ;; esac
+    [ -n "$n" ] && printf '%s\n' "$botlist" | tr '[:upper:]' '[:lower:]' | sed 's/\[bot\]$//' | grep -qxF -- "$n" && continue
+    last=$l
+  done <"$FINAL"
   where="$R#$PR"
 else
   Q='query($t:ID!){node(id:$t){... on PullRequestReviewThread{isResolved last:comments(last:1){nodes{author{login}}}}}}'
@@ -74,7 +93,7 @@ else
   [ "$isres" = true ] || [ "$isres" = false ] || { echo "reply.sh: $TID is not a review thread" >&2; exit 2; }
 fi
 if [ $mode = resolve ]; then
-  [ "$isres" = true ] && { echo "reply.sh: $TID is already resolved"; exit 0; }
+  [ "$isres" = true ] && { echo "reply.sh: $TID is already resolved" >&2; exit 0; }
 else
   if [ "$isres" = true ]; then echo "reply.sh: refused — $where is already resolved" >&2; exit 1; fi
   if [ -n "$last" ] && [ "$(norm "$last")" = "$me" ] && [ $again -eq 0 ]; then
@@ -106,6 +125,6 @@ if [ $mode != resolve ]; then
 fi
 if [ $resolve -eq 1 ] || [ $mode = resolve ]; then
   RM='mutation($t:ID!){resolveReviewThread(input:{threadId:$t}){thread{isResolved}}}'
-  gh api graphql -f query="$RM" -f t="$TID" >/dev/null 2>"$ERRF" || { echo "reply.sh: resolve failed: $(head -1 "$ERRF")" >&2; exit 2; }
+  gh api graphql -f query="$RM" -f t="$TID" >/dev/null 2>"$ERRF" || { echo "reply.sh: posted, but resolve failed: $(head -1 "$ERRF")" >&2; exit 2; }
 fi
 exit 0
