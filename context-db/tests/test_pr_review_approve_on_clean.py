@@ -324,7 +324,197 @@ class ApproveOnClean(unittest.TestCase):
             with self.subTest(conclusion=conclusion, status=status):
                 checks = {"check_runs": [{"name": "lint", "status": "completed", "conclusion": "success"},
                                          {"name": "tests", "status": status, "conclusion": conclusion}]}
-                self.assertRefused(self.run_cmd("preview", self.env(checks=checks)), "checks not green: tests")
+                r = self.run_cmd("preview", self.env(checks=checks))
+                self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+                self.assertIn("checks not green: tests", r.stderr)
+                self.assertFalse(self.post.exists(), "a refused review must never be POSTed")
+                self.ledger_path().unlink(missing_ok=True)
+
+    def ledger_path(self) -> Path:
+        return self.state_dir / "ledger.jsonl"
+
+    # --- #776: the value's shape, and clean_pending ---
+
+    def test_a_bogus_approve_on_clean_exits_2_and_names_the_key(self):
+        for value in ("bogus", 7, ["live"], {"mode": "bogus"}, {"enabled": True, "mode": 3}):
+            with self.subTest(value=value):
+                self.config(value)
+                r = self.run_cmd("preview", self.env())
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("auto_comment.approve_on_clean", r.stderr)
+                self.assertFalse(self.post.exists())
+
+    def test_an_object_with_mode_live_behaves_as_live(self):
+        self.config({"mode": "live", "note": "post by hand"})
+        r = self.submit(self.env())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(self.post.read_text())["event"], "APPROVE")
+        self.assertEqual([x["status"] for x in self.ledger()], ["auto_approved_clean"])
+
+    def test_an_object_with_mode_off_or_no_mode_stays_off(self):
+        for value in ({"mode": "off"}, {}):
+            with self.subTest(value=value):
+                self.config(value)
+                self.assertRefused(self.run_cmd("preview", self.env()), "approve_on_clean", "'off'")
+
+    PENDING = {"check_runs": [{"name": "lint", "status": "completed", "conclusion": "success"},
+                              {"name": "tests", "status": "in_progress", "conclusion": None}]}
+
+    def pending_env(self, state="unstable", **kw):
+        return self.env(checks=kw.pop("checks", self.PENDING), pr=pr_json(mergeable_state=state), **kw)
+
+    def submit_refused(self, env, **kw):
+        """The runner's second step after a preview refusal: the submit line refuses at the same gate."""
+        return self.run_cmd("submit", env, extra=("--confirm", "pending"), **kw)
+
+    def seed_pending(self, ts):
+        with self.ledger_path().open("a") as f:
+            f.write(json.dumps({"repo": REPO, "pr": int(PR), "head": HEAD, "status": "clean_pending", "ts": ts,
+                                "event": "APPROVE", "reason": "seed"}) + "\n")
+
+    def test_pending_checks_ledger_clean_pending_and_the_next_tick_approves(self):
+        self.config("live")
+        for state in ("unstable", "blocked"):  # what GitHub reports while checks run
+            with self.subTest(state=state):
+                self.ledger_path().unlink(missing_ok=True)
+                for _ in range(2):  # a second refusal on the same head adds no second row
+                    r = self.run_cmd("preview", self.pending_env(state))
+                    self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+                    self.assertIn("clean_pending", r.stderr)
+                    self.assertEqual(self.ledger(), [], "preview must write nothing")
+                for _ in range(2):
+                    r = self.submit_refused(self.pending_env(state))
+                    self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+                self.assertEqual([(x["status"], x["head"]) for x in self.ledger()], [("clean_pending", HEAD)])
+                self.assertFalse(self.post.exists())
+        self.ledger_path().unlink(missing_ok=True)
+        self.assertEqual(self.submit_refused(self.pending_env()).returncode, 8)
+        r = self.submit(self.env())  # next tick: the checks settled, same head, no new runner
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([x["status"] for x in self.ledger()], ["clean_pending", "auto_approved_clean"])
+
+    def test_a_required_check_not_reported_yet_is_pending_too(self):
+        self.config("live")
+        checks = {"check_runs": [{"name": "tests", "status": "completed", "conclusion": "success"}]}
+        self.assertEqual(self.submit_refused(self.env(checks=checks, pr=pr_json(mergeable_state="blocked"))).returncode, 8)
+        self.assertEqual([x["status"] for x in self.ledger()], ["clean_pending"])
+
+    def test_a_blocked_that_pending_checks_do_not_explain_is_permanent(self):
+        self.config("live")
+        for label, kw in (("green checks, blocked", {"checks": GREEN_CHECKS}),
+                          ("conflict", {"state": "dirty"}), ("behind", {"state": "behind"}),
+                          ("red beside pending", {"checks": {"check_runs": [
+                              {"name": "lint", "status": "completed", "conclusion": "failure"},
+                              {"name": "tests", "status": "in_progress", "conclusion": None}]}})):
+            with self.subTest(label):
+                kw = dict(kw); state = kw.pop("state", "blocked")
+                r = self.submit_refused(self.pending_env(state, **kw))
+                self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+                self.assertNotIn("clean_pending", r.stderr)
+                self.assertEqual(self.ledger(), [])
+
+    def test_a_young_first_row_retries_an_old_one_takes_the_permanent_path(self):
+        self.config("live")
+        from datetime import datetime, timedelta, timezone
+        fmt = "%Y-%m-%dT%H:%M:%SZ"
+        self.seed_pending((datetime.now(timezone.utc) - timedelta(hours=2)).strftime(fmt))
+        r = self.run_cmd("preview", self.pending_env())
+        self.assertIn("clean_pending", r.stderr)  # young: retry
+        self.ledger_path().unlink()
+        self.seed_pending((datetime.now(timezone.utc) - timedelta(hours=7)).strftime(fmt))
+        for cmd in ("preview", "submit"):
+            r = self.run_cmd(cmd, self.pending_env(), extra=("--confirm", "pending") if cmd == "submit" else ())
+            self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+            self.assertIn("checks still pending after 6h", r.stderr)
+            self.assertNotIn("(clean_pending", r.stderr)
+        self.assertEqual(len(self.ledger()), 1, "no further clean_pending row after the bound")
+        # the permanent path: the one-line COMMENT goes out, once
+        r = self.submit(self.pending_env(), event="COMMENT", triage=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([x["status"] for x in self.ledger()], ["clean_pending", "auto_commented"])
+
+    def test_an_unreadable_ledger_fails_toward_the_bound(self):
+        self.config("live")
+        self.ledger_path().write_text("{broken line\n")
+        before = self.ledger_path().read_text()
+        for cmd in ("preview", "submit"):
+            r = self.run_cmd(cmd, self.pending_env(), extra=("--confirm", "pending") if cmd == "submit" else ())
+            self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+            self.assertIn("ledger is unreadable", r.stderr)
+            self.assertNotIn("(clean_pending", r.stderr)
+        self.assertEqual(self.ledger_path().read_text(), before, "nothing is appended to an unreadable ledger")
+
+    def test_the_window_is_a_config_key(self):
+        from datetime import datetime, timedelta, timezone
+        self.config("live")
+        cfg = json.loads((self.state_dir / "config.json").read_text())
+        cfg["auto_comment"]["approve_pending_hours"] = 1
+        (self.state_dir / "config.json").write_text(json.dumps(cfg))
+        self.seed_pending((datetime.now(timezone.utc) - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.assertIn("checks still pending after 1h", self.run_cmd("preview", self.pending_env()).stderr)
+
+    def test_shadow_never_approves_and_never_writes_clean_pending(self):
+        for value in ("shadow", {"mode": "shadow"}):
+            with self.subTest(value=value):
+                self.config(value)
+                self.ledger_path().unlink(missing_ok=True)
+                r = self.run_cmd("preview", self.pending_env(), event="APPROVE")
+                self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+                r = self.submit_refused(self.pending_env(), event="APPROVE")
+                self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+                r = self.submit(self.pending_env(), event="COMMENT")  # the shadow COMMENT, gate evaluated beside it
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(json.loads(self.post.read_text())["event"], "COMMENT")
+                self.assertNotIn("clean_pending", [x["status"] for x in self.ledger()])
+                self.assertNotIn("auto_approved_clean", [x["status"] for x in self.ledger()])
+                self.post.unlink(missing_ok=True)
+                shutil.rmtree(self.state_dir / ".submitted", ignore_errors=True)
+
+    def test_an_object_with_an_unknown_mode_exits_2_like_a_bogus_string(self):
+        self.config({"mode": "sometimes"})
+        r = self.run_cmd("preview", self.env())
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("auto_comment.approve_on_clean", r.stderr)
+        self.assertIn("config error", r.stderr)
+
+    def test_null_and_false_read_as_off_like_an_absent_key(self):
+        for value in (None, False, {"mode": None}, {"mode": False}):
+            with self.subTest(value=value):
+                self.config(value)
+                self.assertRefused(self.run_cmd("preview", self.env()), "approve_on_clean", "'off'")
+
+    def test_a_bogus_value_does_not_refuse_a_run_that_never_reads_it(self):
+        self.config("bogus")
+        r = self.run_cmd("preview", self.env(), event="COMMENT", triage=False, extra=())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)  # --auto-comment COMMENT reads it only under --triage
+        req = self.tmp / "req.json"
+        req.write_text(json.dumps({"event": "COMMENT", "body": "Checked: nothing.", "comments": []}))
+        manual = subprocess.run(["bash", str(SUBMIT), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD, "--request", str(req)],
+                                env=self.env(), capture_output=True, text=True, timeout=60)
+        self.assertEqual(manual.returncode, 0, manual.stdout + manual.stderr)
+        self.assertNotIn("approve_on_clean", manual.stderr)
+
+    def test_preview_writes_no_ledger_row_on_any_refusal(self):
+        self.config("live")
+        r = self.run_cmd("preview", self.env(checks=self.PENDING))  # mergeable_state clean: the only reason is the pending check
+        self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+        self.assertFalse(self.ledger_path().exists() and self.ledger_path().read_text().strip())
+
+    def test_a_red_check_or_a_second_reason_is_a_permanent_refusal(self):
+        self.config("live")
+        red = {"check_runs": [{"name": "lint", "status": "completed", "conclusion": "failure"},
+                              {"name": "tests", "status": "in_progress", "conclusion": None}]}
+        pending = {"check_runs": [{"name": "lint", "status": "completed", "conclusion": "success"},
+                                  {"name": "tests", "status": "in_progress", "conclusion": None}]}
+        no_dismiss = {"required_status_checks": PROTECTION["required_status_checks"],
+                      "required_pull_request_reviews": {"dismiss_stale_reviews": False}}
+        for label, kw in (("red", {"checks": red}), ("dismiss off", {"checks": pending, "protection": no_dismiss})):
+            with self.subTest(label):
+                kw = dict(kw); kw["state"] = "unstable"
+                state = kw.pop("state"); r = self.submit_refused(self.pending_env(state, **kw))
+                self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+                self.assertNotIn("clean_pending", r.stderr)
+                self.assertEqual(self.ledger(), [])
 
     def test_a_skipped_or_neutral_required_check_is_not_green(self):
         self.config("live")
@@ -337,7 +527,11 @@ class ApproveOnClean(unittest.TestCase):
     def test_refuses_a_required_check_not_reported_yet(self):
         self.config("live")
         prot = {**PROTECTION, "required_status_checks": {"contexts": ["lint", "e2e"], "checks": []}}
-        self.assertRefused(self.run_cmd("preview", self.env(protection=prot)), "e2e not reported yet")
+        r = self.run_cmd("preview", self.env(protection=prot))
+        self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+        self.assertIn("e2e not reported yet", r.stderr)
+        self.assertFalse(self.post.exists())
+        self.assertEqual(self.ledger(), [])  # preview writes nothing
 
     def test_refuses_when_the_head_has_no_check_runs(self):
         self.config("live")

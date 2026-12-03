@@ -1521,6 +1521,37 @@ def pr_review_example_edited(example: Path | None = None) -> list[str]:
     return edited + [k for k in PR_REVIEW_FACT_KEYS if pr_review_key(cfg, k) is not None]
 
 
+# config enums a pr-review config.json holds: dotted key -> allowed values (`approve_on_clean` may also be an object
+# whose `.mode` is one of them). A value outside the set made a gate stay off with no warning (#776).
+PR_REVIEW_ENUMS = {
+    "auto_approve.mode": ("off", "shadow", "live"),
+    "auto_comment.mode": ("off", "shadow", "live"),
+    "auto_comment.approve_on_clean": ("off", "shadow", "live"),
+    "auto_comment.on_stop": ("hold", "comment", "request_changes"),
+}
+
+
+def config_enum_errors(cfg: dict) -> list[str]:
+    """One line per enum key of a pr-review config whose value is outside its allowed set (an absent key is fine).
+    Lint and `submit-review.sh` agree: null and false read as off (jq's `//`), `approve_on_clean` may be an object
+    whose `.mode` is read the same way. The retry window `auto_comment.approve_pending_hours` must be a positive number."""
+    out = []
+    for key, allowed in PR_REVIEW_ENUMS.items():
+        val = pr_review_key(cfg, key)
+        if key.endswith("approve_on_clean") and isinstance(val, dict):
+            val = val.get("mode")
+        if (val is None or val is False) and "off" in allowed:
+            continue  # absent, null or false: the script's `// "off"`
+        if val is None:
+            continue
+        if not isinstance(val, str) or val not in allowed:
+            out.append(f"`{key}` is {json.dumps(val)} — must be one of {', '.join(allowed)}")
+    hrs = pr_review_key(cfg, "auto_comment.approve_pending_hours")
+    if hrs is not None and (isinstance(hrs, bool) or not isinstance(hrs, (int, float)) or hrs <= 0):
+        out.append(f"`auto_comment.approve_pending_hours` is {json.dumps(hrs)} — must be a positive number (hours)")
+    return out
+
+
 # keys a pr-review config.json no longer carries (#48): the scripts read them through `kit_profile.py review-facts`
 # (the login from identity, the rest from github.* in the store) — a value left in the file is ignored
 PR_REVIEW_FACT_KEYS = ("login", "owner", "bots", "auto_approve.owner_teams")
@@ -1682,6 +1713,35 @@ def repo_skills_wiring(r: Report, ws: Path | None = None) -> None:
             r.add(OK, "machine", f"repo skills: {total - len(waiting)} of {total} linked into `.claude/skills`")
 
 
+def pr_review_config_check(r: Report) -> None:
+    """Section 4: the workspace pr-review config — fact keys left in it, unresolved facts, sweep_repos, enum values (ERR)."""
+    prc = ctx() / "state" / "pr-review" / "config.json"
+    org = kit_profile.get("github.org") or ""
+    if prc.is_file():
+        try:
+            c = json.loads(prc.read_text(encoding="utf-8"))
+            stale = [k for k in PR_REVIEW_FACT_KEYS if pr_review_key(c, k) is not None]
+            if stale:
+                r.add(WARN, "machine", f"`.context/state/pr-review/config.json` still carries {', '.join(f'`{k}`' for k in stale)} — "
+                      "ignored: the scripts read the login, `github.org`, `github.bots` and `github.owner_teams` through "
+                      "`kit_profile.py review-facts`; move a value the store lacks there, then delete the key")
+            enum_bad = config_enum_errors(c) if isinstance(c, dict) else []
+            for line in enum_bad:
+                r.add(ERR, "machine", f"pr-review config: unknown enum value: {line}")
+            missing = kit_profile.review_facts_missing(kit_profile.review_facts(), ["login", "owner"])
+            for line in missing:
+                r.add(WARN, "machine", f"pr-review: {line}")
+            bad = [x for x in c.get("sweep_repos", []) if org and not x.startswith(org + "/")]
+            if bad:
+                r.add(WARN, "machine", f"pr-review config `sweep_repos` outside `{org}/`: {', '.join(bad)}")
+            if not stale and not missing and not bad and not enum_bad:
+                r.add(OK, "machine", f"pr-review config holds tuning only; its facts resolve (`owner` = `{org}`)")
+        except json.JSONDecodeError:
+            r.add(ERR, "machine", "`.context/state/pr-review/config.json` is not valid JSON")
+    else:
+        r.add(WARN, "machine", "`.context/state/pr-review/config.json` missing — `sh $BATON/setup.sh` seeds it")
+
+
 def sec_machine(r: Report) -> str:
     r.h("4 · This machine — wiring")
     envname = kit_profile.name()
@@ -1753,28 +1813,7 @@ def sec_machine(r: Report) -> str:
         r.add(OK, "machine", "harness memory dir → `.context/memory` symlink")
     else:
         r.add(WARN, "machine", "harness memory dir is not a symlink to `.context/memory` — `sh $BATON/setup.sh`")
-    prc = ctx() / "state" / "pr-review" / "config.json"
-    org = kit_profile.get("github.org") or ""
-    if prc.is_file():
-        try:
-            c = json.loads(prc.read_text(encoding="utf-8"))
-            stale = [k for k in PR_REVIEW_FACT_KEYS if pr_review_key(c, k) is not None]
-            if stale:
-                r.add(WARN, "machine", f"`.context/state/pr-review/config.json` still carries {', '.join(f'`{k}`' for k in stale)} — "
-                      "ignored: the scripts read the login, `github.org`, `github.bots` and `github.owner_teams` through "
-                      "`kit_profile.py review-facts`; move a value the store lacks there, then delete the key")
-            missing = kit_profile.review_facts_missing(kit_profile.review_facts(), ["login", "owner"])
-            for line in missing:
-                r.add(WARN, "machine", f"pr-review: {line}")
-            bad = [x for x in c.get("sweep_repos", []) if org and not x.startswith(org + "/")]
-            if bad:
-                r.add(WARN, "machine", f"pr-review config `sweep_repos` outside `{org}/`: {', '.join(bad)}")
-            if not stale and not missing and not bad:
-                r.add(OK, "machine", f"pr-review config holds tuning only; its facts resolve (`owner` = `{org}`)")
-        except json.JSONDecodeError:
-            r.add(ERR, "machine", "`.context/state/pr-review/config.json` is not valid JSON")
-    else:
-        r.add(WARN, "machine", "`.context/state/pr-review/config.json` missing — `sh $BATON/setup.sh` seeds it")
+    pr_review_config_check(r)
     edited = pr_review_example_edited()
     if edited:
         r.add(WARN, "machine", f"`pr-review/config.example.json` {', '.join(edited)} no longer look(s) like the "
@@ -2229,7 +2268,25 @@ def main() -> int:
                     help="with --archive-logs: leave the N newest unarchived logs alone (default 1; today's log always stays)")
     ap.add_argument("--ci", action="store_true", help="CI mode: leak scan + env-store config only, against the checkout and the blank "
                                                        "store CI builds; nothing under .context/ is written; exit 2 on an error or a leak hit, else 0")
+    ap.add_argument("--lint-config", action="store_true",
+                    help="lint the pr-review config's enums (auto_approve.mode, auto_comment.mode, approve_on_clean, on_stop): "
+                         "and the retry window approve_pending_hours: one line per bad value and exit 2, else exit 0 "
+                         "(no config at all: a 'no config' line, exit 0)")
     a = ap.parse_args()
+    if a.lint_config:
+        prc = ctx() / "state" / "pr-review" / "config.json"
+        if not prc.is_file():
+            print(f"no pr-review config at {rel(prc)} — nothing to lint")
+            return 0
+        try:
+            found = config_enum_errors(json.loads(prc.read_text(encoding="utf-8")))
+        except (OSError, json.JSONDecodeError) as e:
+            print(f"kit-health: cannot read {rel(prc)} ({type(e).__name__})", file=sys.stderr)
+            return 2
+        for line in found:
+            print(f"unknown enum value: {line}")
+        print("pr-review config enums: " + ("RED" if found else "ok"))
+        return 2 if found else 0
     if a.sweep_scratch:
         try:
             gone, failed = sweep_scratch(grace=a.grace_seconds)
