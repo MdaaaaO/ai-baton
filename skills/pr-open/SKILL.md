@@ -20,12 +20,10 @@ environment has Slack (`systems.slack`); everything else holds in every environm
 
 0. **Sizing, then branch & push.** When the PR opens against a ticket that was never sized (an umbrella/epic
    ticket that predates `ticket-open`, or one no `ticket-pickup` ran on), size it once before it is built — the
-   same read/verify/decide/write-back as `ticket-pickup` §§ 1–4: `python3 $BATON/context-db/bin/sizing.py parse
-   --body <body file> --comments <comments file>` (the body's line wins; the comments count only when the body
-   has none). Exit 0 → honour the line as read. Exit 1/2 (no line, or malformed) → size it from
-   `docs/delegation.md` § Sizing and write `sizing.py format <model> "<delegate|main session>" "<reason>"` into
-   the ticket body (`tracker_post.py edit <n> --repo <repo> --body-file <file>`; Jira: `tracker.mcp_tools.edit`),
-   not as a comment. `delegate` → a worker builds per `docs/delegation.md` § The
+   same read/verify/decide/write-back as `ticket-pickup` §§ 1–4: `python3 $BATON/context-db/bin/sizing.py parse --body
+   <body file> --comments <comments file>` (the body's line wins). Exit 0 → honour it. Exit 1/2 → size it from
+   `docs/delegation.md` § Sizing and write `sizing.py format <model> "<delegate|main session>" "<reason>"` into the
+   body, not a comment (`tracker_post.py edit --body-file`; Jira `tracker.mcp_tools.edit`). `delegate` → a worker builds per `docs/delegation.md` § The
    worker brief and this session reviews the diff and opens the PR; `main session` → build here. No ticket → say
    so and continue.
 
