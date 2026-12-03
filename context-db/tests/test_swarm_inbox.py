@@ -265,6 +265,16 @@ class Chat(Case):
         got = self.out("normalize", stdin=json.dumps([{"kind": "draft-gone", "scope": "674", "src": "user", "ref": "D9", "gist": "deleted"}]))
         self.assertIn("ITEM draft-gone 674", got)
 
+    def test_chat_reads_an_old_per_key_draft_file(self):
+        """An open draft a running swarm recorded in the old file still shows in `chat <key>`."""
+        self.config(systems={"slack": True})
+        self.dir.mkdir(parents=True)
+        (self.dir / "drafts.ndjson").write_text(
+            '{"event": "open", "draft_id": "OLD1", "channel": "C1", "thread_ts": "1.2", "gist": "digest", "at": "2026-11-01T00:00:00Z"}\n',
+            encoding="utf-8")
+        got = self.out("chat", KEY)
+        self.assertIn("draft=OLD1 channel=C1 thread=1.2 at=2026-11-01T00:00:00Z", got)
+
     def test_draft_gone_needs_the_users_word(self):
         """DW-3: a chat read cannot show an unsent draft gone, so `normalize` refuses it without src=user."""
         p = self.run_cli("normalize", stdin=json.dumps([{"kind": "draft-gone", "scope": "674", "src": "chat", "ref": "D9", "gist": "gone"}]))

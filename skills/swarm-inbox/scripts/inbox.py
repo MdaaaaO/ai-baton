@@ -247,13 +247,15 @@ def cmd_normalize(a) -> int:
 
 def cmd_draft_add(a) -> int:
     written, did = drafts.add(a.channel, a.thread, a.draft_id, a.gist, a.to, a.about, a.key, a.session)
-    print(f"draft {did} recorded" if written else f"exists {did}")
+    print(f"draft {did} recorded" if written else (did if did.startswith("id ") else f"exists {did}"))
     return 0
 
 
 def cmd_draft_close(a) -> int:
     if drafts.close(a.draft_id, a.outcome, a.key):
         print(f"draft {a.draft_id} closed: {a.outcome}")
+    elif any(d["draft_id"] == a.draft_id and d.get("key") != a.key for d in drafts.open_drafts()):
+        print(f"no change: draft {a.draft_id} is open under another key")
     else:
         print(f"no change: draft {a.draft_id} is not open")
     return 0
@@ -303,7 +305,7 @@ def main(argv: list[str]) -> int:
     a = p.parse_args(argv)
     try:
         return a.fn(a)
-    except (swarm_msg.MsgError, swarm.SwarmError, drafts.DraftsError) as e:
+    except (swarm_msg.MsgError, swarm.SwarmError, drafts.DraftsError, OSError) as e:
         print(f"inbox: {e}", file=sys.stderr)
         return 2
 

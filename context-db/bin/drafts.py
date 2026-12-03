@@ -15,7 +15,11 @@ Usage:
   drafts.py close <draft-id> --outcome sent|sent-edited|gone [--key <key>]
       Records the outcome; `no change` when the draft is not open (or belongs to another key).
 
-Exit codes: 0 ok (also `none`, `NO-DRAFTS`, `no change`, `exists`); 2 bad usage or an unreadable ledger file. Stdlib only.
+Old swarm ledgers (`state/swarm/<key>/drafts.ndjson`, `thread_ts` / `at` fields) are imported into the ledger once, by the
+first `add`, `open` or `asked` that finds one (the old file is renamed `drafts.ndjson.imported`). A line that is not a record is
+skipped with a warning on stderr; to drop it, delete that line from the ledger file.
+
+Exit codes: 0 ok (also `none`, `NO-DRAFTS`, `no change`, `exists`); 2 bad usage, an empty --to/--about, or a ledger file that cannot be read or written. Stdlib only.
 """
 from __future__ import annotations
 import argparse
@@ -61,15 +65,48 @@ def read_records() -> list[dict]:
         try:
             rec = json.loads(raw)
         except ValueError as e:
-            raise DraftsError(f"{path} line {n} is not a record: {e}") from e
+            print(f"drafts: skipped {path} line {n}: not a record ({e})", file=sys.stderr)
+            continue
         if not isinstance(rec, dict):
-            raise DraftsError(f"{path} line {n} is not a record object")
+            print(f"drafts: skipped {path} line {n}: not a record object", file=sys.stderr)
+            continue
         out.append(rec)
     return out
 
 
-def drafts() -> list[dict]:
+def import_old() -> None:
+    """One-time import of `state/swarm/<key>/drafts.ndjson` (the old per-key file: `thread_ts`, `at`) into the ledger."""
+    base = profile.context_root() / "state" / "swarm"
+    if not base.is_dir():
+        return
+    for old in sorted(base.glob("*/drafts.ndjson")):
+        key = old.parent.name
+        with fsutil.locked(str(ledger_path())):
+            if not old.is_file():
+                continue
+            recs = []
+            for raw in old.read_text(encoding="utf-8").split("\n"):
+                try:
+                    r = json.loads(raw) if raw.strip() else None
+                except ValueError:
+                    r = None
+                if isinstance(r, dict):
+                    recs.append(r)
+            known = {r.get("draft_id") for r in read_records() if r.get("event") == "open"}
+            for r in recs:
+                if r.get("event") == "open" and r.get("draft_id") and r["draft_id"] not in known:
+                    _append({"event": "open", "draft_id": r["draft_id"], "channel": r.get("channel", ""),
+                             "thread": r.get("thread_ts") or "", "gist": r.get("gist", ""), "to": "", "about": "",
+                             "key": key, "session": "", "created": r.get("at", ""), "outcome": None})
+                elif r.get("event") == "close" and r.get("draft_id"):
+                    _append({"event": "close", "draft_id": r["draft_id"], "outcome": r.get("outcome"), "at": r.get("at", "")})
+            old.rename(old.with_name("drafts.ndjson.imported"))
+
+
+def drafts(migrate: bool = True) -> list[dict]:
     """Every draft, in creation order, with `outcome` None while it is open."""
+    if migrate:
+        import_old()
     by_id: dict[str, dict] = {}
     for r in read_records():
         if r.get("event") == "open" and r.get("draft_id"):
@@ -79,8 +116,8 @@ def drafts() -> list[dict]:
     return list(by_id.values())
 
 
-def open_drafts(key: str | None = None) -> list[dict]:
-    return [d for d in drafts() if d["outcome"] is None and (key is None or d.get("key") == key)]
+def open_drafts(key: str | None = None, migrate: bool = True) -> list[dict]:
+    return [d for d in drafts(migrate) if d["outcome"] is None and (key is None or d.get("key") == key)]
 
 
 def line(d: dict) -> str:
@@ -99,9 +136,12 @@ def _append(rec: dict) -> None:
 def add(channel: str, thread: str | None, draft_id: str, gist: str, to: str = "", about: str = "",
         key: str = "", session: str = "") -> tuple[bool, str]:
     """(written, id): the id of the draft already open in that conversation, else the new one."""
+    import_old()
     path = ledger_path()
     with fsutil.locked(str(path)):
-        for d in open_drafts():
+        for d in open_drafts(migrate=False):
+            if d["draft_id"] == draft_id:
+                return False, f"id {draft_id} is already open in channel {d.get('channel')} thread {d.get('thread') or '-'}"
             if d.get("channel") == channel and (d.get("thread") or "") == (thread or ""):
                 return False, d["draft_id"]
         _append({"event": "open", "draft_id": draft_id, "channel": channel, "thread": thread or "", "gist": one_line(gist),
@@ -111,9 +151,10 @@ def add(channel: str, thread: str | None, draft_id: str, gist: str, to: str = ""
 
 
 def close(draft_id: str, outcome: str, key: str | None = None) -> bool:
+    import_old()
     path = ledger_path()
     with fsutil.locked(str(path)):
-        if draft_id not in {d["draft_id"] for d in open_drafts(key)}:
+        if draft_id not in {d["draft_id"] for d in open_drafts(key, migrate=False)}:
             return False
         _append({"event": "close", "draft_id": draft_id, "outcome": outcome, "at": swarm.now_iso()})
     return True
@@ -121,11 +162,14 @@ def close(draft_id: str, outcome: str, key: str | None = None) -> bool:
 
 def cmd_add(a) -> int:
     written, did = add(a.channel, a.thread, a.draft_id, a.gist, a.to, a.about, a.key, a.session)
-    print(f"draft {did} recorded" if written else f"exists {did}")
+    print(f"draft {did} recorded" if written else (did if did.startswith("id ") else f"exists {did}"))
     return 0
 
 
 def cmd_asked(a) -> int:
+    if not a.to.strip() or not a.about.strip():
+        print("drafts: --to and --about must not be empty", file=sys.stderr)
+        return 2
     for d in drafts():
         if d["outcome"] in (None, "sent", "sent-edited") and d.get("to") == a.to and d.get("about") == a.about:
             print(line(d))
@@ -143,6 +187,8 @@ def cmd_open(a) -> int:
 def cmd_close(a) -> int:
     if close(a.draft_id, a.outcome, a.key):
         print(f"draft {a.draft_id} closed: {a.outcome}")
+    elif a.key and any(d["draft_id"] == a.draft_id and d.get("key") != a.key for d in open_drafts()):
+        print(f"no change: draft {a.draft_id} is open under another key")
     else:
         print(f"no change: draft {a.draft_id} is not open")
     return 0

@@ -69,13 +69,48 @@ class Ledger(Case):
         self.out("close", "D1", "--outcome", "gone")
         return self.add("D6", "C1")
 
-    def test_corrupt_ledger_is_exit_2(self):
+    def test_a_draft_with_no_thread_is_accepted(self):
+        """DW-2: no --thread is a channel's top-level draft."""
+        self.assertIn("draft D1 recorded", self.add("D1", "C1"))
+        self.assertIn("thread=-", self.out("open"))
+
+    def test_an_id_open_elsewhere_is_refused_not_overwritten(self):
+        self.add("D1", "C1", "--thread", "1.1")
+        self.assertIn("id D1 is already open", self.add("D1", "C2"))
+        self.assertEqual(self.out("open").count("draft="), 1)
+
+    def test_empty_asked_values_are_refused(self):
+        self.add("D1", "C1")
+        self.assertEqual(self.run_cli("asked", "--to", "", "--about", "").returncode, 2)
+
+    def test_close_under_another_key_says_so(self):
+        self.add("D1", "C1", "--key", "k1")
+        self.assertIn("open under another key", self.out("close", "D1", "--outcome", "gone", "--key", "k2"))
+        self.assertIn("draft=D1", self.out("open"))
+
+    def test_a_bad_line_is_skipped_with_a_warning(self):
         d = Path(self.env["CONTEXT_ROOT"]) / "state"
         d.mkdir()
         (d / "drafts.ndjson").write_text("not json\n", encoding="utf-8")
+        self.add("D1", "C1")
         p = self.run_cli("open")
-        self.assertEqual(p.returncode, 2)
-        self.assertIn("drafts:", p.stderr)
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("skipped", p.stderr)
+        self.assertIn("draft=D1", p.stdout)
+
+    def test_an_old_swarm_ledger_is_imported_once(self):
+        old = Path(self.env["CONTEXT_ROOT"]) / "state" / "swarm" / "k1"
+        old.mkdir(parents=True)
+        (old / "drafts.ndjson").write_text(
+            '{"event":"open","draft_id":"O1","channel":"C9","thread_ts":"1.5","gist":"old","at":"2026-11-01T00:00:00Z"}\n'
+            '{"event":"open","draft_id":"O2","channel":"C9","thread_ts":"1.6","gist":"old2","at":"2026-11-01T00:00:00Z"}\n'
+            '{"event":"close","draft_id":"O2","outcome":"sent","at":"2026-11-02T00:00:00Z"}\n', encoding="utf-8")
+        got = self.out("open", "--key", "k1")
+        self.assertIn("draft=O1", got)
+        self.assertIn("thread=1.5", got)
+        self.assertNotIn("O2", got)
+        self.assertEqual(self.out("open", "--key", "k1").count("draft=O1"), 1)
+        self.assertFalse((old / "drafts.ndjson").exists())
 
 
 if __name__ == "__main__":
