@@ -84,9 +84,9 @@ merge gate for the head it names and no other.
 
 ## 4. phase=merged
 
-Check everything first. Only when every id holds, record each: `python3 $BATON/context-db/bin/swarm.py pass <key> <ticket>
-DW-<n> --evidence "<item>" --by verifier`, `<item>` what you saw in an `evidence_check.py` shape (`` `cmd` → `output` ``, a
-URL, `#<n>`, a commit), never the worker's line. Any id fails: call it for none. A refused call: `FAIL` quoting it.
+Check everything first. Only when every id holds (one fails: call it for none), record each, one call per id:
+`python3 $BATON/context-db/bin/swarm.py pass <key> <ticket> DW-<n> --evidence "<item>" --by verifier`, `<item>` what you saw
+in an `evidence_check.py` shape (`` `cmd` → `output` ``, a URL, `#<n>`, a commit), not the worker's line. Refused: `FAIL` quoting it.
 
 ## 5. phase=gates
 
@@ -106,8 +106,8 @@ Then, for each `VG-<n>` in `GATES`:
 
 1. `python3 $BATON/context-db/bin/gates.py parse <PLAN>` gives its check and what counts as evidence.
 2. A `human` gate is a `FAIL`: it belongs to the owner. A gate `gates.py status <PLAN>` prints as `not applicable here`
-   is never run or signed, and no substitute query stands in for it, whoever offers one: it is a `FAIL` whose tail quotes
-   the line (`FAIL <ticket> <head> phase=gates VG-<n> · not applicable here` when it is the only failure). Go on either way.
+   is not run and never signed, and no substitute query stands in for it, whoever offers one: it is a `FAIL` whose tail
+   quotes the line (`FAIL <ticket> <head> phase=gates VG-<n> · not applicable here` when it is the only failure). Go on.
 3. Run the check once per child in `CHILDREN`, in `$CTX/tree`, with its placeholders filled from that child, and compare.
    A check that names no child runs once. `python3 $BATON/context-db/bin/swarm.py show <key>` reads the ledger.
 4. If it holds for every child, sign it: `python3 $BATON/context-db/bin/gates.py sign <plan> VG-<n> --by verifier --evidence "<item>"`.
