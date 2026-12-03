@@ -23,8 +23,9 @@ Usage:
       `--items`: the input is a JSON array of `{"label": "…", "text": "…"}` objects (or plain strings, labelled
       by their index); each hit names its item. `--json`: one JSON array of hit objects instead.
       Exit 0 clean, 1 only `warn` hits, 2 a `block` hit, 3 not checked (unreadable input, a bad flag, an
-      unreadable env store, a `tracker.key_regex` that does not compile). Nothing goes to stderr unless the
-      exit is 3, so a caller can tell a warning (1, empty stderr) from a crash.
+      unreadable env store, a `tracker.key_regex` that does not compile cleanly, a POSIX class included).
+      Nothing goes to stderr unless the exit is 3, so a caller treats any stderr as "not checked".
+      A home shape inside a URL (`https://host/home/x`) is exempt: a web path, not a local one.
 Stdlib only.
 """
 from __future__ import annotations
@@ -33,6 +34,7 @@ import argparse
 import json
 import re
 import sys
+import warnings
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -43,21 +45,25 @@ from leak_shapes import SECRET_SHAPES  # noqa: E402  same dir — the one secret
 SURFACES = ("review", "reply", "pr", "comment", "chat", "doc-comment", "report")
 STRICT_SURFACES = frozenset({"review", "reply"})  # a local path or a bare key blocks here, as it did before this lint
 
-# Every local-path shape, one entry each. The lookbehinds keep a word that merely ends in the name (`foo.context/`)
-# or a URL path segment (`…/users/x`) out; `/tmp/` and `scratchpad` match anywhere, as the review lint always did.
+# Every local-path shape, one entry each: the union of what the four earlier copies refused (the review and reply
+# scripts' jq regexes, the retro's finder, the self-assessment check). The lookbehinds are ASCII-only, so a name
+# glued to a word (`foo.claude/`) stays out while `..claude/` or `\u00e9.context/` is still caught; the store and
+# home shapes ignore case (`/USERS/x`, as the self-assessment check always did). One deliberate exemption: a home
+# shape inside a URL (`https://host/home/x`, `…/users/x`) is a web path, not a local one — `path_hits` drops it.
 PATH_SHAPES: list[tuple[str, str]] = [
-    (r"(?<![\w.])\.context/", "the workspace store"),
-    (r"(?<![\w.])\.worktrees/", "a worktree dir"),
-    (r"(?<![\w.])\.claude/", "a .claude dir"),
+    (r"(?<![A-Za-z0-9_])(?i:\.context/)", "the workspace store"),
+    (r"(?i:\.worktrees/)", "a worktree dir"),
+    (r"(?<![A-Za-z0-9_])\.claude/", "a .claude dir"),
     (r"scratchpad", "a scratchpad"),
     (r"/tmp/", "a temp dir"),
     (r"\.cache/tmp", "a cache temp dir"),
     (r"(?:claude|ai-baton)-kit(?:-\d+)?/", "a kit temp dir"),
     (r"/run/user/", "a runtime dir"),
-    (r"(?<![\w.])/(?:home|Users)/\w", "a home dir"),
+    (r"(?P<home>(?i:/(?:home|users)/))", "a home dir"),
     (r"(?<![\w/])~/", "a home dir"),
 ]
 PATH_RE = re.compile("|".join(f"(?:{rx})" for rx, _ in PATH_SHAPES))
+URL_RE = re.compile(r"[a-z][a-z0-9+.-]*://\S+", re.I)
 SECRET_RES = [(re.compile(rx), what) for rx, what in SECRET_SHAPES]
 
 CHAT_SHAPES: list[tuple[str, re.Pattern]] = [
@@ -66,6 +72,8 @@ CHAT_SHAPES: list[tuple[str, re.Pattern]] = [
     ("chat-mention", re.compile(r"(?<![\w<@])@[A-Za-z][\w.-]*")),
     ("chat-url", re.compile(r"(?<![<|\w])https?://[^\s<>|]+")),
 ]
+FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
+CODE_SPAN_RE = re.compile(r"`+[^`]*`+")
 # a link already: a Markdown link, a Slack `<url|label>` / `<url>`, a bare URL — stripped before the key check
 LINK_RE = re.compile(r"\[[^\]]*\]\([^)]*\)|<https?://[^>]*>|https?://[^\s)>]+")
 
@@ -95,18 +103,49 @@ def tracker_rule() -> tuple[re.Pattern, str] | None:
     if not isinstance(url, str):
         raise NotChecked(f"tracker.url_template unreadable: not a string ({type(url).__name__})")
     try:
-        return re.compile(rx), url
-    except re.error as e:
-        raise NotChecked(f"tracker.key_regex unreadable: does not compile ({e})") from None
+        with warnings.catch_warnings():  # a FutureWarning (a POSIX class like `[[:upper:]]`) means the pattern
+            warnings.simplefilter("error")  # does not mean what it says in Python's `re`: not checked, never a pass
+            return re.compile(rx), url
+    except (re.error, Warning) as e:
+        raise NotChecked(f"tracker.key_regex unreadable: does not compile cleanly in Python re ({e})") from None
+
+
+def path_hits(line: str) -> list[str]:
+    """Every local-path match in one line, minus a home shape inside a URL (the one exemption, see PATH_SHAPES)."""
+    urls = [m.span() for m in URL_RE.finditer(line)]
+    out = []
+    for m in PATH_RE.finditer(line):
+        if m.group("home") and any(a <= m.start() < b for a, b in urls):
+            continue
+        out.append(m.group(0))
+    return out
+
+
+def path_hit(text: str) -> str | None:
+    """The first local-path shape in `text`, or None — what the retro and the self-assessment check import."""
+    for line in (text or "").splitlines():
+        hits = path_hits(line)
+        if hits:
+            return hits[0]
+    return None
+
+
+def redact(text: str) -> str:
+    """`text` with every secret shape replaced by its kind — no printed match ever carries a token."""
+    for rx, what in SECRET_RES:
+        text = rx.sub(f"<{what}>", text)
+    return text
 
 
 def lint_text(text: str, surface: str, tracker: tuple[re.Pattern, str] | None = None) -> list[dict]:
-    """Every hit in one text: {rule, cls, line, match}. A secret's `match` is its kind, never the token."""
+    """Every hit in one text: {rule, cls, line, match}. A secret's `match` is its kind, and every other match has
+    its secret shapes replaced by their kind, so no hit carries a token."""
     strict = surface in STRICT_SURFACES
     hits: list[dict] = []
+    fenced = False
 
     def add(rule: str, cls: str, n: int, match: str) -> None:
-        hits.append({"rule": rule, "cls": cls, "line": n, "match": match})
+        hits.append({"rule": rule, "cls": cls, "line": n, "match": redact(match)})
 
     for n, line in enumerate(text.splitlines() or [""], 1):
         for rx, what in SECRET_RES:
@@ -114,23 +153,23 @@ def lint_text(text: str, surface: str, tracker: tuple[re.Pattern, str] | None = 
                 add("secret", "block", n, what)
         for m in ATTRIBUTION_RE.finditer(line):
             add("attribution", "block", n, m.group(0))
-        for m in PATH_RE.finditer(line):
-            add("local-path", "block" if strict else "warn", n, m.group(0))
+        for m in path_hits(line):
+            add("local-path", "block" if strict else "warn", n, m)
         if tracker:
             for m in tracker[0].finditer(LINK_RE.sub("", line)):
                 add("tracker-key", "block" if strict else "warn", n,
                     f"{m.group(0)} (a bare tracker key — link it: {tracker[1] or '<tracker.url_template>'})")
-        if surface == "chat":
+        if surface == "chat":  # a fenced block and a code span are literal text: the chat rules skip them
+            if FENCE_RE.match(line):
+                fenced = not fenced
+                continue
+            if fenced:
+                continue
+            bare = CODE_SPAN_RE.sub("", line)
             for rule, rx in CHAT_SHAPES:
-                for m in rx.finditer(line):
+                for m in rx.finditer(bare):
                     add(rule, "warn", n, m.group(0))
     return hits
-
-
-def path_hit(text: str) -> str | None:
-    """The first local-path shape in `text`, or None — what the retro and the self-assessment check import."""
-    m = PATH_RE.search(text or "")
-    return m.group(0) if m else None
 
 
 def _items(raw: str, as_items: bool) -> list[tuple[str, str]]:

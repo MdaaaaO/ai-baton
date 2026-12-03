@@ -31,16 +31,17 @@ jq -e '.replies|type=="array" and length>0 and all(.[]; (.thread_id|type=="strin
   || { echo "error: request shape invalid ({replies:[{thread_id,body,resolve}]})" >&2; exit 2; }
 o=${repo%/*}; r=${repo#*/}
 # the outbound lint (context-db/bin/outbound_lint.py, the same one submit-review.sh calls) — before any gh read:
-# local paths, secret shapes, attribution lines and bare tracker keys, each reply body labelled replies[i]. Exit 0
-# clean, 1 warn only (stderr empty), 2 a block hit, 3 not checked; anything else stops here.
+# local paths, secret shapes, attribution lines and bare tracker keys, each reply body labelled replies[i]. reply-threads.sh appends no footer.
 items=$(jq -c '[.replies | to_entries[] | {label: "replies[\(.key)]", text: .value.body}]' "$req")
 lerr=$(mktemp)
 lout=$(printf '%s' "$items" | python3 "$KIT/context-db/bin/outbound_lint.py" - --surface reply --items 2>"$lerr"); lrc=$?
-if [ $lrc -eq 1 ] && [ ! -s "$lerr" ]; then printf '%s\n' "$lout" | sed 's/^/warning: /' >&2
-elif [ $lrc -eq 2 ]; then
+# every hit is a block on this surface: only exit 0 with an empty stderr passes. Exit 2 with hit lines and an empty
+# stderr is a refusal; anything else (stderr text, exit 3, Python's own exit 2 with no hit line) did not check.
+if [ $lrc -eq 0 ] && [ ! -s "$lerr" ]; then :
+elif [ $lrc -eq 2 ] && [ -n "$lout" ] && [ ! -s "$lerr" ]; then
   { echo "error: the outbound lint refused the replies (one line per hit: class, rule, item, line, matched text; a secret by its kind only) — link the PR/ticket or inline the evidence instead, and drop any secret or attribution line:"
     printf '%s\n' "$lout"; } >&2; rm -f "$lerr"; exit 2
-elif [ $lrc -ne 0 ]; then echo "error: the outbound lint did not check the replies (exit $lrc): $(cat "$lerr")" >&2; rm -f "$lerr"; exit 2
+else echo "error: the outbound lint did not check the replies (exit $lrc): $(cat "$lerr")" >&2; rm -f "$lerr"; exit 2
 fi
 rm -f "$lerr"
 live=$(gh api "repos/$repo/pulls/$pr" 2>/dev/null) || { echo "error: cannot read PR" >&2; exit 3; }

@@ -76,17 +76,17 @@ if [ -n "$bodywarn" ] && [ "$autoc" = 1 ]; then echo "error: --auto-comment refu
 # 1b. outbound lint (context-db/bin/outbound_lint.py, the one lint every posting path calls) — before any gh read:
 # local paths, secret shapes, attribution lines and bare tracker keys (tracker.kind / key_regex / url_template; a
 # GitHub tracker is exempt) in the body and each inline comment, and the config footer once, before it is appended.
-# The lint exits 0 clean, 1 warn hits only (stderr empty), 2 a block hit, 3 not checked; anything else (or a 1 with
-# stderr: a crash or the Python-floor guard) stops here — never post a text the lint did not check.
 items=$(jq -c --arg f "$FOOTER" '[{label: "body", text: .body}] + [.comments | to_entries[] | {label: "comments[\(.key)]", text: .value.body}]
   + (if $f == "" then [] else [{label: "config footer", text: $f}] end)' "$req")
 lerr=$(mktemp)
 lout=$(printf '%s' "$items" | python3 "$KIT/context-db/bin/outbound_lint.py" - --surface review --items 2>"$lerr"); lrc=$?
-if [ $lrc -eq 1 ] && [ ! -s "$lerr" ]; then printf '%s\n' "$lout" | sed 's/^/warning: /' >&2
-elif [ $lrc -eq 2 ]; then
+# every hit is a block on this surface: only exit 0 with an empty stderr passes. Exit 2 with hit lines and an empty
+# stderr is a refusal; anything else (stderr text, exit 3, Python's own exit 2 with no hit line) did not check.
+if [ $lrc -eq 0 ] && [ ! -s "$lerr" ]; then :
+elif [ $lrc -eq 2 ] && [ -n "$lout" ] && [ ! -s "$lerr" ]; then
   { echo "error: the outbound lint refused the request (one line per hit: class, rule, item, line, matched text; a secret by its kind only) — link the PR/ticket or inline the evidence instead, and drop any secret or attribution line:"
     printf '%s\n' "$lout"; } >&2; rm -f "$lerr"; exit 2
-elif [ $lrc -ne 0 ]; then echo "error: the outbound lint did not check the request (exit $lrc): $(cat "$lerr")" >&2; rm -f "$lerr"; exit 2
+else echo "error: the outbound lint did not check the request (exit $lrc): $(cat "$lerr")" >&2; rm -f "$lerr"; exit 2
 fi
 rm -f "$lerr"
 if [ "$auto" = 1 ]; then

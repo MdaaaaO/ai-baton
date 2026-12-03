@@ -47,6 +47,15 @@ PATH_CASES = [
     ("from " + SL + "home" + SL + "someone" + SL + "proj", True),
     ("from " + SL + "Users" + SL + "someone" + SL + "proj", True),
     ("open ~" + SL + "notes.txt", True),
+    ("see " + SL + "mnt" + SL + "c" + SL + "Users" + SL + "someone" + SL + "proj", True),
+    ("see " + SL + "var" + SL + "home" + SL + "someone" + SL, True),
+    ("see " + SL + "System" + SL + "Volumes" + SL + "Data" + SL + "Users" + SL + "someone" + SL, True),
+    ("see ..claude" + SL + "x", True),
+    ("see \u00e9.context" + SL + "x", True),
+    ("from " + SL + "users" + SL + "someone", True),
+    ("from " + SL + "HOME" + SL + "someone", True),
+    ("in ." + "WORKTREES/x", True),
+    ("see https://example.test" + SL + "home" + SL + "x", False),
     ("fixed in #12", False),
     ("the context" + SL + " folder", False),
     ("see https://example.test" + SL + "users" + SL + "x", False),
@@ -163,6 +172,11 @@ class ChatSurface(unittest.TestCase):
     def test_the_chat_rules_apply_on_chat_only(self):
         self.assertEqual(self.rules("## Status\nthanks @dana", surface="pr"), [])
 
+    def test_skips_fenced_blocks_and_code_spans(self):
+        fence = "`" * 3
+        text = f"{fence}\n## not a heading\n| a | b |\n{fence}\nrun `curl https://example.test/x` as @ops says"
+        self.assertEqual(self.rules(text), ["chat-mention"])
+
     def test_cli_exits_1_on_warn_hits_only(self):
         r = run_lint("# Done\n| a | b |\nthanks @dana, see https://example.test", "--surface", "chat")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
@@ -187,6 +201,16 @@ class Classes(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertEqual(r.stdout.strip(), "block secret line 2: GitHub token")
         self.assertNotIn(self.TOKEN, r.stdout + r.stderr)
+
+    def test_no_printed_match_carries_a_token(self):
+        text = "Co-Authored-" + f"By: {self.TOKEN} <noreply" + "@anthropic.com>"
+        for args in ((), ("--json",)):
+            with self.subTest(args=args):
+                r = run_lint(text, "--surface", "pr", *args)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertNotIn(self.TOKEN, r.stdout + r.stderr)
+                self.assertIn("attribution", r.stdout)
+                self.assertIn("<GitHub token>", r.stdout)
 
     def test_a_local_path_blocks_on_review_and_reply_and_warns_elsewhere(self):
         text = "see ." + "context/x"
@@ -245,6 +269,18 @@ class TrackerKeys(unittest.TestCase):
     def test_a_key_regex_that_does_not_compile_is_not_checked(self):
         r = self.lint({"kind": "jira", "key_regex": "([A-Z]+"}, "see KEY-123")
         self.assertEqual(r.returncode, 3)
+        self.assertIn("unreadable", r.stderr)
+
+    def test_a_posix_class_key_regex_is_not_checked(self):
+        # Python's re reads `[[:upper:]]` as a set with a FutureWarning and matches nothing: never a silent pass
+        r = self.lint({"kind": "jira", "key_regex": "[[:upper:]]+-[[:digit:]]+"}, "see KEY-123")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("unreadable", r.stderr)
+
+    def test_an_invalid_json_store_is_not_checked(self):
+        self.env_dir.joinpath("config.json").write_text("{bad")
+        r = self.lint(None, "see KEY-123")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
         self.assertIn("unreadable", r.stderr)
 
     def test_a_key_regex_of_the_wrong_type_is_not_checked(self):

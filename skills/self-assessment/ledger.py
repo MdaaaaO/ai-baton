@@ -31,7 +31,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "context-db" / "bin"))
 import kit_profile as profile  # noqa: E402
-from outbound_lint import PATH_RE as LOCAL_PATH_RE  # noqa: E402  the one local-path list
+from outbound_lint import path_hit  # noqa: E402  the one local-path list
 
 TEMPLATE = HERE / "ledger-template.html"
 DATA_RE = re.compile(r'(<script id="data" type="application/json">)(.*?)(</script>)', re.S)
@@ -284,7 +284,7 @@ def check_html(html: str, new_ids: set[tuple[int, str]] | None = None) -> list[s
         check_placeholders = new_ids is None or key in new_ids
         for s in c.get("sections", []):
             for b in s["bullets"]:
-                if LOCAL_PATH_RE.search(b):
+                if path_hit(b):
                     problems.append(f"{c['id']}: local path in a bullet — {b[:60]}…")
                 if check_placeholders and is_placeholder(b):
                     problems.append(f"{c['id']}: placeholder text in a bullet — {b[:60]}…")

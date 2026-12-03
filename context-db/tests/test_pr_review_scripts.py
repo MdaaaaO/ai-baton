@@ -407,6 +407,20 @@ class TrackerKeyLint(unittest.TestCase):
         self.assertNotIn("digest:", r.stdout)
         self.assertIn("unreadable", r.stderr)
 
+    def test_both_scripts_refuse_a_posix_class_key_regex(self):
+        # jq (Oniguruma) reads `[[:upper:]]`; Python's re does not: the lint says "not checked", never a silent pass
+        self.write_env_config(kind="jira", key_regex="[[:upper:]]+-[[:digit:]]+", url_template="https://tracker.example/{key}")
+        for script, payload in ((SUBMIT, {"event": "COMMENT", "body": "see KEY-123", "comments": []}),
+                                (REPLY, {"replies": [{"thread_id": "PRRT_x", "body": "see KEY-123", "resolve": False}]})):
+            with self.subTest(script=script.name):
+                req = self.write_request("req.json", payload)
+                env = self.base_env(); env["STUB_GRAPHQL_JSON"] = MATCHING_THREAD_GRAPHQL
+                r = subprocess.run(["bash", str(script), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD,
+                                    "--request", req], env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertNotIn("digest:", r.stdout)
+                self.assertIn("did not check", r.stderr)
+
     def _python_shim(self, rc, stderr_msg):
         """A `python3` on PATH that fails every outbound_lint.py call with `rc` and `stderr_msg`, and runs the rest."""
         real = sys.executable
@@ -429,7 +443,8 @@ exec "{real}" "$@"
     def test_submit_review_treats_a_lint_that_did_not_check_as_fatal(self):
         req = self.write_request("req.json", {"event": "COMMENT", "body": "fine", "comments": []})
         for rc, msg in ((3, "outbound_lint.py: not checked — tracker config unreadable"),
-                        (1, "Traceback (most recent call last):\nSomeError: boom")):
+                        (1, "Traceback (most recent call last):\nSomeError: boom"),
+                        (2, "python3: cannot open the lint file"), (0, "FutureWarning: Possible nested set")):
             with self.subTest(rc=rc):
                 env = self.base_env(); env["PATH"] = f"{self._python_shim(rc, msg)}{os.pathsep}{env['PATH']}"
                 r = subprocess.run(["bash", str(SUBMIT), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD,
@@ -441,7 +456,8 @@ exec "{real}" "$@"
     def test_reply_threads_treats_a_lint_that_did_not_check_as_fatal(self):
         req = self.write_request("req.json", {"replies": [{"thread_id": "PRRT_x", "body": "fine", "resolve": False}]})
         for rc, msg in ((3, "outbound_lint.py: not checked — tracker config unreadable"),
-                        (1, "Traceback (most recent call last):\nSomeError: boom")):
+                        (1, "Traceback (most recent call last):\nSomeError: boom"),
+                        (2, "python3: cannot open the lint file"), (0, "FutureWarning: Possible nested set")):
             with self.subTest(rc=rc):
                 env = self.base_env(); env["PATH"] = f"{self._python_shim(rc, msg)}{os.pathsep}{env['PATH']}"
                 env["STUB_GRAPHQL_JSON"] = MATCHING_THREAD_GRAPHQL
