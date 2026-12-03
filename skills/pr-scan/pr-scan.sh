@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pr-scan.sh [--days N] [--limit N] [--repo owner/name]... [--quiet] [--brief [--mark]]
+# pr-scan.sh [--days N] [--limit N] [--repo owner/name]... [--quiet] [--no-cache] [--brief [--mark]]
 # pr-scan.sh --mark-only --run <dir>
 # --limit N caps how many candidates get enriched (the 3 per-candidate gh calls below), not how many
 # rows are shown or counted new — `max_rows` in config.json trims the table itself.
@@ -25,6 +25,14 @@
 # --mark` then marks exactly those printed rows itself and drops the MARK trailer: the default `/pr-scan` call,
 # where the brief goes straight to the session that shows it. `--mark-only --run` marks a run's `printed.json`
 # when the run has one, else the shown rows of its `queue.json` (`pr-scan-monitor.sh` runs it after its wake line).
+# Enrichment cache (#786): a candidate's fetched inputs (pull, reviews, threads, the trivial-check result) are kept in
+# `$BASE_OUT/enrich-cache.json`, keyed by `repo#n` + the `updatedAt` the list/search call gave. The next sweep reuses them
+# while that `updatedAt` is unchanged and makes no per-candidate gh call; everything derived from the ledger (kind, prio,
+# surfaced, C) and the bot verdict (no network: it reads the cached reviews) is recomputed every sweep. An A-row (trivial-check
+# eligible) re-runs trivial-check.py every sweep, since `updatedAt` does not move when a check run ends. Only a clean
+# enrichment is cached (no failed or degraded call). The entries are keyed by a fingerprint of the facts and auto_approve
+# settings that shape them; a changed fingerprint, an unreadable file or `--no-cache` means a full enrichment. The sweep
+# alone writes the file (atomic rename, under `.scan.lock`).
 # Exits: 0 clean; 1 a gh call failed after its retry (errors=); 2 usage/config; 3 another sweep holds the lock
 # (`--brief` still prints NO-OP); 4 the ledger is not valid JSONL; 5 (--mark-only) no finished run;
 # 6 (--brief) brief.py could not render; 7 (--brief --mark) the brief printed but the mark failed.
@@ -71,12 +79,12 @@ ROW_STATE=$(dirname "$0")/row-state.py
 eval "$(python3 "$KIT/context-db/bin/kit_profile.py" gh-env)"  # github.sandbox_token_prefix, if any
 REPOS=()
 while IFS= read -r _repo; do REPOS+=("$_repo"); done < <(jq -r '.sweep_repos[]' "$CFG")  # a loop, not a bash-4-only array builtin — macOS ships bash 3.2
-MARK_ONLY=0; QUIET=0; MARK_RUN=""; REPO_OVERRIDE=(); BRIEF=0; MARK=0
+MARK_ONLY=0; NO_CACHE=0; QUIET=0; MARK_RUN=""; REPO_OVERRIDE=(); BRIEF=0; MARK=0
 while [ $# -gt 0 ]; do case $1 in
   --days) DAYS=$2; shift 2;; --limit) CAP=$2; shift 2;; --repo) REPO_OVERRIDE+=("$2"); shift 2;;
-  --mark-only) MARK_ONLY=1; shift;; --run) MARK_RUN=$2; shift 2;; --quiet) QUIET=1; shift;;
+  --mark-only) MARK_ONLY=1; shift;; --run) MARK_RUN=$2; shift 2;; --quiet) QUIET=1; shift;; --no-cache) NO_CACHE=1; shift;;
   --brief) BRIEF=1; QUIET=1; shift;; --mark) MARK=1; shift;;
-  *) echo "usage: pr-scan.sh [--days N] [--limit N] [--repo o/r]... [--quiet] [--brief [--mark]] | pr-scan.sh --mark-only --run <dir>" >&2; exit 2;; esac; done
+  *) echo "usage: pr-scan.sh [--days N] [--limit N] [--repo o/r]... [--quiet] [--no-cache] [--brief [--mark]] | pr-scan.sh --mark-only --run <dir>" >&2; exit 2;; esac; done
 [ ${#REPO_OVERRIDE[@]} -gt 0 ] && REPOS=("${REPO_OVERRIDE[@]}")
 [ "$MARK" = 1 ] && [ "$BRIEF" = 0 ] && { echo "pr-scan: --mark only goes with --brief (it marks the rows the brief printed)" >&2; exit 2; }
 [ "$BRIEF" = 1 ] && [ "$MARK_ONLY" = 1 ] && { echo "pr-scan: --brief sweeps; --mark-only never does — pick one" >&2; exit 2; }
@@ -220,11 +228,23 @@ total=$(wc -l < "$OUT/union.jsonl")
 : > "$OUT/candidates.jsonl"; n=0; dropped_bot=$pre_bot; dropped_stale=$pre_stale; dropped_draft=0; dropped_done=$pre_done; dropped_skip=0; dropped_approved=0; dropped_cap=0; dropped_fail=0; degraded=0; ac_count=0
 threads_q1='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{isResolved opener:comments(first:1){nodes{author{login}}} last:comments(last:1){nodes{author{login}}}}}}}}'
 threads_q2='query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$c){pageInfo{hasNextPage endCursor} nodes{isResolved opener:comments(first:1){nodes{author{login}}} last:comments(last:1){nodes{author{login}}}}}}}}'
+# the enrichment cache (header): $OUT/cache.json is the one this sweep reads; $OUT/enrich.jsonl collects the entries it keeps
+CACHE_FILE=$BASE_OUT/enrich-cache.json; : > "$OUT/enrich.jsonl"
+CACHE_FP=$(printf '%s' "v1|$ME|$OWNER|$BOTS|$AUTO_MODE|$AUTO_BOTS|$AUTO_MAXF|$AUTO_MAXL" | cksum | cut -d' ' -f1)
+if [ "$NO_CACHE" = 0 ] && jq -e --arg fp "$CACHE_FP" '.fp==$fp and (.entries|type=="object")' "$CACHE_FILE" >/dev/null 2>&1; then
+  cp "$CACHE_FILE" "$OUT/cache.json"
+else echo '{"entries":{}}' > "$OUT/cache.json"; fi
+cache_hits=0
 while IFS= read -r row; do
   key=$(jq -r .key <<<"$row"); src=$(jq -r .src <<<"$row"); repo=${key%#*}; num=${key##*#}
   [ "$n" -ge "$CAP" ] && { dropped_cap=$((dropped_cap+1)); continue; }
-  gh_json "pull $key" api "repos/$repo/pulls/$num" || { dropped_fail=$((dropped_fail+1)); continue; }
-  pr=$RESP
+  rowupd=$(jq -r .updated <<<"$row")
+  hit=$(jq -c --arg k "$key" --arg u "$rowupd" '.entries[$k] // empty | select(.updated==$u and .complete==true)' "$OUT/cache.json")
+  if [ -n "$hit" ]; then pr=$(jq -c .pr <<<"$hit"); cache_hits=$((cache_hits+1))
+  else
+    gh_json "pull $key" api "repos/$repo/pulls/$num" || { dropped_fail=$((dropped_fail+1)); continue; }
+    pr=$RESP
+  fi
   author=$(jq -r .user.login <<<"$pr"); draft=$(jq -r .draft <<<"$pr"); upd=$(jq -r .updated_at <<<"$pr"); state=$(jq -r .state <<<"$pr")
   [ "$author" = "$ME" ] && continue
   [ "$state" = "open" ] || { dropped_done=$((dropped_done+1)); continue; }
@@ -234,8 +254,9 @@ while IFS= read -r row; do
   # trivial-PR auto-approve gate (owner decision 2026-09-19): cheap pre-filter on size, then trivial-check.py (deterministic).
   # Bot authors listed in auto_approve.bot_authors (dependabot/renovate) are kept ONLY when eligible; other bots drop.
   # Auto-approve is scoped to PRs the user was asked to review (direct or via github.owner_teams) — sweep rows never run the gate.
-  auto='null'
-  if [ "$AUTO_MODE" != off ] && [ "$src" != sweep ] && [ "$(jq -r .changed_files <<<"$pr")" -le "$AUTO_MAXF" ] && [ "$(jq -r '.additions+.deletions' <<<"$pr")" -le $((AUTO_MAXL*4)) ]; then
+  auto='null'; [ -n "$hit" ] && auto=$(jq -c .auto <<<"$hit")
+  # a cached A-row (eligible) is re-checked every sweep; a cached non-eligible result stands while `updatedAt` stands
+  if { [ -z "$hit" ] || [ "$(jq -r '.eligible // false' <<<"$auto")" = true ]; } && [ "$AUTO_MODE" != off ] && [ "$src" != sweep ] && [ "$(jq -r .changed_files <<<"$pr")" -le "$AUTO_MAXF" ] && [ "$(jq -r '.additions+.deletions' <<<"$pr")" -le $((AUTO_MAXL*4)) ]; then
     auto_raw=$(python3 "$TRIVIAL" "$repo" "$num" 2>>"$ERR.raw" || true)   # exit 1 = gh/API failure, exit 3 = config/setup problem; both still print a JSON with reasons
     auto=$(jq -c '{eligible: (.eligible // false), class, reasons: ((.reasons // [])[:3]), packages: [.packages[]? | "\(.name) \(.from)→\(.to)"], error: (.error // false)}' <<<"$auto_raw" 2>/dev/null) \
       || { auto='null'; FAILS=$((FAILS+1)); echo "FAIL trivial-check $key: unparseable output: $(head -c 160 <<<"$auto_raw" | tr '\n' ' ')" >> "$ERR"; }
@@ -247,7 +268,8 @@ while IFS= read -r row; do
   head=$(jq -r .head.sha <<<"$pr")
   # reviews: a failed fetch degrades the row (humans unknown, never dropped as done/approved) instead of hiding the PR
   reviews='[]'; deg='[]'
-  if gh_json "reviews $key" api --paginate "repos/$repo/pulls/$num/reviews?per_page=100"; then reviews=$(jq -sc 'add // []' <<<"$RESP"); else deg='["reviews"]'; degraded=$((degraded+1)); fi
+  if [ -n "$hit" ]; then reviews=$(jq -c .reviews <<<"$hit")
+  elif gh_json "reviews $key" api --paginate "repos/$repo/pulls/$num/reviews?per_page=100"; then reviews=$(jq -sc 'add // []' <<<"$RESP"); else deg='["reviews"]'; degraded=$((degraded+1)); fi
   mine=$(jq -c --arg me "$ME" '[.[] | select(.user.login==$me and .state!="PENDING")] | last // null' <<<"$reviews")
   my_head=$(jq -r 'if .==null then "" else ((((.body // "") | [capture("pr-review:v1 head=(?<h>[0-9a-f]+)")] | first | .h) // .commit_id)) end' <<<"$mine")
   # our own review on THIS head: the standing verdict (APPROVED / CHANGES_REQUESTED — a later COMMENT of ours does
@@ -260,9 +282,15 @@ while IFS= read -r row; do
   approved=$(jq -r '[.[] | select(.state=="APPROVED")] | length' <<<"$humans")
   changes=$(jq -r '[.[] | select(.state=="CHANGES_REQUESTED")] | length' <<<"$humans")
   threads='{"open":null,"mine":null}'
-  if fetch_threads "$repo" "$num" "$key"; then
+  if [ -n "$hit" ]; then threads=$(jq -c .threads <<<"$hit")
+  elif fetch_threads "$repo" "$num" "$key"; then
     threads=$(jq -c --arg me "$ME" '[.[] | select(.isResolved|not)] | {open: length, mine: ([.[] | select(.opener.nodes[0].author.login==$me and .last.nodes[0].author.login!=$me)] | length)}' <<<"$RESP")
   else deg=$(jq -c '. + ["threads"]' <<<"$deg"); fi
+  # keep a clean enrichment for the next sweep (before the ledger can drop the row: a done row costs gh calls too)
+  if [ "$deg" = '[]' ] && [ "$(jq -r '.error // false' <<<"$auto")" != true ]; then
+    printf '%s\n%s\n' "$pr" "$reviews" | jq -sc --arg k "$key" --arg u "$rowupd" --argjson threads "$threads" --argjson auto "$auto" \
+      '{key:$k, updated:$u, complete:true, pr:.[0], reviews:.[1], threads:$threads, auto:$auto}' >> "$OUT/enrich.jsonl"
+  fi
   # ledger: every status ever recorded for THIS head (order-independent — no grep on serialised key order)
   lset=$(jq -c --arg repo "$repo" --argjson pr "$num" --arg h "$head" '[.[] | select(.repo==$repo and .pr==$pr and .head==$h)]' <<<"$LEDGER_JSON")
   has(){ jq -e --arg s "$1" 'map(.status) | index($s)' >/dev/null <<<"$lset"; }
@@ -332,6 +360,13 @@ while IFS= read -r row; do
       auto_comment: {eligible:$ac_eligible, reason:$ac_reason},
       mine:$mine, prio:$prio}' >> "$OUT/candidates.jsonl"
 done < "$OUT/union.jsonl"
+# the cache for the next sweep: this sweep's clean entries over the old ones still in the union (a cap-deferred row keeps its entry)
+if [ "$NO_CACHE" = 0 ]; then
+  if jq -n --arg fp "$CACHE_FP" --slurpfile old "$OUT/cache.json" --slurpfile new "$OUT/enrich.jsonl" --slurpfile un "$OUT/union.jsonl" \
+      '{fp:$fp, entries: ((($old[0].entries // {}) | with_entries(select(.key as $k | any($un[]; .key==$k)))) + ($new | map({key:.key, value:.}) | from_entries))}' \
+      > "$CACHE_FILE.tmp.$$" 2>>"$ERR.raw" && mv "$CACHE_FILE.tmp.$$" "$CACHE_FILE"; then :
+  else rm -f "$CACHE_FILE.tmp.$$"; echo "pr-scan: warning: could not write the enrichment cache $CACHE_FILE (next sweep enriches in full)" >&2; fi
+fi
 
 # 4. rank + present — `new` and `auto` are counted over the SHOWN rows, which are exactly the rows --mark-only records
 # The SHOWN rows (`.[:max_rows]`) are chosen first: every C-eligible row (it already holds a max_per_tick slot, so the
@@ -375,7 +410,7 @@ if [ "$QUIET" = 0 ]; then
     | awk -F'\t' '{printf "%-4s %-28s %-10s %-4s %-18s %-9s %-7s %-14s %-24s %s\n",$1,$2,$3,$4,$5,$6,$7,$8,$9,$10}'
   echo "-- * = not surfaced before on this head; ! = over deep threshold ($DEEP lines); A = trivial-PR auto-approve eligible (mode=$AUTO_MODE); C = unattended auto-COMMENT eligible (mode=$AUTOC_MODE); ? = review state unavailable (see errors); LINES/F = added+deleted / files; HUMANS = last state per human reviewer; STATE = brief section (SKILL.md § Answer)"
 fi
-SUMMARY="summary: union=$total candidates=$cand shown=$shown new=$newc auto=$autoc auto_mode=$AUTO_MODE auto_comment=$autocmt auto_comment_mode=$AUTOC_MODE pending_auto=$pendauto dropped(bots=$dropped_bot draft=$dropped_draft stale>${DAYS}d=$dropped_stale done=$dropped_done skipped=$dropped_skip approved=$dropped_approved cap=$dropped_cap failed=$dropped_fail) degraded=$degraded errors=$FAILS retries=$RETRIES out=$OUT"
+SUMMARY="summary: union=$total candidates=$cand shown=$shown new=$newc auto=$autoc auto_mode=$AUTO_MODE auto_comment=$autocmt auto_comment_mode=$AUTOC_MODE pending_auto=$pendauto dropped(bots=$dropped_bot draft=$dropped_draft stale>${DAYS}d=$dropped_stale done=$dropped_done skipped=$dropped_skip approved=$dropped_approved cap=$dropped_cap failed=$dropped_fail) degraded=$degraded cache_hits=$cache_hits errors=$FAILS retries=$RETRIES out=$OUT"
 printf '%s\n' "$SUMMARY" > "$OUT/summary.txt"
 if [ "$BRIEF" = 1 ]; then
   # stdout carries the brief alone (or NO-OP); the summary line goes to stderr, where pr-scan-monitor.sh reads out= from it
