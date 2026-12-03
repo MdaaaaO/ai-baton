@@ -2,10 +2,10 @@
 name: pr-open
 description: "Checklist for opening a PR: sizing gate, commit and push (sign-queue where signed), body with the diagram set, ## For the operator and ## Verified, text and length checks, labels, reviewers, pr-watch, tracker link, Slack review draft where enabled. Use when writing a PR body and right after `gh pr create`."
 metadata:
-  version: "45"
+  version: "46"
   updated: "2026-12-02"
   reviewed: "2026-11-04"
-  facts: "slack.review-venue,slack.channel,github.review_bot,github.owner_teams,tracker.kind,tracker.url_template"
+  facts: "slack.review-venue,slack.channel,github.review_bot,github.owner_teams,tracker.kind,tracker.mcp_tools.edit,tracker.url_template"
 ---
 
 # pr-open — what "the PR is open" means here
@@ -21,9 +21,11 @@ environment has Slack (`systems.slack`); everything else holds in every environm
 0. **Sizing, then branch & push.** When the PR opens against a ticket that was never sized (an umbrella/epic
    ticket that predates `ticket-open`, or one no `ticket-pickup` ran on), size it once before it is built — the
    same read/verify/decide/write-back as `ticket-pickup` §§ 1–4: `python3 $BATON/context-db/bin/sizing.py parse
-   <ticket body + comments, oldest first>`. Exit 0 → honour the line as read. Exit 1/2 (no line, or malformed) →
-   size it from `docs/delegation.md` § Sizing and post `sizing.py format <model> "<delegate|main session>"
-   "<reason>"` as a ticket comment (`ticket-update`). `delegate` → a worker builds per `docs/delegation.md` § The
+   --body <body file> --comments <comments file>` (the body's line wins; the comments count only when the body
+   has none). Exit 0 → honour the line as read. Exit 1/2 (no line, or malformed) → size it from
+   `docs/delegation.md` § Sizing and write `sizing.py format <model> "<delegate|main session>" "<reason>"` into
+   the ticket body (`tracker_post.py edit <n> --repo <repo> --body-file <file>`; Jira: `tracker.mcp_tools.edit`),
+   not as a comment. `delegate` → a worker builds per `docs/delegation.md` § The
    worker brief and this session reviews the diff and opens the PR; `main session` → build here. No ticket → say
    so and continue.
 

@@ -2,10 +2,10 @@
 name: ticket-pickup
 description: "Verifies a ticket's Sizing line against the default branch, probes its Done-when ids and Sketch, decides main session vs sub-agent, sizes a missing line, claims the ticket. Use when picking up, starting or resuming a ticket. Not for creating (`ticket-open`) or updating (`ticket-update`)."
 metadata:
-  version: "13"
+  version: "14"
   updated: "2026-12-02"
   reviewed: "2026-11-04"
-  facts: "tracker.kind"
+  facts: "tracker.kind,tracker.mcp_tools.edit"
 user-invocable: true
 argument-hint: "<ticket>"
 ---
@@ -91,12 +91,13 @@ scanning the same tracker does not start the same ticket twice.
 ## Adapter — Jira (tracker.kind = jira)
 
 1. **Read** the description and the comments via the tracker's read tool. `ticket-open` writes the Sizing
-   line into the description, and a sized or corrected line is added as a comment (step 2), so read the
+   line into the description, and a sized or corrected line replaces the description's line (step 2), so save the
    description and the comments to two files; `sizing.py parse --body … --comments …` takes the description's
    line, and the comments' last line only when the description has none. (Tickets opened before this change carry
    the opening block in their first comment; that case is the second one.)
 2. **Write a sized/corrected line** into the description (edit the Sizing line in place, or add it), produced by
-   `sizing.py format`, never hand-rolled. No comment is posted for it.
+   `sizing.py format`, never hand-rolled, through `tracker.mcp_tools.edit` (the description field;
+   `tracker_post.py edit` serves github only). No comment is posted for it.
 3. **Claim** by transitioning to the environment's in-progress state (`tracker.transitions`, if the env config
    names one) and assigning the current user.
 

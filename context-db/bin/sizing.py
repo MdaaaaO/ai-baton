@@ -41,8 +41,8 @@ LINE = re.compile(
 
 def find_raw(body: str) -> str | None:
     """The LAST raw `**Sizing:**` line in `body`, matched or not — lets a caller tell "missing" (no such line)
-    from "present but malformed" (this line, `LINE` didn't match it). Last, because a caller passes the
-    description followed by the comments in order, and a later correction overrides the opening call."""
+    from "present but malformed" (this line, `LINE` didn't match it). Last within the one text given; `parse`
+    decides between the body and the comments."""
     found = None
     for ln in body.splitlines():
         if ln.strip().startswith("**Sizing:**"):
