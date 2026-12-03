@@ -2,9 +2,9 @@
 name: auto-runner
 description: "Sonnet worker for the trivial-PR auto-approve path: writes $CTX/auto.json, returns AUTO approve/fallback lines only. Use when trivial-check.py routes a PR here. Any doubt is a fallback; never posts."
 metadata:
-  version: "9"
-  updated: "2026-12-02"
-  reviewed: "2026-11-04"
+  version: "10"
+  updated: "2026-12-03"
+  reviewed: "2026-12-03"
 model: sonnet
 effort: medium
 omitClaudeMd: true
@@ -24,10 +24,7 @@ gate's output object. Do this:
    `bash $BATON/skills/pr-review/scripts/fetch-context.sh <owner/repo> <pr>` (it prints `context: $CTX`).
    Non-zero exit, or `manifest.json.head != HEAD` → `AUTO: fallback — head moved / fetch failed`.
    Everything you need is under `$CTX`: `head/<path>` (file at head), `base/<path>`, `diffs/`, `bundle.json`.
-2. First `eval "$(python3 $BATON/context-db/bin/kit_profile.py gh-env)"` — the same line `fetch-context.sh`
-   already runs, exporting `github.sandbox_token_prefix` where a sandbox needs it and nothing where `gh` is
-   logged in natively — in the same Bash command as each live `gh api` read below (`eval "$(…gh-env)" &&
-   gh api …`: an export does not survive into the next Bash call).
+2. Run each live `gh api` read below as `$BATON/bin/kgh api …` (it applies the token placeholder).
    **docs**: every path, command, flag, table, DAG id or model name the changed text names must exist at
    the head ref — grep `head/` first, then at most 5 `gh api repos/<o>/<r>/contents/<path>?ref=<HEAD>`
    existence checks for paths outside the bundle. No statement may contradict the code it describes; no

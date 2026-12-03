@@ -636,7 +636,7 @@ BODY_MAX_LINES = 300  # the hard cap — errors past this for every unit, allow-
 # allow-listed body cannot grow without bound.
 BODY_LINES_ALLOW = {
     "session-handoff": "step 10's full handoff-prompt text (the `### Since last handoff` block, the "
-                 "first-handoff fallback, the ≤12-line full-state cap and its fields) is quoted verbatim, "
+                 "first-handoff fallback, the ≤25-line full-state cap and its fields) is quoted verbatim, "
                  "substring-for-substring, by tests/test_diff_shaped.py — extracting it to reference/ broke "
                  "that contract, so it stays inline rather than risk another drift",
     "review-runner": "pr-review's steps 1-4 (bundle, trap KB, review pass, verification, stakeholder impact) "
@@ -646,10 +646,11 @@ BODY_LINES_ALLOW = {
     "session-register": "the numbered startup sequence (orient, narrate-back/carousel, register, re-arm "
                "PR-watch), the heartbeat and the on-end steps are the one ordered procedure every session runs, "
                "not reference material to split out",
-    "pr-scan": "the numbered sweep steps and the exact five-section Answer template (incl. the "
-               "self-executing MARK trailer) are the one procedure the fork reads top to bottom each run, "
-               "not reference material to split out; column rules and the two owner-decision gates' full "
-               "detail already moved to reference/answer-format.md and reference/auto-paths.md",
+    "pr-scan": "the numbered sweep steps (one `pr-scan.sh --brief --mark` call in the main session) and the "
+               "column and tick-loop tables are the one procedure a tick reads top to bottom each run, "
+               "not reference material to split out; the brief's layout and column rules and the two "
+               "owner-decision gates' full detail already moved to reference/answer-format.md and "
+               "reference/auto-paths.md",
 }
 # a backticked path a unit cites inside its own directory: `scripts/x.sh …`, `references/y.md`, `.claude/skills/<name>/scripts/x`
 # `skills/<x>/SKILL.md` or a bare `skills/<x>/` in a body: another skill referenced by PATH. The contract is by name
@@ -851,6 +852,85 @@ def duplicated_steps(body: str) -> list[str]:
         elif line.startswith("#") or (line.strip() and not line[0].isspace()):
             nums, texts = {}, {}  # a heading or a paragraph ends the list
     return out
+
+
+# One home per rule (#787): a prose paragraph of RULE_PARA_MIN_WORDS words or more that appears word for word in two
+# places (two units' bodies, or a body and a reference file) is a copy that will drift. Keep it in one file and point to
+# it. Fenced blocks, headings, tables and short lines are not paragraphs; case and spacing do not count.
+RULE_PARA_MIN_WORDS = 20
+# A file whose copies stay for now, with the reason; the entry is dropped when the copy moves. The paragraph is still
+# read as the first home, so a third copy elsewhere fails.
+RULE_PARA_ALLOW = {
+    "skills/ticket-pickup/SKILL.md": "its 'Pick the adapter first' paragraph is the same text as ticket-open's; both "
+                                     "units are outside #787's area and need one home each in a follow-up",
+}
+RULE_PARA_SCAN = ("agents/*.md", "skills/*/SKILL.md", "skills/*/reference/*.md", "skills/*/references/*.md")
+
+
+def rule_paragraphs(text: str) -> list[tuple[int, str]]:
+    """(first line, normalised text) of every prose paragraph with at least RULE_PARA_MIN_WORDS words; frontmatter,
+    fenced code, headings and table rows are skipped, a list marker or a leading number does not count."""
+    lines = text.split("\n")
+    start = 0
+    if lines and lines[0].strip() == "---":
+        for i in range(1, len(lines)):
+            if lines[i].strip() == "---":
+                start = i + 1
+                break
+    out: list[tuple[int, str]] = []
+    cur: list[str] = []
+    first = 0
+    fenced = False
+
+    def flush() -> None:
+        if cur:
+            words = " ".join(" ".join(cur).split()).lower()
+            if len(words.split()) >= RULE_PARA_MIN_WORDS:
+                out.append((first, words))
+        cur.clear()
+
+    for n in range(start, len(lines)):
+        line = lines[n]
+        if line.lstrip().startswith("```"):
+            flush()
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        if not line.strip() or line.lstrip().startswith(("#", "|")):
+            flush()
+            continue
+        if not cur:
+            first = n + 1
+        cur.append(re.sub(r"^\s*(?:[-*]|\d+\.)\s+", "", line))
+    flush()
+    return out
+
+
+def duplicated_rule_paragraphs(files: dict[str, str]) -> list[str]:
+    """One error per rule paragraph found in more than one file of `files` (relative path -> text)."""
+    seen: dict[str, tuple[str, int]] = {}
+    errors: list[str] = []
+    for rel in sorted(files):
+        mine: set[str] = set()
+        for n, para in rule_paragraphs(files[rel]):
+            if para in mine:
+                errors.append(f"{rel}:{n}: a rule paragraph repeated in the same file ({para[:60]}...) — keep one")
+            elif para in seen and seen[para][0] != rel and rel not in RULE_PARA_ALLOW:
+                first_rel, first_n = seen[para]
+                errors.append(f"{rel}:{n}: the same rule paragraph as {first_rel}:{first_n} ({para[:60]}...) — one home "
+                              "per rule: keep it in one file and point to it from the other (#787)")
+            mine.add(para)
+            seen.setdefault(para, (rel, n))
+    return errors
+
+
+def check_rule_homes(errors: list[str], kit: Path = KIT) -> None:
+    files: dict[str, str] = {}
+    for pattern in RULE_PARA_SCAN:
+        for p in sorted(kit.glob(pattern)):
+            files[str(p.relative_to(kit))] = p.read_text(encoding="utf-8", errors="replace")
+    errors += duplicated_rule_paragraphs(files)
 
 
 # Dated history in a body: the body states the current rule; when and why it changed lives in git and in
@@ -1127,6 +1207,7 @@ def main(argv: list[str] | None = None) -> int:
             check_make_targets(errors)
             check_issue_refs(errors)
             check_loading_table_drift(errors)
+            check_rule_homes(errors)
         desc_total = 0
         desc_sizes: list[tuple[int, str]] = []
         today = date.today()

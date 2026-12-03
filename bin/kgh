@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# kgh <gh args…> — run `gh` with the kit's GitHub token placeholder applied: eval `kit_profile.py gh-env`
+# (exports github.sandbox_token_prefix where a sandbox proxy injects credentials, nothing where `gh` is logged in
+# natively), then exec `gh`. One call per Bash command, so an agent never carries the eval line in its prompt.
+# Exit: gh's own status · 2 `gh-env` failed (the stderr line names it; gh is not run unauthenticated by accident)
+# · 127 no `gh` on PATH.
+set -uo pipefail
+SELF="${BASH_SOURCE[0]}"
+while [ -L "$SELF" ]; do  # follow a symlink to the real file, so a link on PATH still finds the kit
+  LINK="$(readlink "$SELF")"
+  case "$LINK" in /*) SELF="$LINK" ;; *) SELF="$(dirname "$SELF")/$LINK" ;; esac
+done
+KIT="$(cd "$(dirname "$SELF")/.." && pwd)"
+command -v gh >/dev/null 2>&1 || { echo "kgh: no gh on PATH" >&2; exit 127; }
+EXPORTS="$(python3 "$KIT/context-db/bin/kit_profile.py" gh-env)" || { echo "kgh: kit_profile.py gh-env failed (exit $?)" >&2; exit 2; }
+eval "$EXPORTS"
+exec gh "$@"

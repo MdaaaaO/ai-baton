@@ -60,9 +60,8 @@ Review-runner for <owner/repo>#<pr>. Flags: <--deep | none>. Mode is decided by 
 Follow your agent definition ($BATON/agents/review-runner.md): pr-review steps 1–4 only, write
 $CTX/triage.json (+ traps.json, sheet.json, ff.json), return the REVIEW SHEET block with CTX/NEEDS/NOTE lines
 and nothing else. Do not post anything anywhere and do not ask questions.
-Prefix every live `gh` read with `eval "$(python3 $BATON/context-db/bin/kit_profile.py gh-env)" &&` in the same
-command (an export does not survive into the next Bash call). An auth
-failure on one of those reads is `NEEDS gh reauth`, not `unverified`.
+Run every live `gh` read as `$BATON/bin/kgh <args>`. An auth failure on one of those reads is `NEEDS gh reauth`,
+not `unverified`.
 Extra context from the queue: <pr-scan row: prio, why-now, size, human reviews, threads/bot>.
 <modelling PR: "Modelling PR — the datalake data pass and the 4b stakeholder-impact map are mandatory; write impact.json.">
 <follow_up only: "Our previous review is on head <sha7>; build the Addressed/Outstanding/Superseded/Reversed ledger first.">
@@ -84,27 +83,9 @@ Extra context from the queue: <pr-scan row: prio, why-now, size, human reviews, 
 
 ## Deep lenses (step 3, `--deep`)
 
-Before spawning, the runner runs the deterministic gate:
-```sh
-python3 $BATON/skills/pr-review/scripts/security-surface.py $CTX
-```
-No model call — it reads `bundle.json`'s changed paths and `diff.patch`'s added lines (the per-file
-patches under `diffs/` when `diff.patch` is empty). `SURFACE
-<reason>[, <reason>…]` → spawn a **fourth** lens, **security**, same brief shape as the other three,
-its scope line the printed reasons verbatim. `NONE` → spawn the usual three. A non-zero exit (unreadable
-bundle, or added lines it could not read) → spawn the usual three and report the failure (one line, the
-script's stderr) in the overview's `lenses:` line — never a silent fallback. The 5a overview names which
+The security-surface gate, the lens set and the spawn (`subagent_type: review-lens`) are one rule, in
+`$BATON/agents/review-runner.md` step 3; the lens brief is `$BATON/agents/review-lens.md`. The 5a overview names which
 lenses ran either way.
-
-Each lens is given the bundle dir and returns ≤ 12 lines of `sev · file:line · claim · what in the
-bundle shows it`:
-- **design & data contracts** — grain, keys, consumers, layer placement rules;
-- **failure modes** — NULLs, timezones, idempotency, backfill races, write-audit-publish routing, secrets/grants;
-- **verification & maintainability** — tests present and meaningful, CI coverage, docs, the slop lens;
-- **security** (only on `SURFACE`) — reads only for security: the reasons line as scope (a CI workflow
-  or action definition, hook/permission settings, token/credential handling, input reaching a shell or
-  `eval`, a permission or grant change) — does the diff widen a grant, leak a credential, or let PR-
-  controlled input reach a shell/`eval` unsanitized.
 
 The bundle-vs-live-read contract (what the runner may read outside the bundle, and under which named
 exception) is stated once, in `$BATON/agents/review-runner.md` § Contract — read it there, never repeat it here.
@@ -175,40 +156,12 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
      accepted as a config value but **not implemented**: no standing owner decision authorises an
      unattended REQUEST_CHANGES post (`scope.md` "APPROVE is never inferred"), so the runner always falls
      back to `hold` when it sees that value — an open owner question, not a guess this skill makes.
-2a. **`approve_on_clean`** (`off` default · `shadow` · `live`, beside `auto_comment.mode`, which must be
-   `live` for any post; an object `{"mode": "live"}` reads as its `.mode`; any other value makes `submit-review.sh` exit 2 and name
-   the key, and `kit-health` reports it). The path is `off` → `shadow` (the COMMENT plus the gate's verdict in the ledger) → `live`. **Clean** means all of the following, re-read by `submit-review.sh` on the exact
-   head (one missing read = refuse, never assume):
-   - **the sheet** — `$CTX/triage.json` is `[]` (no finding of any severity, a NIT included) and the
-     sidecar `$CTX/sheet.json` beside it names this repo/pr and **this head** (a sheet written on an
-     earlier head is stale; `fetch-context.sh` also deletes the runner files when the head moves), with
-     `recommend: "APPROVE-if-user-agrees"`, `needs: "nothing"`, `unverified_traps` and `demoted` empty (lists, counted by length; a bare `0` also reads), and
-     `traps.json` carries no `unverified` row; the request has no inline comments;
-   - **required checks** — the base branch's required contexts (classic branch protection, rulesets via
-     `rules/branches/<base>`, the branch summary) each a completed `success` check-run or `success`
-     status on the head; a required check not reported yet refuses; `skipped`/`neutral` count as green
-     only for checks that are not required; any other check pending or red, a red combined status, or a
-     head with no checks at all refuses. A ruleset-only branch (protection answers `404 Branch not protected`, the
-     branch summary says `protected: true`) is read from `rules/branches/<base>`; only an unreadable payload (403, a 404 with
-     another message, a failed rulesets read) refuses and says so;
-   - **dismiss stale reviews** on the base (classic `dismiss_stale_reviews` or a ruleset's
-     `dismiss_stale_reviews_on_push`) — otherwise the APPROVE would survive every later push. Off or
-     unknown → live refuses with "enable dismiss stale reviews on <base>, or keep approve_on_clean:
-     shadow"; shadow records the same line in its verdict;
-   - **PR state** — not a draft, no unresolved review thread (outdated ones included), no reviewer whose
-     latest review is CHANGES_REQUESTED, live author ≠ login, `mergeable_state` `clean` — or `blocked`
-     when protection requires N approvals and fewer than N are present (the block is the missing
-     approval). Any other `blocked` cannot be told apart from a signature/deployment/ruleset block, so
-     it refuses and says so; `unknown` (GitHub still computing) refuses too.
-   The head is re-read right before the POST (moved → exit 3, nothing posted) and the review is pinned to
-   it via `commit_id`. `off` — a clean sheet posts the plain `COMMENT`, as before. `shadow` — the clean
-   sheet still gets that same `COMMENT` (ledger `auto_commented`), and the script appends the gate's
-   verdict beside it: `shadow_approve_clean` ("would approve (clean)") or `shadow_approve_refused`
-   ("would refuse: <reasons>"); the main session reports the verdict line. An `APPROVE` request under
-   `shadow` is refused. `live` — the `APPROVE` is posted, ledger `auto_approved_clean`. Any finding (even
-   a NIT) keeps the `COMMENT`; a STOP keeps `on_stop`. `pr-scan` drops a head carrying
-   `auto_approved_clean` (or the shadow COMMENT's `auto_commented`) and counts it in `done=`; a later push
-   on an auto-approved head comes back as `re_review`, never `C`.
+2a. **`approve_on_clean`** (`off` default · `shadow` · `live`, beside `auto_comment.mode`, which must be `live` for any
+   post). The definition of a **clean** sheet, the three modes and every refusal (exit 8) are the header of
+   `$BATON/skills/pr-review/scripts/submit-review.sh`, the one home. The main session builds the request as in step 2
+   and reports the verdict line the script prints. `pr-scan` drops a head carrying `auto_approved_clean` (or the shadow
+   COMMENT's `auto_commented`) and counts it in `done=`; a later push on an auto-approved head comes back as `re_review`,
+   never `C`.
 3. **Modes** (same three-state shape as `auto_approve.mode`): `off` (default) — `pr-scan` still computes
    `.auto_comment.eligible` for visibility, nothing is spawned. `shadow` — the runner runs and the
    decision is computed, nothing is posted; a would-COMMENT decision logs ledger `shadow_comment` and the

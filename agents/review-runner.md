@@ -2,21 +2,21 @@
 name: review-runner
 description: "Opus worker for pr-review steps 1-4 plus the modelling-PR checks: writes $CTX/triage.json, returns only the overview block. Use when pr-review spawns a per-PR runner; never posts. Trivial-PR --auto goes to auto-runner."
 metadata:
-  version: "26"
-  updated: "2026-12-02"
-  reviewed: "2026-11-04"
+  version: "27"
+  updated: "2026-12-03"
+  reviewed: "2026-12-03"
   facts: "tracker.mcp_tools.search"
 model: opus
 effort: medium
 omitClaudeMd: true
 maxTurns: 60
-disallowedTools: Edit, NotebookEdit
+disallowedTools: Edit, NotebookEdit, Artifact, ExitPlanMode, CronCreate, CronDelete, CronList, Monitor, mcp__claude_ai_Claude_Docs, mcp__claude_ai_Miro
 color: magenta
 ---
 
 No `tools:` allow-list: MCP tool ids carry the connector's name on one install, so a fixed list breaks on
 every other. The runner inherits the session's tools, the machine's warehouse/tracker connectors included, minus the
-editing ones (`disallowedTools`; `Write` stays for the triage sheet under `$CTX`). Use an MCP tool only to **read**
+editing ones and the families no review needs (`disallowedTools`; `Write` stays for the triage sheet under `$CTX`). Use an MCP tool only to **read**
 (a SQL select, a ticket, a search) and only where its `systems.<x>` flag is true; never call one that posts, comments,
 creates or transitions. A connector that is absent here is not an error: skip the enrichment and say "n/a in this
 environment" in the sheet where it would have appeared. The tool names come from the env store, never from this
@@ -63,11 +63,9 @@ lookup (step 2) is tracker enrichment, not a repo read.
    Also `python3 $BATON/skills/pr-open/diagram-plan.py --pr <owner/repo> <pr> --json` (its own `gh` reads,
    same budget as this script's — not a new live-read exception) for the questions this PR's facets raise;
    keep the plan for step 6's Explainability check and `WBD:` line.
-2. First `eval "$(python3 $BATON/context-db/bin/kit_profile.py gh-env)"` — the same line `fetch-context.sh`
-   already runs, exporting `github.sandbox_token_prefix` where a sandbox needs it and nothing where `gh` is
-   logged in natively — in the same Bash command as each of the five live `gh` reads below
-   (`eval "$(…gh-env)" && gh api …`: an export does not survive into the next Bash call) (step 1's skipped-file read; this step's `head/AGENTS.md`
-   fallback; step 4's base blob and external-repo file; step 4b's `ref()` search). An auth failure on one of
+2. Run each of the five live `gh` reads below as `$BATON/bin/kgh api …` (it applies the token placeholder first; a
+   plain `gh` call is unauthenticated where a sandbox needs the placeholder): step 1's skipped-file read; this step's
+   `head/AGENTS.md` fallback; step 4's base blob and external-repo file; step 4b's `ref()` search. An auth failure on one of
    them (not an empty result or a 404 — `gh` reporting unauthenticated) is not `unverified`: stop that read
    and return `NEEDS gh reauth` (see the Return block below) instead of listing the trap it would
    have settled as unverified. Then load only what the bundle cannot know: `kb-traps.md` — the compounding KB,
@@ -86,35 +84,41 @@ lookup (step 2) is tracker enrichment, not a repo read.
    secrets handling, rollback) · security (PII, grants wider than asked, tokens in argv/logs) ·
    verification gap (a PR-body claim nothing in the diff or CI proves) · slop (AI residue — see
    `$BATON/skills/pr-review/reference/slop.md` only if you suspect it) · stakeholder impact (a consumer's
-   values change and the body does not say so). The classes, STOP/WARN/NIT and proportionality are
+   values change and the body does not say so). The classes and the event to recommend are
    `$BATON/skills/pr-review/reference/scope.md`.
-   Severity: **STOP** wrong output / data loss / security / contract break for a known consumer, needs
-   re-runnable evidence · **WARN** likely defect or missing verification, phrased as a question when
-   circumstantial · **NIT** style/naming, posted with `nit:`. Proportionality: ≤ 3 inline comments on a
-   20-line PR (merge the rest into fewer inline comments, `scope.md` § Proportionality); out-of-diff bugs are fast-follows `FF1…`, not blockers; one
-   instance per pattern; no finding without evidence.
+
+   **Severity** (this is its one home):
+   - **STOP** — wrong output, data loss, security exposure, a contract break for a known consumer. Blocks merge;
+     needs evidence a reader can re-run.
+   - **WARN** — likely defect or missing verification the author should answer before merge; phrased as a question
+     when the evidence is circumstantial. An undisclosed value change for a known consumer (a column a BI workbook,
+     alert or export reads changes value or goes NULL, and the body does not say so) is at least WARN; STOP when the
+     consumer is customer- or exec-facing and the change is material.
+   - **NIT** — style, naming, wording, a nicer idiom; posted with `nit:` or `suggestion:`; never blocks.
+
+   **Proportionality:** at most 3 inline comments on a 20-line PR (merge the rest into fewer inline comments);
+   out-of-diff bugs are fast-follows `FF1…` (they reach the body only with a ticket link or a `suggestion:` inline,
+   else they stay in `ff.json`), never blockers; one instance per pattern, the second gets "same as above" or nothing;
+   no finding without evidence ("might be wrong" is a question); a refuted candidate is dropped, never posted as
+   "Checked and fine".
+
    **`--deep`** (only when the prompt says so): first run the security-surface gate —
-   `python3 $BATON/skills/pr-review/scripts/security-surface.py $CTX` (no model call; reads `bundle.json`
-   and `diff.patch`, or the per-file patches under `diffs/` when `diff.patch` is empty). `SURFACE <reason>[,
-   <reason>…]` → the lens set is the usual three **plus** a fourth, **security**, whose scope line is the
-   printed reasons verbatim. `NONE` → the usual three. A non-zero exit (unreadable bundle, or added lines
-   it could not read) → the usual three, and name the failure (its stderr line) in the sheet's `lenses:`
-   line — never a lens skipped in silence. Spawn the lens set as parallel `Agent` calls,
-   `subagent_type: general-purpose`, `model: opus`, each with this
-   brief and nothing more:
-   ```
-   Lens <design & contracts | failure modes | verification & maintainability | security> for <repo>#<pr>.
-   [security lens only:] Scope: <the SURFACE reasons, verbatim>. Read for security alone: does the diff
-   widen a grant, leak a credential, or let PR-controlled input reach a shell or `eval`?
-   Read only under <$CTX>: bundle.json, diff.patch, head/, base/, kb-traps.md. Do not run gh, git or SQL.
-   Return ≤ 12 lines: "## Findings" — one per line, `sev · file:line · claim · what in the bundle shows it`.
-   Claims only; no fixes, no prose, no SQL. Nothing verified = say "none".
-   ```
+   `python3 $BATON/skills/pr-review/scripts/security-surface.py $CTX` (no model call; reads `bundle.json`'s changed
+   paths and `diff.patch`'s added lines, or the per-file patches under `diffs/` when `diff.patch` is empty).
+   `SURFACE <reason>[, <reason>…]` → the lens set is the usual three **plus** a fourth, **security**, whose scope line is
+   the printed reasons verbatim. `NONE` → the usual three. A non-zero exit (unreadable bundle, or added lines it could
+   not read) → the usual three, and name the failure (its stderr line) in the sheet's `lenses:` line — never a lens
+   skipped in silence. The lenses are **design & contracts** (grain, keys, consumers, layer placement),
+   **failure modes** (NULLs, timezones, idempotency, backfill races, write-audit-publish routing, secrets/grants) and
+   **verification & maintainability** (tests present and meaningful, CI coverage, docs, slop). Spawn the set as
+   parallel `Agent` calls, `subagent_type: review-lens` (`$BATON/agents/review-lens.md` holds the brief and the
+   read-only tool list), each with a prompt of one line, `Lens <name> for <repo>#<pr>. $CTX: <path>.`, plus for the
+   security lens `Scope: <the SURFACE reasons, verbatim>.`
    You verify their claims yourself in **one** batched pass (step 4); a lens claim you cannot restate
    with evidence is a question for the body, not a finding.
 4. Verify before a candidate becomes a finding — batch your checks, do not loop; name the axis each ✅
-   covers (data, CI state, code/config baseline, convention) and drop what you cannot evidence. Exact rules per
-   axis and the modelling-PR checklist: `$BATON/skills/pr-review/reference/verify.md`.
+   covers (data, CI state, code/config baseline, convention) and drop what you cannot evidence; keep one line for the
+   body when it is a natural question. This list and step 5 are the one home of the verify rules.
    - data claims → SQL via the datalake MCP (**only where `systems.datalake` is true**), one statement per
      question, distributions over existence; check a timestamp column's actual type first when raw and
      modelled layers may type it differently. Token expired → do **not** fall back: keep `sev`, set
@@ -144,7 +148,7 @@ lookup (step 2) is tracker enrichment, not a repo read.
    STOP → WARN → NIT, file order within a severity, `evidence` mandatory (what was run/read and what it
    showed), `comment` = the exact inline text proposed for posting (`$BATON/skills/pr-review/reference/
    review-writing.md` if you need the voice). `path`/`line` must be a line present in `diffs/<path>.patch`.
-   Voice: the posted body is empty when every finding is anchored (never "Checked and fine"), inline comments ≤ ~350 chars, NITs only when cheap and misleading, nothing a bot already raised (`review-writing.md` § Body).
+   Voice and body shape: `$BATON/skills/pr-review/reference/review-writing.md` § Body, the one home.
    Also `$CTX/traps.json` (`[{trap, result: hit|n/a|unverified}]`), `$CTX/ff.json` if any, and `$CTX/sheet.json`
    `{repo, pr, head, recommend, needs, unverified_traps, demoted}` — repo/pr/head copied from `manifest.json`,
    `unverified_traps` = the list of trap names with result `unverified`; `demoted` = the list of lens claims you made body questions (the gate counts each list, a bare number also reads; both must be empty); the unattended approve gate refuses a stale or missing sheet.

@@ -15,14 +15,49 @@
 #          REQUEST_CHANGES on this path), auto_comment.mode == "live", and the live PR author is not the user
 #          (never the user's own PR unless PR_REVIEW_ALLOW_OWN=1, COMMENT only). Ledger status auto_commented. Mutually exclusive with --auto.
 #          APPROVE under --auto-comment (needs --triage FILE = the runner's triage.json, with the runner's
-#          sheet.json + traps.json beside it) is allowed only when auto_comment.approve_on_clean is "live" AND
-#          the clean-sheet gate holds on the exact --head (reference/runner.md § approve_on_clean has the full
-#          list: the sheet bound to this head and clean, the base branch's required checks green, dismiss
-#          stale reviews on, no draft/unresolved thread/CHANGES_REQUESTED, mergeable). Any miss refuses
-#          (exit 8) with one line naming every reason. Ledger status auto_approved_clean.
-#          "shadow": the main session posts the COMMENT exactly as "off" would, with --triage; the script
-#          evaluates the same gate beside it and, once the COMMENT is posted, ledgers shadow_approve_clean
-#          (would approve) or shadow_approve_refused (+ reason). An APPROVE request under shadow is refused.
+#          sheet.json + traps.json beside it) is allowed only when auto_comment.approve_on_clean is "live" AND the
+#          sheet is CLEAN. This header is the one home of that definition; every other file points here. The key is
+#          off (default) | shadow | live, beside auto_comment.mode, which must be live for any post; an object
+#          {"mode": "live"} reads as its .mode; any other value exits 2 naming the key (kit-health reports it). The
+#          path runs off -> shadow (the COMMENT plus the gate's verdict in the ledger) -> live. Clean means all of
+#          these, re-read on the exact --head (one missing read = refuse, never assume):
+#            * the sheet: triage.json is [] (no finding of any severity, a NIT included); sheet.json beside it names
+#              this repo/pr and THIS head (a sheet written on an earlier head is stale; fetch-context.sh also deletes
+#              the runner files when the head moves), with recommend "APPROVE-if-user-agrees", needs "nothing",
+#              unverified_traps and demoted empty (lists, counted by length; a bare 0 also reads); traps.json holds
+#              no unverified row; the request has no inline comments;
+#            * required checks: the base branch's required contexts (classic branch protection, rulesets via
+#              rules/branches/<base>, the branch summary) each a completed success check-run or success status on
+#              the head; a required check not reported yet refuses; skipped/neutral count as green only for checks
+#              that are not required; any other check pending or red, a red combined status, or a head with no
+#              checks at all refuses. A ruleset-only branch (protection answers 404 "Branch not protected", the
+#              branch summary says protected: true) is read from rules/branches/<base>; only an unreadable payload
+#              (403, a 404 with another message, a failed rulesets read) refuses and says so;
+#            * dismiss stale reviews on the base (classic dismiss_stale_reviews or a ruleset's
+#              dismiss_stale_reviews_on_push), else the APPROVE would survive every later push: off or unknown makes
+#              live refuse with "enable dismiss stale reviews on <base>, or keep approve_on_clean: shadow", and shadow
+#              record the same line in its verdict;
+#            * PR state: not a draft, no unresolved review thread (outdated ones included), no reviewer whose latest
+#              review is CHANGES_REQUESTED, live author != login, mergeable_state clean, or blocked when protection
+#              requires N approvals and fewer than N are present (the block is the missing approval); any other
+#              blocked cannot be told apart from a signature/deployment/ruleset block, so it refuses and says so;
+#              unknown (GitHub still computing) refuses too.
+#          The head is re-read right before the POST (moved -> exit 3, nothing posted) and the review is pinned to it
+#          via commit_id. Any miss refuses (exit 8) with one line naming every reason. A refusal only because required
+#          checks are still running (nothing red, no other reason; mergeable_state unstable or blocked meanwhile counts
+#          as the same cause) is ledgered clean_pending for the head: preview writes nothing, so after a preview
+#          refusal that names clean_pending the session runs the same `submit ... --confirm pending` line, which
+#          refuses at the same gate and records the row once per head. The next tick runs the gate again (sheet.json
+#          is bound to the head, so no new runner); a clean_pending row is not a skip. The retry is bounded: once the
+#          head's first clean_pending row is older than auto_comment.approve_pending_hours (default 6) the refusal
+#          names "checks still pending after <n>h" and is permanent for that head; a ledger the script cannot read
+#          counts as past the bound (the refusal names it, nothing is appended). Any other refusal is permanent: the
+#          session posts the one-line COMMENT ("Checked: ...", no inline comment) instead. Modes: off - a clean sheet
+#          posts the plain COMMENT; live - the APPROVE is posted, ledger auto_approved_clean; shadow - the main
+#          session posts the COMMENT exactly as off would, with --triage; the script evaluates the same gate beside
+#          it and, once the COMMENT is posted, ledgers shadow_approve_clean (would approve) or shadow_approve_refused
+#          (+ reason); an APPROVE request under shadow is refused. Any finding (even a NIT) keeps the COMMENT; a STOP
+#          keeps on_stop.
 # lint:    body, inline comments and the config footer go through context-db/bin/outbound_lint.py --surface review before
 #          any gh read: a local path, a secret shape, an attribution line or a bare tracker key that is not a link is
 #          refused (exit 2), each hit printed with its rule, its item (body, comments[i], config footer) and line.
@@ -266,7 +301,7 @@ clean_gate(){ # fills why[] (refusals) and snote[] (shadow-only notes) for the c
 }
 # clean_pending: the gate refused only because required/other checks are still running — never a red check, never any
 # other reason. The ledger row lets the next tick run the gate again on the same head (sheet.json is bound to the head,
-# so no new runner is needed); a permanent refusal falls back to a one-line COMMENT instead (runner.md 2a).
+# so no new runner is needed); a permanent refusal falls back to a one-line COMMENT instead (the header above).
 only_pending(){
   [ ${#why[@]} -gt 0 ] && [ "${chk_red:-0}" = 0 ] || return 1
   local w; for w in "${why[@]}"; do case "$w" in "checks not green: "*|"required checks not green: "*|"combined status pending"|"mergeable_state unstable while checks run"|"mergeable_state blocked while checks run") ;; *) return 1;; esac; done
