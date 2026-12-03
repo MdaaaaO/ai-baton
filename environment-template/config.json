@@ -193,6 +193,10 @@
       "hard_stop": false
     }
   },
+  "outbound": {
+    "_comment": "chat_send: deny | allow — whether a session may send a chat message itself (a Slack MCP send tool) or only draft it; the PreToolUse hook (ctx_adapter.py, outbound_lint.py check_post) denies a send unless this is `allow`. Optional; absent = deny.",
+    "chat_send": "deny"
+  },
   "systems": {
     "jira": false,
     "slack": false,
