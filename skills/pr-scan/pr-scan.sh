@@ -20,7 +20,7 @@
 # double append.
 #
 # `--brief` renders the brief itself (`brief.py`: the five sections of `SKILL.md` § Answer, or the single word
-# `NO-OP` when new=0 and pending_auto=0) on stdout instead of the table; the summary line then goes to stderr. It
+# `NO-OP` when new=0, hidden_new=0 and pending_auto=0) on stdout instead of the table; the summary line then goes to stderr. It
 # writes `brief.md` and `printed.json` (the rows the tables printed, `[]` on NO-OP) into the run dir. `--brief
 # --mark` then marks exactly those printed rows itself and drops the MARK trailer: the default `/pr-scan` call,
 # where the brief goes straight to the session that shows it. `--mark-only --run` marks a run's `printed.json`
@@ -46,7 +46,7 @@
 # threads never re-surface — the open thread is the gate, not a to-do. done = our review sits on this head and
 # nothing waits on us: kept (lowest prio, never counted as new) while our APPROVE / REQUEST_CHANGES stands on an
 # open PR, and once for a review the kit posted (ledger `reviewed` / `auto_commented`); everything else drops.
-# new (summary) = shown rows not yet `surfaced` on this (head, kind), `done` rows aside; the brief is NO-OP when new=0 and pending_auto=0
+# new (summary) = shown rows not yet `surfaced` on this (head, kind), `done` rows aside; the brief is NO-OP when new=0, hidden_new=0 and pending_auto=0 (hidden_new = unseen rows past max_rows)
 # (pending_auto = C-eligible rows, cap-deferred included, with no terminal ledger status on this head, surfaced or not).
 # errors= counts gh calls that failed after a retry (a failed call is never an empty queue); retries= the ones
 # that recovered. Concurrency: one scan at a time (.scan.lock); `--mark-only`'s ledger append takes its own
@@ -402,7 +402,8 @@ fi
 
 # 4. rank + present — `new` and `auto` are counted over the SHOWN rows, which are exactly the rows --mark-only records
 # The SHOWN rows (`.[:max_rows]`) are chosen first: every C-eligible row (it already holds a max_per_tick slot, so the
-# runner must get it, whatever auto_comment.prios holds), then the rest in rank order up to max_rows. queue.json is that
+# runner must get it, whatever auto_comment.prios holds), then the UNSEEN rows (not surfaced yet, not `done`) in rank order,
+# then the surfaced rows, up to max_rows — so an unseen row never hides below the cut behind rows already surfaced. queue.json is that
 # shown set in prio order (the printed table), followed by the rows cut off, so every `.[:$m]` reader stays right.
 # If more eligible rows than max_rows exist (max_per_tick > max_rows) the first max_rows of them in slot order (candidates
 # order, the order the slots were handed out: direct and team rows oldest first-surfaced then oldest `updatedAt`; sweep rows
@@ -412,7 +413,8 @@ jq -s --argjson m "$MAXROWS" 'def rk: sort_by([.prio, (if (.auto_comment.eligibl
   . as $in | rk as $all
   | ([$in[] | select(.auto_comment.eligible // false)][:$m]) as $e
   | ([$all[] | select((.auto_comment.eligible // false) | not)]) as $r
-  | ($r[:($m - ($e|length))]) as $rs
+  | ([$r[] | select((.surfaced|not) and .kind!="done")] + [$r[] | select(((.surfaced|not) and .kind!="done") | not)]) as $ordered
+  | ($ordered[:($m - ($e|length))]) as $rs
   | (($e + $rs) | rk) as $shown
   | $shown + [$all[] | select(. as $x | ($shown | index([$x]) | not))]' "$OUT/candidates.jsonl" > "$OUT/queue.json"
 # one `state` (+ `section`, `state_label`) per row from the row's own kind / review and the ledger's entries
@@ -425,6 +427,8 @@ else
 fi
 shown=$(jq --argjson m "$MAXROWS" '.[:$m] | length' "$OUT/queue.json"); cand=$(jq length "$OUT/queue.json")
 newc=$(jq --argjson m "$MAXROWS" '[.[:$m][] | select((.surfaced|not) and .kind!="done")] | length' "$OUT/queue.json")
+# hidden_new: unseen rows past max_rows (only when there are more of them than slots), `done` rows aside
+hiddennew=$(jq --argjson m "$MAXROWS" '[.[$m:][] | select((.surfaced|not) and .kind!="done")] | length' "$OUT/queue.json")
 autoc=$(jq --argjson m "$MAXROWS" '[.[:$m][] | select(.auto.eligible // false)] | length' "$OUT/queue.json")
 autocmt=$(jq --argjson m "$MAXROWS" '[.[:$m][] | select(.auto_comment.eligible // false)] | length' "$OUT/queue.json")
 # pending_auto: C-eligible rows (they hold a max_per_tick slot, so they are always shown unless max_per_tick > max_rows —
@@ -442,7 +446,7 @@ if [ "$QUIET" = 0 ]; then
     | awk -F'\t' '{printf "%-4s %-28s %-10s %-4s %-18s %-9s %-7s %-14s %-24s %s\n",$1,$2,$3,$4,$5,$6,$7,$8,$9,$10}'
   echo "-- * = not surfaced before on this head; ! = over deep threshold ($DEEP lines); A = trivial-PR auto-approve eligible (mode=$AUTO_MODE); C = unattended auto-COMMENT eligible (mode=$AUTOC_MODE); ? = review state unavailable (see errors); LINES/F = added+deleted / files; HUMANS = last state per human reviewer; STATE = brief section (SKILL.md § Answer)"
 fi
-SUMMARY="summary: union=$total candidates=$cand shown=$shown new=$newc auto=$autoc auto_mode=$AUTO_MODE auto_comment=$autocmt auto_comment_mode=$AUTOC_MODE pending_auto=$pendauto dropped(bots=$dropped_bot draft=$dropped_draft stale>${DAYS}d=$dropped_stale done=$dropped_done skipped=$dropped_skip approved=$dropped_approved cap=$dropped_cap failed=$dropped_fail) degraded=$degraded cache_hits=$cache_hits errors=$FAILS retries=$RETRIES out=$OUT"
+SUMMARY="summary: union=$total candidates=$cand shown=$shown new=$newc hidden_new=$hiddennew auto=$autoc auto_mode=$AUTO_MODE auto_comment=$autocmt auto_comment_mode=$AUTOC_MODE pending_auto=$pendauto dropped(bots=$dropped_bot draft=$dropped_draft stale>${DAYS}d=$dropped_stale done=$dropped_done skipped=$dropped_skip approved=$dropped_approved cap=$dropped_cap failed=$dropped_fail) degraded=$degraded cache_hits=$cache_hits errors=$FAILS retries=$RETRIES out=$OUT"
 printf '%s\n' "$SUMMARY" > "$OUT/summary.txt"
 if [ "$BRIEF" = 1 ]; then
   # stdout carries the brief alone (or NO-OP); the summary line goes to stderr, where pr-scan-monitor.sh reads out= from it

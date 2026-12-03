@@ -6,7 +6,7 @@ Loaded from `SKILL.md` § Answer. The rules below are the code's rules: a change
 
 ## NO-OP
 
-The summary says `new=0` and `pending_auto=0`: the whole output is the single word `NO-OP`, no table and no trailer,
+The summary says `new=0`, `hidden_new=0` and `pending_auto=0`: the whole output is the single word `NO-OP`, no table and no trailer,
 and `printed.json` is `[]`, so `--mark` marks nothing. A sweep error does not change the word; `pr-scan.sh` exits 1
 on it, and the Monitor path turns that exit into its own `PR SCAN ERRORS` line (`SKILL.md` § `--monitor`: for a session that is awake anyway).
 
@@ -18,12 +18,16 @@ Real markdown, no code fence, so the terminal draws the tables. Nothing before t
    Time from the clock (UTC), counts from the summary line. `dropped:` lists only the non-zero buckets, in the order
    `bots` · `draft` · `stale` · `done` · `skipped` · `approved` · `over cap` · `failed`; with none, the segment is left out.
 2. The five sections, always in this order, each a bold title line, then its table, or the word `none` when empty:
-   **Needs you** · **New — not started** · **Handled this tick** · **Follow-up — manual** · **Watching**. A row goes in
+   **Needs you** · **New — not started** · **Handled this tick** · **Follow-up — manual** · **Watching**. When every
+   row of a section is in one repo, the title line ends ` · <repo>` and the PR cell drops the repo (see § Width). A row goes in
    the section its `.section` (`row-state.py`) names, never a grouping computed here; a row with no `.section` (the
    row-state step failed, so `errors` is not 0) goes in **New — not started** with State `?`. A blank line follows each.
 3. The rows are the shown rows `.[:max_rows]` of `queue.json`; the sections group them, they never re-rank which rows
    made the cut. These are the printed rows, written to `printed.json`.
-4. Trailing lines: `**Auto** (<auto_mode>) · …`, `**AUTO-COMMENT** (<auto_comment_mode>) · …`, then
+4. With `hidden_new` above 0 in the summary (unseen rows `max_rows` cut; `pr-scan.sh` shows unseen rows before
+   surfaced ones, so this needs more unseen rows than `max_rows`), the line `+<n> more new rows beyond max_rows`
+   follows the sections.
+5. Trailing lines: `**Auto** (<auto_mode>) · …`, `**AUTO-COMMENT** (<auto_comment_mode>) · …`, then
    `**Errors** · …` only when `errors.txt` has lines, then `**Next** · …`, then the `MARK` trailer. `--brief --mark`
    has marked the run already and prints no trailer.
 
@@ -32,23 +36,24 @@ Real markdown, no code fence, so the terminal draws the tables. Nothing before t
 Same meaning in every section.
 
 - `#` — row number, counting across sections (not restarting per section).
-- `PR` — always a `[repo#n](url)` link, repo without the `<org>/` prefix.
-- `Prio` — `<n> · <word>`: `1 · direct`, `2 · follow-up`, `3 · team`, `4 · sweep`, `5 · other`, `6 · reviewed`; then
-  ` ‼ deep` when the row is over `deep_lines`, and ` ✓ auto` when it passed the trivial gate (`.auto.eligible`). No `*`
-  marker: first-time rows are counted in `new`.
-- `Why now` — one clause of fact the other columns do not carry: prio 1 → `direct request, updated MM-DD`; prio 2 →
-  `author replied in N thread(s)` (a follow-up; `?` threads when they could not be read) or `new head since your
-  review` (a re-review); prio 3 → `via @<team>` (the first requested team that is one of `github.owner_teams`; any
-  requested team when that key is unset; else `team request`); prio 4/5 → `updated MM-DD`; prio 6 →
-  `your review on this head`. `MM-DD` is the PR's `updatedAt`, the only date the queue holds.
+- `PR` — always a link: `[repo#n](url)`, repo without the `<org>/` prefix, or `[#n](url)` in a section whose title
+  names the repo.
+- `Prio` — the number: `1` direct, `2` follow-up, `3` team, `4` sweep, `5` other, `6` reviewed; then ` ‼` when the row
+  is over `deep_lines`, and ` ✓` when it passed the trivial gate (`.auto.eligible`). No `*` marker: first-time rows
+  are counted in `new`.
+- `Why now` — one clause of fact the other columns do not carry: prio 1 → `direct, upd MM-DD`; prio 2 →
+  `replied in N` (a follow-up: threads the author replied in; `?` when they could not be read) or `new head`
+  (a re-review); prio 3 → `via @<team>` (the first requested team that is one of `github.owner_teams`; any
+  requested team when that key is unset; else `team request`); prio 4/5 → `upd MM-DD`; prio 6 →
+  `your review`. `MM-DD` is the PR's `updatedAt`, the only date the queue holds.
 - `Size` — `lines/files` (no spaces).
 - `Humans · Thr · Bot` — last state per human reviewer (`APP`/`CHA`/`COM`, comma-joined, `–` if none, `?` when the
   reviews could not be read) · unresolved thread count (`?` when the threads could not be read) · review-bot
   Assessment on this head (`🟢`/`🟡`/`🔴`, `–` if none).
 - `Author · Title` — first name from the profile's `github.display_names` map, otherwise the login verbatim · title cut
-  to 45 characters plus `…`.
-- `State` — `.state_label` verbatim (e.g. `handled (review #123456)`, `needs you (STOP)`, `new (auto)`,
-  `follow-up (manual)`, `watching (you approved)`).
+  to at most 45 characters plus `…`, and shorter where § Width asks.
+- `State` — the text in the parentheses of `.state_label` (the section title says the rest): `review #123456`, `STOP`,
+  `auto`, `manual`, `you approved`; a label with no parentheses verbatim.
 - A cell never wraps: whitespace runs fold to one space and a `|` is escaped as `\|`.
 - `**Auto**` — each shown `.auto.eligible` row as `[repo#n](url) <class> (<packages>) · threads <n> · bot <verdict>`,
   comma-joined, or `none`: the gate's facts the queue holds (no CI state: `queue.json` carries none).
@@ -58,6 +63,15 @@ Same meaning in every section.
 - `**Errors**` — the first three lines of `errors.txt`, `; `-joined, `(+N more in errors.txt)` past three.
 - `**Next**` — `` `/pr-review <org>/<repo> <pr>` for the row you pick · errors <n> ``.
 - `MARK` — `MARK — run: bash $BATON/skills/pr-scan/pr-scan.sh --mark-only --run '<out dir>'` with the run dir.
+
+## Width
+
+A rendered table row is at most 95 characters wide, a `[text](url)` link counted as `[text]` (the target is not
+drawn; a wider table shows as stacked cards). `brief.py` holds it by the cells above (the prio number without its word,
+short Why now clauses, the parenthesised State, the repo moved to the section title when the section has one) and
+last by the title: it is cut to the longest of 45 characters that fits, never under 8. Cells other than the title are
+never cut, so a row with very long cells can pass 95. The worked example's rows all fit, and
+`context-db/tests/test_pr_scan_brief.py` asserts it.
 
 ## Worked example
 
@@ -69,16 +83,16 @@ file shows it as text:
 ```markdown
 **PR QUEUE** · 2026-12-02 06:00 UTC · 5 candidates · 2 new · dropped: 33 bots · 1 draft · 9 done · 2 approved · errors 0
 
-**Needs you**
+**Needs you** · widgets
 | # | PR | Prio | Why now | Size | Humans · Thr · Bot | Author · Title | State |
 |--:|----|------|---------|-----:|:--:|----|----|
-| 1 | [widgets#12](https://github.com/acme/widgets/pull/12) | 2 · follow-up | author replied in 1 thread | 592/2 | APP · 1 · 🟢 | Alice · Migrate the model descriptions to the new reg… | needs you (author replied) |
+| 1 | [#12](https://github.com/acme/widgets/pull/12) | 2 | replied in 1 | 592/2 | APP · 1 · 🟢 | Alice · Migrate the … | author replied |
 
 **New — not started**
 | # | PR | Prio | Why now | Size | Humans · Thr · Bot | Author · Title | State |
 |--:|----|------|---------|-----:|:--:|----|----|
-| 2 | [gadgets#7](https://github.com/acme/gadgets/pull/7) | 1 · direct ✓ auto | direct request, updated 12-01 | 12/1 | – · 0 · – | carol · Pin the toolchain \| bump lockfile | new (auto) |
-| 3 | [widgets#30](https://github.com/acme/widgets/pull/30) | 3 · team | via @platform | 159/3 | – · ? · 🟡 | dave · Add retries | new (manual) |
+| 2 | [gadgets#7](https://github.com/acme/gadgets/pull/7) | 1 ✓ | direct, upd 12-01 | 12/1 | – · 0 · – | carol · Pin the tool… | auto |
+| 3 | [widgets#30](https://github.com/acme/widgets/pull/30) | 3 | via @platform | 159/3 | – · ? · 🟡 | dave · Add retries | manual |
 
 **Handled this tick**
 none
@@ -86,10 +100,10 @@ none
 **Follow-up — manual**
 none
 
-**Watching**
+**Watching** · widgets
 | # | PR | Prio | Why now | Size | Humans · Thr · Bot | Author · Title | State |
 |--:|----|------|---------|-----:|:--:|----|----|
-| 4 | [widgets#44](https://github.com/acme/widgets/pull/44) | 6 · reviewed ‼ deep | your review on this head | 901/14 | – · 2 · 🔴 | erin · Refactor the exporter | watching (you approved) |
+| 4 | [#44](https://github.com/acme/widgets/pull/44) | 6 ‼ | your review | 901/14 | – · 2 · 🔴 | erin · Refactor the ex… | you approved |
 
 **Auto** (shadow) · [gadgets#7](https://github.com/acme/gadgets/pull/7) patch-bump (left-pad 1.0.0→1.0.1) · threads 0 · bot –
 **AUTO-COMMENT** (shadow) · [gadgets#7](https://github.com/acme/gadgets/pull/7)

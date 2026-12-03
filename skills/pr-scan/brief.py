@@ -4,7 +4,7 @@
 Renders the pr-scan brief from one finished run dir, so no model turns it into markdown. Reads
 `<dir>/queue.json` (rows with `.section` / `.state_label` from row-state.py), `<dir>/summary.txt` (the
 sweep's `summary:` line) and `<dir>/errors.txt`; prints the brief, or the single word `NO-OP` when the
-summary says `new=0` and `pending_auto=0`. The layout is `reference/answer-format.md` § Template; its column
+summary says `new=0`, `hidden_new=0` and `pending_auto=0`. The layout is `reference/answer-format.md` § Template; its column
 rules are the functions below.
 
 Writes two files beside `queue.json`:
@@ -34,6 +34,8 @@ DROPPED = (("bots", "bots"), ("draft", "draft"), ("stale", "stale"), ("done", "d
 BOT = {"green": "🟢", "yellow": "🟡", "red": "🔴"}
 DASH = "–"
 TITLE_MAX = 45
+TITLE_MIN = 8
+WIDTH_MAX = 95   # a rendered table row stays within this many characters, link targets left out
 TABLE_HEAD = ("| # | PR | Prio | Why now | Size | Humans · Thr · Bot | Author · Title | State |\n"
               "|--:|----|------|---------|-----:|:--:|----|----|")
 MARK = "MARK — run: bash $BATON/skills/pr-scan/pr-scan.sh --mark-only --run '{out}'"
@@ -63,22 +65,35 @@ def short_repo(row: dict) -> str:
     return str(row.get("repo", "")).split("/")[-1]
 
 
-def link(row: dict) -> str:
-    return f"[{short_repo(row)}#{row.get('pr')}]({row.get('url', '')})"
+def link(row: dict, bare: bool = False) -> str:
+    """`[repo#n](url)`; `[#n](url)` when the section title names the repo (`bare`)."""
+    return f"[{'' if bare else short_repo(row)}#{row.get('pr')}]({row.get('url', '')})"
 
 
 def mmdd(iso) -> str:
     return iso[5:10] if isinstance(iso, str) and len(iso) >= 10 else "?"
 
 
+def width(line: str) -> int:
+    """Characters a rendered row takes: a `[text](url)` link counts as `[text]` (the target is not drawn)."""
+    return len(re.sub(r"\]\([^)]*\)", "]", line))
+
+
 def prio_cell(row: dict) -> str:
-    p = row.get("prio")
-    s = f"{p} · {PRIO_WORDS.get(p, '?')}"
+    """The prio number (answer-format.md § Column rules names the words), then ` ‼` over deep_lines, ` ✓` trivial."""
+    s = str(row.get("prio"))
     if row.get("deep"):
-        s += " ‼ deep"
+        s += " ‼"
     if (row.get("auto") or {}).get("eligible"):
-        s += " ✓ auto"
+        s += " ✓"
     return s
+
+
+def state_cell(row: dict) -> str:
+    """`.state_label` less what its section title already says: the text in its parentheses, else the label."""
+    label = str(row.get("state_label") or "?")
+    m = re.fullmatch(r"[^()]*\((.*)\)", label)
+    return m.group(1) if m else label
 
 
 def team_slug(t: str) -> str:
@@ -90,23 +105,22 @@ def why_now(row: dict, owner_teams: list) -> str:
     """One clause of fact the other columns do not carry (answer-format.md § Why now)."""
     p = row.get("prio")
     if p == 6:
-        return "your review on this head"
+        return "your review"
     if p == 1:
-        return f"direct request, updated {mmdd(row.get('updated'))}"
+        return f"direct, upd {mmdd(row.get('updated'))}"
     if p == 2:
         if row.get("kind") == "follow_up":
             n = (row.get("threads") or {}).get("mine")
-            if n is None:   # the threads could not be read: unknown, like the Thr column
-                return "author replied in ? threads"
-            return f"author replied in {n} thread{'' if n == 1 else 's'}"
-        return "new head since your review"
+            # the threads could not be read: unknown, like the Thr column
+            return f"replied in {'?' if n is None else n}"
+        return "new head"
     if p == 3:
         teams = [t for t in (row.get("requested") or []) if isinstance(t, str) and t.startswith("@")]
         if owner_teams:   # github.owner_teams set: only one of the user's own teams explains the request
             mine = {team_slug(t) for t in owner_teams}
             teams = [t for t in teams if team_slug(t) in mine]
         return f"via {teams[0]}" if teams else "team request"
-    return f"updated {mmdd(row.get('updated'))}"
+    return f"upd {mmdd(row.get('updated'))}"
 
 
 def humans_cell(row: dict) -> str:
@@ -119,18 +133,31 @@ def humans_cell(row: dict) -> str:
     return f"{h} · {t} · {BOT.get(row.get('bot'), DASH)}"
 
 
-def author_cell(row: dict, names: dict) -> str:
+def author_cell(row: dict, names: dict, limit: int = TITLE_MAX) -> str:
     login = str(row.get("author", ""))
     title = " ".join(str(row.get("title", "")).split())
-    if len(title) > TITLE_MAX:
-        title = title[:TITLE_MAX] + "…"
+    if len(title) > limit:
+        title = title[:limit] + "…"
     return f"{names.get(login) or login} · {title}"
 
 
-def row_line(i: int, row: dict, names: dict, owner_teams: list) -> str:
-    cells = [str(i), link(row), prio_cell(row), why_now(row, owner_teams), f"{row.get('lines')}/{row.get('files')}",
-             humans_cell(row), author_cell(row, names), row.get("state_label") or "?"]
-    return "| " + " | ".join(cell(c) for c in cells) + " |"
+def row_line(i: int, row: dict, names: dict, owner_teams: list, bare: bool = False) -> str:
+    """One table row. The title is cut as far as it takes to stay within WIDTH_MAX (never under TITLE_MIN)."""
+    line = ""
+    for limit in range(TITLE_MAX, TITLE_MIN - 1, -1):
+        cells = [str(i), link(row, bare), prio_cell(row), why_now(row, owner_teams),
+                 f"{row.get('lines')}/{row.get('files')}", humans_cell(row), author_cell(row, names, limit),
+                 state_cell(row)]
+        line = "| " + " | ".join(cell(c) for c in cells) + " |"
+        if width(line) <= WIDTH_MAX:
+            break
+    return line
+
+
+def section_repo(rows: list) -> str:
+    """The repo every row of a section shares (it then goes in the section title), else ``."""
+    repos = {short_repo(r) for r in rows}
+    return repos.pop() if len(repos) == 1 else ""
 
 
 def header(summary: dict, now: str) -> str:
@@ -172,7 +199,7 @@ def auto_comment_line(shown: list, summary: dict) -> str:
 def render(queue: list, summary: dict, errors: list, names: dict, max_rows: int, now: str,
            out_dir: str, trailer: bool, owner_teams: list = ()) -> tuple[str, list]:
     """Returns (text, printed rows). NO-OP prints no row."""
-    if num(summary, "new") == 0 and num(summary, "pending_auto") == 0:
+    if num(summary, "new") == 0 and num(summary, "hidden_new") == 0 and num(summary, "pending_auto") == 0:
         return "NO-OP", []
     shown = queue[:max_rows]
     by_section = {s: [] for s in SECTIONS}
@@ -183,15 +210,19 @@ def render(queue: list, summary: dict, errors: list, names: dict, max_rows: int,
     out = [header(summary, now), ""]
     i = 0
     for s in SECTIONS:
-        out.append(f"**{s}**")
+        repo = section_repo(by_section[s])
+        out.append(f"**{s}**" + (f" · {repo}" if repo else ""))
         if by_section[s]:
             out.append(TABLE_HEAD)
             for r in by_section[s]:
                 i += 1
-                out.append(row_line(i, r, names, list(owner_teams)))
+                out.append(row_line(i, r, names, list(owner_teams), bool(repo)))
         else:
             out.append("none")
         out.append("")
+    hidden = num(summary, "hidden_new")
+    if hidden:
+        out.append(f"+{hidden} more new rows beyond max_rows")
     out.append(auto_line(shown, summary))
     out.append(auto_comment_line(shown, summary))
     if errors:

@@ -129,6 +129,39 @@ class BriefRendersTheDocumentedTemplate(unittest.TestCase):
         self.assertEqual(r.stdout, "NO-OP\n")
         self.assertEqual(json.loads((self.run_dir / "printed.json").read_text()), [])
 
+    def test_hidden_new_prints_the_extra_line_and_is_not_noop(self):
+        # DW-2 (#863): more unseen rows than max_rows -> the summary holds hidden_new and the brief says so.
+        # Fails on origin/main, which neither reads hidden_new nor prints the line.
+        summary = (FIXTURE_SUMMARY.replace(" new=2 ", " new=0 hidden_new=3 ")
+                   .replace(" pending_auto=1 ", " pending_auto=0 "))
+        r = self.render(fixture_rows(), summary)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotEqual(r.stdout, "NO-OP\n")
+        self.assertIn("\n+3 more new rows beyond max_rows\n", r.stdout)
+        self.assertNotIn("more new rows beyond", self.render(fixture_rows(), FIXTURE_SUMMARY).stdout)
+
+    def test_every_row_of_the_worked_example_is_within_95_columns(self):
+        # DW-4 (#867): link targets left out. Fails on origin/main, whose first row is 173 wide.
+        rows = [ln for ln in documented_example().splitlines() if ln.startswith("| ")]
+        self.assertGreaterEqual(len(rows), 7)   # 4 rows and 3 table heads
+        for ln in rows:
+            w = len(re.sub(r"\]\([^)]*\)", "]", ln))
+            self.assertLessEqual(w, 95, f"{w} wide: {ln}")
+
+    def test_a_long_title_is_cut_to_keep_the_row_within_95(self):
+        rows = fixture_rows()
+        rows[0]["title"] = "Z" * 200
+        r = self.render(rows, FIXTURE_SUMMARY)
+        line = next(ln for ln in r.stdout.splitlines() if ln.startswith("| 1 |"))
+        self.assertLessEqual(len(re.sub(r"\]\([^)]*\)", "]", line)), 95, line)
+        self.assertIn("…", line)
+
+    def test_answer_format_states_the_width_rule(self):
+        # DW-5 (#867): the rule is in the doc; the example equal to the output is the test above
+        text = ANSWER_FORMAT.read_text()
+        self.assertIn("## Width", text)
+        self.assertIn("at most 95 characters wide", text)
+
     def test_pending_auto_alone_is_not_noop(self):
         summary = FIXTURE_SUMMARY.replace(" new=2 ", " new=0 ")
         r = self.render(fixture_rows(), summary)
@@ -166,7 +199,7 @@ class BriefRendersTheDocumentedTemplate(unittest.TestCase):
 
     def test_follow_up_with_unreadable_threads_says_question_mark(self):
         row = {**fixture_rows()[0], "threads": {"open": None, "mine": None}}
-        self.assertEqual(self.why_now([row]), "author replied in ? threads")
+        self.assertEqual(self.why_now([row]), "replied in ?")
 
     def test_auto_comment_line_counts_pending_rows_none_of_which_is_shown(self):
         rows = [{**r, "auto_comment": {"eligible": False, "reason": "max_per_tick reached"}} for r in fixture_rows()]
@@ -282,7 +315,7 @@ class BriefAndMarkThroughASweep(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         printed = json.loads((self.latest() / "printed.json").read_text())
         self.assertEqual(len(printed), 2)
-        shown_in_text = sorted(int(n) for n in re.findall(r"\[widgets#(\d+)\]", r.stdout.split("**Auto**")[0]))
+        shown_in_text = sorted(int(n) for n in re.findall(r"\[(?:widgets)?#(\d+)\]", r.stdout.split("**Auto**")[0]))
         marked = sorted(x["pr"] for x in self.ledger())
         self.assertEqual(marked, sorted(x["pr"] for x in printed))
         self.assertEqual(marked, shown_in_text)
@@ -374,7 +407,11 @@ class BriefAndMarkThroughASweep(unittest.TestCase):
         brief = Path(re.search(r"cat '(.+)'", lines[0]).group(1))
         self.assertTrue(brief.read_text().startswith("**PR QUEUE**"))
         self.assertEqual(len(self.ledger()), 2)   # the loop marked the run after announcing it
-        r = self.monitor()   # the two shown rows are marked, the cut one is not shown: NO-OP, silence
+        r = self.monitor()   # #863: the cut row was never seen, so it is shown first next tick, not hidden for good
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"^PR QUEUE: 1 new · ")
+        self.assertEqual(len(self.ledger()), 3)
+        r = self.monitor()   # every row is marked now: NO-OP, silence
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout, "")
 

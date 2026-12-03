@@ -1,0 +1,103 @@
+"""#863: which rows `pr-scan.sh` puts inside the first `max_rows` of `queue.json` (the rows the brief shows and
+`--mark` records). An unseen row (not surfaced yet, not `done`) is chosen before rows already surfaced, so it never
+hides below the cut; the summary counts the unseen rows the cut still hides as `hidden_new`.
+
+Against a stub `gh`: eight direct requests with a `surfaced` ledger row (prio 1) and one team request that is a
+re-review (we reviewed an older head: prio 2) that was never surfaced. No network. Stdlib unittest."""
+from __future__ import annotations
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from tests.test_pr_scan_brief import GH_STUB, OWNER, REPO, ME, PR_SCAN, direct_entry, pr_json
+
+# the shared stub answers `/reviews` with []; a PR in STUB_REVIEWS_<n> gets that body instead
+STUB = GH_STUB.replace(
+    "  */reviews\\?per_page=100) printf '[]\\n' ;;",
+    '  */reviews\\?per_page=100) num=${path%/reviews*}; num=${num##*/}; var="STUB_REVIEWS_${num}"; printf \'%s\\n\' "${!var:-[]}" ;;')
+STUB = STUB.replace("--review-requested=*) printf '[]\\n'; exit 0 ;;",
+                    "--review-requested=*) printf '%s\\n' \"${STUB_TEAM_JSON:-[]}\"; exit 0 ;;")
+RE_REVIEW_PR = 109
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
+class UnseenRowsAreShownFirst(unittest.TestCase):
+    SURFACED = tuple(range(101, 109))
+    PRS = SURFACED + (RE_REVIEW_PR,)
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kit-prscan-rows.")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.assertIn("STUB_REVIEWS_", STUB)
+        self.assertIn("STUB_TEAM_JSON", STUB)
+        self.bin = self.tmp / "bin"; self.bin.mkdir()
+        gh = self.bin / "gh"; gh.write_text(STUB); gh.chmod(0o755)
+        env_dir = self.tmp / "ws" / ".context" / "reference" / "env"; env_dir.mkdir(parents=True)
+        env_dir.joinpath("config.json").write_text(json.dumps(
+            {"github": {"org": OWNER, "bots": [], "review_bot": "", "sandbox_token_prefix": ""}}))
+        self.state = self.tmp / "ws" / ".context" / "state" / "pr-review"; self.state.mkdir(parents=True)
+        self.out = self.tmp / "scanout"
+
+    def config(self, max_rows: int):
+        self.state.joinpath("config.json").write_text(json.dumps({
+            "sweep_repos": [], "days": 14, "max_rows": max_rows, "enrich_cap": 40, "deep_lines": 600,
+            "auto_approve": {"mode": "off", "bot_authors": []},
+            "auto_comment": {"mode": "off", "prios": [1], "max_per_tick": 3}}))
+
+    def surface(self, nums):
+        lines = [json.dumps({"repo": REPO, "pr": n, "head": f"{n:040d}", "status": "surfaced",
+                             "ts": "2026-01-01T00:00:00Z", "src": "direct", "kind": "new", "auto": False})
+                 for n in nums]
+        self.state.joinpath("ledger.jsonl").write_text("\n".join(lines) + "\n")
+
+    def sweep(self, nums, max_rows: int):
+        self.config(max_rows)
+        env = {k: v for k, v in os.environ.items() if k not in ("CONTEXT_ROOT", "PR_REVIEW_HOME", "PR_SCAN_OUT")}
+        env.update(PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", CONTEXT_ROOT=str(self.tmp / "ws" / ".context"),
+                   PR_SCAN_OUT=str(self.out), WORKSPACE_GITHUB_LOGIN=ME,
+                   STUB_DIRECT_JSON=json.dumps([direct_entry(n) for n in nums if n != RE_REVIEW_PR]),
+                   STUB_TEAM_JSON=json.dumps([direct_entry(n) for n in nums if n == RE_REVIEW_PR]))
+        for n in nums:
+            env[f"STUB_PR_{n}_JSON"] = json.dumps(pr_json(n))
+        # the 9th PR is a team request with our earlier review on another head: a re_review, prio 2
+        env[f"STUB_REVIEWS_{RE_REVIEW_PR}"] = json.dumps([{"user": {"login": ME}, "state": "COMMENTED", "body": "",
+                                                           "commit_id": "f" * 40, "id": 1}])
+        r = subprocess.run(["bash", str(PR_SCAN), "--quiet"], env=env, capture_output=True, text=True, timeout=90)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        run = (self.out / "latest").resolve()
+        return json.loads((run / "queue.json").read_text()), (run / "summary.txt").read_text()
+
+    def test_an_unseen_prio_2_row_is_inside_the_first_max_rows_behind_8_surfaced_prio_1_rows(self):
+        # DW-1: fails on origin/main, where the unseen prio 2 row sorts to index 8 of 9 and new=0
+        self.surface(self.SURFACED)
+        queue, summary = self.sweep(self.PRS, 8)
+        first = [r["pr"] for r in queue[:8]]
+        self.assertIn(RE_REVIEW_PR, first, first)
+        row = next(r for r in queue if r["pr"] == RE_REVIEW_PR)
+        self.assertEqual((row["prio"], row["kind"], row["surfaced"]), (2, "re_review", False))
+        self.assertEqual([r["prio"] for r in queue[:8]], sorted(r["prio"] for r in queue[:8]))   # re-ranked for display
+        self.assertIn(" new=1 ", summary)
+        self.assertIn(" hidden_new=0 ", summary)
+
+    def test_more_unseen_rows_than_max_rows_are_counted_as_hidden_new(self):
+        queue, summary = self.sweep(self.PRS, 4)   # nothing surfaced: 9 unseen rows, 4 slots
+        self.assertIn(" new=4 ", summary)
+        self.assertIn(" hidden_new=5 ", summary)
+        self.assertTrue(all(not r["surfaced"] for r in queue[:4]))
+
+    def test_surfaced_rows_fill_what_the_unseen_rows_leave(self):
+        self.surface(self.SURFACED)
+        queue, summary = self.sweep(self.PRS, 3)
+        self.assertIn(RE_REVIEW_PR, [r["pr"] for r in queue[:3]])   # the unseen row and 2 surfaced rows
+        self.assertEqual(sum(1 for r in queue[:3] if r["surfaced"]), 2)
+        self.assertIn(" new=1 hidden_new=0 ", summary)
+        self.assertEqual(re.findall(r"hidden_new=(\d+)", summary), ["0"])
+
+
+if __name__ == "__main__":
+    unittest.main()
