@@ -16,6 +16,10 @@ Precedence (first match wins), per row:
   5b. a `clean_pending` ledger entry on this head, nothing posted on it -> new (approve pending checks): the
       approve_on_clean gate refused only because required checks were still running; the next tick runs
       the gate again on the same head (sheet.json is bound to it), no new runner
+  5c. an `uncertain` ledger entry on this head (submit-review.sh exit 7), no review of ours listed on it
+      -> needs_you (post uncertain): the review may have landed while the list lags, so no auto path
+      posts again; the interactive walk checks GitHub (the submit-review.sh header). With our review listed
+      (`done`/`follow_up` above) the rules above already won.
   6. an older-head review, or kind == re_review           -> follow-up (auto|manual policy)
   7. otherwise                                            -> new (auto|manual policy)
 
@@ -102,6 +106,8 @@ def derive_state(row, ledger_rows):
         if all(e.get("reason") == "body_refused" for e in held):
             return "needs_you", SECTION_NEEDS_YOU, "needs you (body refused)"
         return "needs_you", SECTION_NEEDS_YOU, "needs you (STOP)"
+    if any(e.get("status") == "uncertain" for e in cur) and not posted_cur:
+        return "uncertain", SECTION_NEEDS_YOU, "needs you (post uncertain)"
     if any(e.get("status") == "clean_pending" for e in cur) and not posted_cur:
         return "clean_pending", SECTION_NEW, "approve pending checks (retry gate)"
 

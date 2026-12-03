@@ -46,6 +46,8 @@ Return the AUTO:/CTX:/NEEDS lines only.")
 | `shadow` | nothing posted; tell the user one line "would approve <repo>#<n> — <body>" | `shadow_approve` (the row drops from later sweeps on that head) |
 | `live` | write `$CTX/request.json` `{"event":"APPROVE","body":<body>,"comments":[]}`, run `submit-review.sh preview … --auto`, then `submit … --confirm <digest> --auto` **without** an `AskUserQuestion`; tell the user one line with the review link | `auto_approved` (written by the script) |
 
+A head with a ledger `uncertain` row (a submit that ended in exit 7) is never an `A` row: pr-scan reports `.auto.eligible` false with the reason "post uncertain on this head".
+
 `submit-review.sh --auto` re-runs `trivial-check.py --head <sha>` and refuses unless the gate still passes on that
 exact head and `auto_approve.mode == live`. It also refuses (exit 2) an inline comment, a body over 3 lines or 300 characters, or attribution wording; handle that exit as `AUTO: fallback`. In `shadow`, append
 `{"repo","pr","head","status":"shadow_approve"|"shadow_fallback","ts","reason"}` by piping the row to
