@@ -177,5 +177,9 @@
   "bundle_max_kb": 200,
   "bundle_blob_max_kb": 256,
   "bundle_skip_globs": ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "*.lock", "go.sum", "*.min.*", "*.snap", "*/__snapshots__/*", "*.generated.*", "*_pb2.py", "*.pb.go"],
-  "submitted_retention_days": 14
+  "submitted_retention_days": 14,
+  "walk": {
+    "auto_dive": "none",
+    "_auto_dive_note": "none (default) | warn (before the walk, one deep-dive child per STOP and WARN finding, in parallel; the walk shows the re-graded v2 cards) | all (NITs too). The --dive-all flag means warn."
+  }
 }

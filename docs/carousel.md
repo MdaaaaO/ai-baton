@@ -82,6 +82,10 @@ goes into the ticket's next delta comment instead (`ticket-update`), same gramma
 through the headless `Decisions` block (below) is ledgered when it is answered, by the session that
 receives the answer.
 
+**Per-item walk loops.** A walk that asks one question per item of a list (`pr-review` findings and thread
+replies, `notion-page-review`) records each answer in its own state file (`triage.json`, `replies.json`) and writes
+no ledger line per answer; one line for the walk as a whole is enough where it settles a decision worth defending.
+
 ## Goal interview — four questions before a ticket's opening block
 
 `ticket-open` (step 1b) and `ticket-carousel`'s Draft step ask these before the opening block is written, so the
