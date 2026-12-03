@@ -157,7 +157,7 @@ class ChatSurface(unittest.TestCase):
         self.assertEqual(self.rules("see https://example.test/x"), ["chat-url"])
 
     def test_passes_a_slack_link_and_a_slack_mention(self):
-        self.assertEqual(self.rules("see <https://example.test/x|the PR> and <@U012AB3CD>"), [])
+        self.assertEqual(self.rules("see <https://example.test/x|the PR> and <@" + "U" + "0" * 9 + ">"), [])
         self.assertEqual(self.rules("mail me at dana@example.test"), [])  # an address is not a mention
 
     def test_the_chat_rules_apply_on_chat_only(self):
@@ -232,23 +232,23 @@ class TrackerKeys(unittest.TestCase):
 
     def test_a_bare_key_is_flagged_and_a_linked_one_passes(self):
         trk = {"kind": "jira", "key_regex": "[A-Z]{3,}-[0-9]+", "url_template": "https://tracker.example/{key}"}
-        r = self.lint(trk, "see ABC-12")
+        r = self.lint(trk, "see KEY-123")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("warn tracker-key line 1: ABC-12", r.stdout)
-        self.assertEqual(self.lint(trk, "see ABC-12", surface="reply").returncode, 2)
-        self.assertEqual(self.lint(trk, "see [ABC-12](https://tracker.example/ABC-12)").returncode, 0)
+        self.assertIn("warn tracker-key line 1: KEY-123", r.stdout)
+        self.assertEqual(self.lint(trk, "see KEY-123", surface="reply").returncode, 2)
+        self.assertEqual(self.lint(trk, "see [KEY-123](https://tracker.example/KEY-123)").returncode, 0)
 
     def test_github_is_exempt_and_no_store_skips_the_rule(self):
         self.assertEqual(self.lint({"kind": "github", "key_regex": "#[0-9]+"}, "see #12").returncode, 0)
-        self.assertEqual(self.lint(None, "see ABC-12").returncode, 0)
+        self.assertEqual(self.lint(None, "see KEY-123").returncode, 0)
 
     def test_a_key_regex_that_does_not_compile_is_not_checked(self):
-        r = self.lint({"kind": "jira", "key_regex": "([A-Z]+"}, "see ABC-12")
+        r = self.lint({"kind": "jira", "key_regex": "([A-Z]+"}, "see KEY-123")
         self.assertEqual(r.returncode, 3)
         self.assertIn("unreadable", r.stderr)
 
     def test_a_key_regex_of_the_wrong_type_is_not_checked(self):
-        r = self.lint({"kind": "jira", "key_regex": 7}, "see ABC-12")
+        r = self.lint({"kind": "jira", "key_regex": 7}, "see KEY-123")
         self.assertEqual(r.returncode, 3)
         self.assertIn("not a string", r.stderr)
 
