@@ -346,7 +346,7 @@ skip a repeat, read an edit back.
   tick --repo <o/r> --pr <n> [--child <c>]
         reads `Closes #<c>` (any GitHub closing keyword; `#n`, `<o/r>#n` or an issues URL of the same repo; not in a
         fence or a quote) from a MERGED PR's body (not merged, several, none: exit 5; --child picks one) and
-        `Parent: #<p>` anywhere in the child's body (none, or two that differ: exit 5), ticks the parent's
+        `Parent: #<p>` (any case, as typed; a link or bold form is refused) anywhere in the child's body (none, or two that differ: exit 5), ticks the parent's
         `- [ ] #<c>` line (word boundary: #12 never matches #123; an escaped `\[ \]` box counts), refuses when
         no open line matches (exit 5), exits 7 when the parent changed since it was read or the read-back
         differs, and prints `LAST CHILD` (judged on the read-back body) when no open box is left. It never
@@ -1084,8 +1084,8 @@ Usage:
       Checks a close comment against the ticket's ids. Under `**Delivered**` (the whole comment when it has no
       such line) every `DW-<n>` of the ticket is named by a line `DW-<n>[, DW-<m>…] [(<key>)] · <evidence>` —
       one id, several ids, or an id with its key, with an optional `- [x]` box — where the evidence is
-      `not delivered — <why>` or a pointer evidence_check.py accepts (`delivered in #<n>`, a URL, a commit, a
-      `cmd` → `output`); a bare word after ` · ` is no evidence. Fenced lines are skipped. With `--key` a line
+      `not delivered — <why>` (an em dash, an en dash or a hyphen) or a pointer evidence_check.py accepts (`delivered in #<n>`, a URL, a commit, a
+      `cmd` → `output`); a bare word after ` · ` is no evidence. Lines in a ``` or ~~~ fence are skipped. With `--key` a line
       qualified with another ticket's key is ignored, as `coverage --key` does. Prints `CLOSE: ok`, or exit 3 with `CLOSE: missing DW-<n>…` and one line per
       `DW-<n>` line that carries no evidence after its ` · `.
 

@@ -17,7 +17,7 @@ skip a repeat, read an edit back.
   tick --repo <o/r> --pr <n> [--child <c>]
         reads `Closes #<c>` (any GitHub closing keyword; `#n`, `<o/r>#n` or an issues URL of the same repo; not in a
         fence or a quote) from a MERGED PR's body (not merged, several, none: exit 5; --child picks one) and
-        `Parent: #<p>` anywhere in the child's body (none, or two that differ: exit 5), ticks the parent's
+        `Parent: #<p>` (any case, as typed; a link or bold form is refused) anywhere in the child's body (none, or two that differ: exit 5), ticks the parent's
         `- [ ] #<c>` line (word boundary: #12 never matches #123; an escaped `\\[ \\]` box counts), refuses when
         no open line matches (exit 5), exits 7 when the parent changed since it was read or the read-back
         differs, and prints `LAST CHILD` (judged on the read-back body) when no open box is left. It never
@@ -249,7 +249,7 @@ def _pr_children(body: str, repo: str) -> list[str]:
 def _parents(body: str) -> list[str]:
     seen: list[str] = []
     for line in _prose_lines(body):
-        for n in re.findall(r"\bParent:\s*#(\d+)\b", line):
+        for n in re.findall(r"\bParent:\s*#(\d+)\b", line, re.I):
             if n not in seen:
                 seen.append(n)
     return seen
@@ -344,7 +344,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--body-file", required=True)
     p.add_argument("--title-has", default="")
     p.add_argument("--for", dest="purpose", choices=("comment", "close"), default="comment")
-    t = sub.add_parser("tick", formatter_class=fmt, description="tick --repo <o/r> --pr <n>: ticks the parent's `- [ ] #<child>` line, the child from the PR body's `Closes #<n>`, the parent from the child's `Parent: #<n>`. Exit 5 when the PR is not merged, has no Closes reference, the child has no (or two differing) Parent reference or no open matching box; exit 7 on a read-back difference; prints LAST CHILD when no open box is left and never closes the parent.")
+    t = sub.add_parser("tick", formatter_class=fmt, description="tick --repo <o/r> --pr <n>: ticks the parent's `- [ ] #<child>` line, the child from the PR body's `Closes #<n>`, the parent from the child's `Parent: #<n>` (any case, in prose; a link or bold form is refused). Exit 5 when the PR is not merged, has no Closes reference, the child has no (or two differing) Parent reference or no open matching box; exit 7 on a read-back difference; prints LAST CHILD when no open box is left and never closes the parent.")
     t.add_argument("--repo", required=True)
     t.add_argument("--pr", required=True)
     t.add_argument("--child", default="", help="the child's number when the PR closes several")

@@ -40,8 +40,8 @@ Usage:
       Checks a close comment against the ticket's ids. Under `**Delivered**` (the whole comment when it has no
       such line) every `DW-<n>` of the ticket is named by a line `DW-<n>[, DW-<m>…] [(<key>)] · <evidence>` —
       one id, several ids, or an id with its key, with an optional `- [x]` box — where the evidence is
-      `not delivered — <why>` or a pointer evidence_check.py accepts (`delivered in #<n>`, a URL, a commit, a
-      `cmd` → `output`); a bare word after ` · ` is no evidence. Fenced lines are skipped. With `--key` a line
+      `not delivered — <why>` (an em dash, an en dash or a hyphen) or a pointer evidence_check.py accepts (`delivered in #<n>`, a URL, a commit, a
+      `cmd` → `output`); a bare word after ` · ` is no evidence. Lines in a ``` or ~~~ fence are skipped. With `--key` a line
       qualified with another ticket's key is ignored, as `coverage --key` does. Prints `CLOSE: ok`, or exit 3 with `CLOSE: missing DW-<n>…` and one line per
       `DW-<n>` line that carries no evidence after its ` · `.
 
@@ -230,16 +230,16 @@ NOT_DELIVERED_RE = re.compile(r"^not delivered\s+[—–-]\s+\S")
 
 def _unfenced(text: str) -> list[str]:
     out: list[str] = []
-    fence = 0
+    fence = ""
     for line in text.splitlines():
         stripped = line.strip()
+        m = re.match(r"^(`{3,}|~{3,})", stripped)
         if fence:
-            if re.fullmatch(rf"`{{{fence},}}", stripped):
-                fence = 0
+            if re.fullmatch(rf"{re.escape(fence[0])}{{{len(fence)},}}", stripped):
+                fence = ""
             continue
-        m = FENCE_RE.match(stripped)
         if m:
-            fence = len(m.group(1))
+            fence = m.group(1)
             continue
         out.append(line)
     return out

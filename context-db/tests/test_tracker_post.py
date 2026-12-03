@@ -149,6 +149,10 @@ class Tick(Base):
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.bodies()["50"], "- [x] #12 this\n")
 
+    def test_a_lower_case_parent_reference_is_read(self):
+        self.tick_state("Closes #12\n", "- [ ] #12 this\n", "parent: #50\n")
+        self.assertEqual(self.run_tick()[0], 0)
+
     def test_two_differing_parents_are_refused(self):
         self.tick_state("Closes #12\n", "- [ ] #12 this\n", "Parent: #50\nsee also Parent: #51\n")
         self.assertEqual(self.run_tick()[0], 5)

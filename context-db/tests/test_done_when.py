@@ -408,6 +408,11 @@ class Close(unittest.TestCase):
         self.assertEqual(p.returncode, 3)
         self.assertIn("CLOSE: missing DW-2", p.stdout)
 
+    def test_a_tilde_fenced_line_does_not_count(self):
+        p = self._run("DW-1, DW-3 · delivered in #5\n~~~\nDW-2 · delivered in #826\n~~~\n")
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("CLOSE: missing DW-2", p.stdout)
+
     def test_a_bare_word_is_no_evidence(self):
         p = self._run("DW-1, DW-2 · delivered in #5\nDW-3 · TBD\n")
         self.assertEqual(p.returncode, 3)
