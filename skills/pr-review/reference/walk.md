@@ -25,8 +25,8 @@ substitute. Order: STOP → WARN → NIT, file order within a severity. PR and t
 (`tracker.url_template`); numbers in the table, not prose. The runner has already written the sheet to
 `$CTX/triage.json` (`[{n, sev, class, path, line, side, finding, evidence, comment, decision:null}]`) — print the
 overview from that file, never from the diff. The loop survives a compaction only if the decisions land in that
-file after every batch. A PR a human already approved with green checks gets a lighter touch (nits → body, or
-skip; ask the user).
+file after every batch. A PR a human already approved with green checks gets a lighter touch (drop nits per the NIT floor;
+in the body only on an interactive APPROVE under thread resolution, `review-writing.md` § Body rule 10).
 
 **5b. The loop** — `AskUserQuestion`, 4 findings per call, sheet order:
 - `header`: `"#<n> <sev>"` (≤ 12 chars; a revision becomes `"#<n> v2 <sev>"`).
@@ -49,8 +49,8 @@ skip; ask the user).
   Never post mid-loop — a GitHub review is one atomic POST (step 6).
 
 **5c. Close the loop** — one last `AskUserQuestion`:
-- `question`: the counts (posted / body-only / skipped / deep-dived), the **body draft** in full (summary line,
-  body-only items, labels note, KB/FF pointers), and the recommended event with its reason per `scope.md`
+- `question`: the counts (posted / body-only / skipped / deep-dived), the **body draft** in full, as `review-writing.md`
+  § Body allows it (empty, one decision line, or the unanchored findings; no overview, no verdict paragraph, no numbered findings, no FF pointers), and the recommended event with its reason per `scope.md`
   § Event recommendation.
 - options: **COMMENT** · **REQUEST_CHANGES** · **APPROVE** · **Edit body** (types via Other). Flag the
   recommended one `(Recommended)`; APPROVE / REQUEST_CHANGES are never inferred (`scope.md`).
@@ -58,6 +58,10 @@ skip; ask the user).
   printed.
 
 ## 6. Post exactly one review
+
+Before an interactive APPROVE with a NIT, read the base ruleset: `gh api --paginate "repos/<o>/<r>/rules/branches/<base>?per_page=100"`
+(the call `submit-review.sh`'s approve_on_clean gate makes). A `pull_request` rule with `required_review_thread_resolution: true` puts
+the NIT in the body, not inline (`review-writing.md` § Body rule 10).
 
 Write `$CTX/request.json` (`{"event","body","comments":[{"path","line","side","body"}]}`; `line` is the line
 number in the **new** file for `RIGHT`, old file for `LEFT`; it must be inside a hunk of `diff.patch` or GitHub

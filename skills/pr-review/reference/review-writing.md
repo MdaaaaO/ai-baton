@@ -8,19 +8,20 @@
 - Never include local `.context/` paths, session names, or SSM values. Link the tracker key (`[KEY-123](<tracker.url_template>)`) or the PR/commit instead.
 
 ## Body
-Shape (omit empty sections):
-```
-<one-paragraph verdict: what the PR does, whether it does it, the one thing that matters most>
+The body repeats nothing the inline comments and GitHub already show. The rule, in order:
+1. **Empty** when every finding is anchored and the event is COMMENT. `submit-review.sh` adds the invisible snapshot marker and allows an empty body when inline comments exist. With no finding at all the body is the one-line scope line ("Checked: <what>, <axis>."), because `submit-review.sh` refuses an empty COMMENT with no inline comment. The same line is the one-line COMMENT that a permanent gate refusal posts (`runner.md` § 2a).
+2. **One line** only when it carries a decision the inline comments do not ("Blocking: X."). On APPROVE, the scope line ("Checked: <what>, <axis>."), plus the NIT under rule 10; never a blanket "LGTM".
+3. **Findings in the body** only when they have no anchor.
+4. **"Not checked"** only for a risk the author must own. Never pending or red CI.
+5. **Fast follows** only with a ticket link or a `suggestion:` inline; else keep them in `ff.json`.
+6. **Never post "Checked and fine"** (or a verdict paragraph, an overview, numbered findings of anchored items). The trail of what was verified stays in the ledger and the KB. Every `submit-review.sh` path (preview and submit, any flag) refuses a body that says it.
+7. **Inline comments**: soft cap of about 350 characters.
+8. **No repeats of a bot.** Do not post a point that the configured review bot (`github.review_bot`) or another bot already raised on the same head.
+9. **NIT floor.** Post a NIT only when it is cheap to fix and misleading as it stands (a wrong message, a stale doc line). Drop style and intended-behavior NITs.
+10. **NIT under thread resolution** (interactive APPROVE only). When the base ruleset has `required_review_thread_resolution: true` (read in `walk.md` § 6 with `gh api --paginate "repos/<o>/<r>/rules/branches/<base>?per_page=100"`, the call the approve_on_clean gate makes), put the NIT in the body, not inline: an inline comment opens a thread, and that thread blocks the merge the APPROVE gives. The unattended path never does this: its clean gate refuses any finding and any inline comment.
 
-**Findings** (only when there are STOP/WARN items not fully covered inline)
-1. …
+`submit-review.sh preview` warns on a body over about 300 characters beside inline comments and on "Not checked" next to a CI phrase (ci, tests, pipeline, lint, e2e, workflow, required checks, "the build is red/pending/failing"; same or next line); under `--auto-comment` both are refusals (exit 2). Under `--auto` (the trivial-PR approve) it refuses an inline comment, a body over 3 lines or 300 characters, and attribution wording (auto-approved, AI-generated, by a bot).
 
-**Checked and fine** — 1–3 lines of what was verified and *which axis* (source vs completeness vs logic; a bare ✅ gets quoted back as blanket correctness).
-
-**Fast follows** — FF1 … (out-of-diff, with the ticket to open)
-
-**Not checked** — what this review did not cover (e.g. "not executed against prod; grants not verified").
-```
 The snapshot marker (an HTML comment, invisible when rendered) is appended by `submit-review.sh`; do not add it yourself. **No footer, no AI-attribution line of any kind** — owner decision (2026-09-19): it only wastes the reader’s attention and the author’s bot tokens. The review reads as the user’s own.
 
 ## Replies in threads (follow-up mode)

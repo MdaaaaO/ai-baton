@@ -493,6 +493,140 @@ exec "{real}" "$@"
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
+class BodyRule(unittest.TestCase):
+    """#777: review-writing.md § Body, enforced by submit-review.sh — the `--auto` approve is a scope line only
+    (exit 2 on an inline comment, a long body or attribution wording), `preview` warns on a body over about 300
+    characters beside inline comments or "Not checked" next to a CI word, and every path refuses "Checked and fine"."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kit-bodyrule-test."))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.state_dir = self.tmp / "ws" / ".context" / "state" / "pr-review"
+        self.state_dir.mkdir(parents=True)
+        self.state_dir.joinpath("config.json").write_text(json.dumps({
+            "footer": "", "auto_approve": {"mode": "live"}, "submitted_retention_days": 14,
+        }))
+        (self.tmp / "bin").mkdir()
+        gh = self.tmp / "bin" / "gh"
+        gh.write_text(GH_STUB)
+        gh.chmod(0o755)
+
+    def env(self):
+        return {
+            **{k: v for k, v in os.environ.items() if k not in ("CONTEXT_ROOT", "PR_REVIEW_HOME")},
+            "PATH": f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
+            "CONTEXT_ROOT": str(self.tmp / "ws" / ".context"), "WORKSPACE_GITHUB_LOGIN": "tester",
+            "STUB_LOG": str(self.tmp / "gh.log"),
+            "STUB_PR_JSON": json.dumps({"head": {"sha": HEAD}, "base": {"sha": BASE}, "state": "open",
+                                         "user": {"login": "author"}}),
+            "STUB_FILES_JSON": json.dumps([{"filename": "a.txt"}]),
+            "STUB_GRAPHQL_JSON": EMPTY_THREADS_GRAPHQL,
+        }
+
+    def run_submit(self, payload, *flags):
+        req = self.tmp / "req.json"
+        req.write_text(json.dumps(payload))
+        return subprocess.run(["bash", str(SUBMIT), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD,
+                               "--request", str(req), *flags], env=self.env(), capture_output=True, text=True, timeout=30)
+
+    def test_auto_refuses_one_inline_comment(self):
+        r = self.run_submit({"event": "APPROVE", "body": "Checked: docs only.",
+                             "comments": [{"path": "a.txt", "line": 1, "body": "q?"}]}, "--auto")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("inline comment", r.stderr)
+        self.assertIn("review-writing.md", r.stderr)
+
+    def test_auto_refuses_a_five_line_body(self):
+        r = self.run_submit({"event": "APPROVE", "body": "a\nb\nc\nd\ne", "comments": []}, "--auto")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("a body over 3 lines", r.stderr)
+
+    def test_auto_refuses_a_body_over_300_characters(self):
+        r = self.run_submit({"event": "APPROVE", "body": "x" * 301, "comments": []}, "--auto")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("300 characters", r.stderr)
+
+    def test_auto_refuses_attribution_wording(self):
+        for word in ("auto-approved by the bot", "Checked by a Bot.", "Auto approved.", "Approved by the review bot",
+                     "AI-generated summary: docs only."):
+            r = self.run_submit({"event": "APPROVE", "body": word, "comments": []}, "--auto")
+            self.assertEqual(r.returncode, 2, word + r.stdout + r.stderr)
+            self.assertIn("attribution wording", r.stderr)
+
+    def test_auto_keeps_a_scope_line_that_only_looks_like_attribution(self):
+        for body in ("Checked: auto-changelog 2.4.0 to 2.4.1, patch bump, lockfile consistent.",
+                     "Checked: docs/bot/README.md typo fix only.", "Checked: automated tests green on the head.",
+                     "Checked: robot reviewer config, docs only.", "Checked: the botsetup script, comment fix only."):
+            r = self.run_submit({"event": "APPROVE", "body": body, "comments": []}, "--auto")
+            self.assertNotIn("--auto refuses the request", r.stderr, body)
+
+    def test_auto_edges_three_lines_and_300_characters_pass_the_shape_check(self):
+        for body in ("a\nb\nc", "x" * 300):
+            r = self.run_submit({"event": "APPROVE", "body": body, "comments": []}, "--auto")
+            self.assertNotIn("--auto refuses the request", r.stderr, repr(body[:10]))
+
+    def test_auto_edges_four_lines_and_301_characters_exit_2(self):
+        for body, part in (("a\nb\nc\nd", "over 3 lines"), ("x" * 301, "300 characters")):
+            r = self.run_submit({"event": "APPROVE", "body": body, "comments": []}, "--auto")
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn(part, r.stderr)
+
+    def test_preview_warns_on_a_body_over_300_characters_beside_inline_comments(self):
+        comments = [{"path": "a.txt", "line": 1, "body": "why?"}]
+        r = self.run_submit({"event": "COMMENT", "body": "x" * 301, "comments": comments})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("warning: a body of 301 characters", r.stderr)
+        self.assertIn("review-writing.md", r.stderr)
+        r = self.run_submit({"event": "COMMENT", "body": "x" * 300, "comments": comments})
+        self.assertNotIn("warning:", r.stderr)
+
+    def test_preview_warns_on_not_checked_next_to_a_ci_phrase(self):
+        comments = [{"path": "a.txt", "line": 1, "body": "why?"}]
+        for body in ("Not checked: CI is still pending.", "The build is red. Not checked.", "Not  checked: CI",
+                     "Not checked:\n- CI pending", "Not checked: e2e", "Not checked: lint", "Not checked: the workflow run"):
+            r = self.run_submit({"event": "COMMENT", "body": body, "comments": comments})
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('"Not checked" next to a CI phrase', r.stderr, body)
+
+    def test_preview_does_not_warn_on_not_checked_beside_the_words_check_and_build(self):
+        comments = [{"path": "a.txt", "line": 1, "body": "why?"}]
+        for body in ("Not checked: whether the backfill is idempotent; please check it.",
+                     "Not checked: check constraints on the new table", "Not checked: the dbt build output on the backfill",
+                     "Not checked: grants on prod."):
+            r = self.run_submit({"event": "COMMENT", "body": body, "comments": comments})
+            self.assertNotIn("warning:", r.stderr, body)
+
+    def test_preview_warns_on_not_checked_ci_without_inline_comments(self):
+        r = self.run_submit({"event": "COMMENT", "body": "Not checked: CI is pending.", "comments": []})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('"Not checked" next to a CI phrase', r.stderr)
+
+    def test_preview_is_quiet_for_an_empty_body_and_for_a_body_without_comments(self):
+        r = self.run_submit({"event": "COMMENT", "body": "", "comments": [{"path": "a.txt", "line": 1, "body": "why?"}]})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("warning:", r.stderr)
+        r = self.run_submit({"event": "COMMENT", "body": "x" * 400, "comments": []})
+        self.assertNotIn("warning:", r.stderr)
+
+    def test_a_plain_preview_refuses_checked_and_fine_in_the_body_only(self):
+        r = self.run_submit({"event": "COMMENT", "body": "Checked and fine: the schema.",
+                             "comments": [{"path": "a.txt", "line": 1, "body": "why?"}]})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("review-writing.md", r.stderr)
+        r = self.run_submit({"event": "COMMENT", "body": "",
+                             "comments": [{"path": "a.txt", "line": 1, "body": 'the old text said "Checked and fine" here; why?'}]})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_plain_submit_refuses_checked_and_fine(self):
+        req = self.tmp / "req2.json"
+        req.write_text(json.dumps({"event": "COMMENT", "body": "checked AND fine", "comments": [{"path": "a.txt", "line": 1, "body": "q?"}]}))
+        r = subprocess.run(["bash", str(SUBMIT), "submit", "--repo", REPO, "--pr", PR, "--head", HEAD, "--request", str(req),
+                            "--confirm", "0" * 64], env=self.env(), capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("review-writing.md", r.stderr)
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
 class SubmittedDigestGuard(unittest.TestCase):
     """A digest dir left by an earlier submit refuses the same submit again, whether or not that earlier
     submit left a `claimed` file in it — nothing is posted a second time."""

@@ -137,14 +137,19 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
    submit (COMMENT only — `SKILL.md` § Unattended auto-COMMENT path).
 2. **Decide from the sheet.** Read `$CTX/triage.json` (exactly as in the interactive path) for a STOP
    finding (`scope.md` § Classify):
-   - **No STOP** → build `$CTX/request.json` with `event: "COMMENT"` (body: the same overview + numbered
-     findings + FF pointers 5c would show a human), preview with `submit-review.sh preview`, then submit
+   - **No STOP** → build `$CTX/request.json` with `event: "COMMENT"` (body per `review-writing.md` § Body:
+     the one-line scope line "Checked: <what>, <axis>." with no finding at all (an empty COMMENT is refused), empty when every finding is anchored, else one decision line or the unanchored findings only — no overview, no numbered findings, no FF pointers), preview with `submit-review.sh preview`, then submit
      with `submit-review.sh submit … --auto-comment --confirm <digest>` — no `AskUserQuestion`, that is
      the "no hand-off" this path exists for. The script re-runs its own gate at submit time (event must
      be `COMMENT`, `auto_comment.mode` must be `live`, the live PR author must not be the login unless
      `PR_REVIEW_ALLOW_OWN=1`, which admits a `COMMENT` only) and refuses otherwise. Ledger status `auto_commented`.
+     An exit 2 that names the body (over 300 characters beside inline comments, or "Not checked" next to a CI phrase) posts nothing and
+     writes no ledger row: move the unanchored body text into inline comments once and preview again; if it still refuses, append
+     a `held` row with a `reason` for the head and leave the PR to the interactive walk (pr-scan labels it "needs you (body refused)"):
+     `printf '%s\n' '{"repo":"<o/r>","pr":<n>,"head":"<sha>","status":"held","reason":"body_refused","ts":"<iso utc>"}' | bash $BATON/skills/pr-review/scripts/ledger-append.sh "$ROOT/ledger.jsonl"`
+     (`ledger-append.sh` takes any single-line JSON object, so the extra field passes).
    - **No STOP and a clean sheet** with `auto_comment.approve_on_clean` = `live` (2a): build `request.json`
-     with `event: "APPROVE"`, an empty `comments` array and a ≤3-line "Checked: …" body, preview, then
+     with `event: "APPROVE"`, an empty `comments` array and a ≤3-line scope body ("Checked: <what>, <axis>.", `review-writing.md` § Body), preview, then
      submit with `submit-review.sh submit … --auto-comment --triage $CTX/triage.json --confirm <digest>`.
      The script re-reads the whole definition of **clean** (2a) on the exact `--head` and refuses (exit 8,
      every reason on one line) otherwise. A refusal only because required checks are still running (nothing red, no
@@ -163,7 +168,7 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
      this head (via `ledger-append.sh`, the same append path `shadow_comment` uses — see its exit codes
      above) so the next tick does not spawn a runner on the same head again, then the row stays an ordinary queue row
      for the next interactive `pr-review` walk. `comment` — post the COMMENT review
-     anyway, the STOP finding included in the body as a flagged item (still never APPROVE/REQUEST_CHANGES
+     anyway, the STOP finding inline plus one decision line "Blocking: <X>." as the body (rule 2, `review-writing.md` § Body; still never APPROVE/REQUEST_CHANGES
      — the event is always `COMMENT` on this path, whatever `on_stop` says). `request_changes` is
      accepted as a config value but **not implemented**: no standing owner decision authorises an
      unattended REQUEST_CHANGES post (`scope.md` "APPROVE is never inferred"), so the runner always falls

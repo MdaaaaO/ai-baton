@@ -169,6 +169,45 @@ class AutoCommentSubmit(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("only for COMMENT", r.stderr)
 
+    # --- #777: "Checked and fine" is never posted (review-writing.md § Body, rule 6) ---
+
+    def test_refuses_a_body_with_checked_and_fine(self):
+        self.write_config(auto_comment_mode="live")
+        req = self.write_request("req.json", {"event": "COMMENT", "body": "Checked and fine: the migration.",
+                                              "comments": [{"path": "a.txt", "line": 1, "body": "why?"}]})
+        r = self.preview(req, self.base_env())
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("Checked and fine", r.stderr)
+        self.assertIn("review-writing.md", r.stderr)
+        self.assertNotIn("digest:", r.stdout)
+        self.assertEqual(self.log.read_text() if self.log.exists() else "", "")  # refused before `gh`
+
+    def test_auto_comment_refuses_a_long_body_and_not_checked_ci_beside_inline_comments(self):
+        self.write_config(auto_comment_mode="live")
+        cm = [{"path": "a.txt", "line": 1, "body": "why?"}]
+        for body, part in (("x" * 301, "301 characters"), ("Not checked: the tests are pending.", "Not checked")):
+            req = self.write_request("req.json", {"event": "COMMENT", "body": body, "comments": cm})
+            r = self.preview(req, self.base_env())
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn(part, r.stderr)
+            self.assertIn("review-writing.md", r.stderr)
+        self.assertEqual(self.log.read_text() if self.log.exists() else "", "")
+
+    def test_a_zero_finding_clean_sheet_posts_its_scope_line_with_approve_on_clean_off(self):
+        self.write_config(auto_comment_mode="live", approve_on_clean="off")
+        env = self.base_env()
+        empty = self.write_request("empty.json", {"event": "COMMENT", "body": "", "comments": []})
+        self.assertEqual(self.preview(empty, env).returncode, 2)  # an empty COMMENT is refused, hence the scope line
+        req = self.write_request("req.json", {"event": "COMMENT", "body": "Checked: docs only, links resolve.", "comments": []})
+        preview = self.preview(req, env)
+        self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+        digest = next(l.split()[-1] for l in preview.stdout.splitlines() if l.startswith("digest:"))
+        submit = subprocess.run(["bash", str(SUBMIT), "submit", "--repo", REPO, "--pr", PR, "--head", HEAD,
+                                 "--request", req, "--auto-comment", "--confirm", digest], env=env,
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(submit.returncode, 0, submit.stdout + submit.stderr)
+        self.assertEqual(self.posted_reviews(), 1)
+
     # --- never the user's own PR, even in live mode with a clean COMMENT request ---
 
     def test_refuses_the_users_own_pr(self):
