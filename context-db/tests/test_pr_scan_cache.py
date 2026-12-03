@@ -45,6 +45,7 @@ case "$path" in
   graphql)
     case ",${STUB_FAIL:-}," in *,threads,*) echo "stub: threads down" >&2; exit 1;; esac
     case "$ALL" in *opener:comments*) [ "${STUB_THREAD_STATE:-}" = open ] && { printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"isResolved":false,"opener":{"nodes":[{"author":{"login":"tester"}}]},"last":{"nodes":[{"author":{"login":"bob"}}]}}]}}}}}'; exit 0; };; esac
+    [ "${STUB_TRIVIAL_THREAD:-}" = open ] && { printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"isResolved":false}]}}}}}'; exit 0; }
     printf '%s\n' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}' ;;
   */pulls/*/reviews\?per_page=100)
     case ",${STUB_FAIL:-}," in *,reviews,*) echo "stub: reviews down" >&2; exit 1;; esac
@@ -175,9 +176,6 @@ class EnrichmentCache(unittest.TestCase):
         self.assertEqual(self.run_scan().returncode, 0)
         self.assertGreaterEqual(len(self.api_calls()), 3)
 
-    def trivial_calls(self, calls):
-        return [c for c in calls if c.startswith(f"api repos/{REPO}/pulls/{PR_NUM}")]
-
     def mine_calls(self, calls):   # pr-scan's own per-candidate fetches, not trivial-check's
         return [c for c in calls if "opener:comments" in c]
 
@@ -189,10 +187,10 @@ class EnrichmentCache(unittest.TestCase):
         r2 = self.run_scan(T1, True)
         self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
         calls = self.api_calls()
-        self.assertTrue(self.trivial_calls(calls), calls)       # trivial-check ran again (CI part)
-        self.assertEqual(self.mine_calls(calls), [], calls)     # nothing else did: no pull/reviews/threads fetch by pr-scan
-        self.assertFalse(any(c.startswith("api --paginate") and "reviews" in c and "per_page" in c
-                             and calls.index(c) < calls.index(self.trivial_calls(calls)[0]) for c in calls), calls)
+        # trivial-check's own calls only: exactly one pull call and one reviews call, and none of pr-scan's fetches
+        self.assertEqual(len([c for c in calls if c == f"api repos/{REPO}/pulls/{PR_NUM}"]), 1, calls)
+        self.assertEqual(len([c for c in calls if "/reviews?per_page=100" in c]), 1, calls)
+        self.assertEqual(self.mine_calls(calls), [], calls)
         self.assertEqual(self.row()["auto"]["eligible"], True)
 
     def test_a_row_first_swept_with_pending_ci_becomes_a_row_when_ci_ends(self):
@@ -201,8 +199,19 @@ class EnrichmentCache(unittest.TestCase):
         self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
         self.assertFalse(self.row()["auto"]["eligible"])
         entry = json.loads(self.cache_path().read_text())["entries"][f"{REPO}#{PR_NUM}"]
-        self.assertTrue(entry["auto"]["ci_only"], entry["auto"])
+        self.assertTrue(entry["auto"]["transient"], entry["auto"])
         r2 = self.run_scan(T1, True, STUB_CI="success")   # same updatedAt: the check run ended without moving it
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertTrue(self.row()["auto"]["eligible"], self.row()["auto"])
+
+    def test_a_row_failing_on_an_open_thread_and_pending_ci_becomes_a_row_when_both_clear(self):
+        self.set_auto("shadow")
+        r1 = self.run_scan(T1, True, STUB_CI="pending", STUB_TRIVIAL_THREAD="open")
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        self.assertFalse(self.row()["auto"]["eligible"])
+        entry = json.loads(self.cache_path().read_text())["entries"][f"{REPO}#{PR_NUM}"]
+        self.assertTrue(entry["auto"]["transient"], entry["auto"])
+        r2 = self.run_scan(T1, True, STUB_CI="success")   # thread resolved, check ended; updatedAt unmoved
         self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
         self.assertTrue(self.row()["auto"]["eligible"], self.row()["auto"])
 
@@ -210,7 +219,7 @@ class EnrichmentCache(unittest.TestCase):
         self.set_auto("shadow")
         self.assertEqual(self.run_scan(T1, True, STUB_CI="pending").returncode, 0)
         cache = json.loads(self.cache_path().read_text())
-        cache["entries"][f"{REPO}#{PR_NUM}"]["auto"]["ci_only"] = False   # a static reason (class, size, scope)
+        cache["entries"][f"{REPO}#{PR_NUM}"]["auto"]["transient"] = False   # a static reason (class, size, scope)
         self.cache_path().write_text(json.dumps(cache))
         self.assertEqual(self.run_scan(T1, True).returncode, 0)
         self.assertEqual(self.api_calls(), [])

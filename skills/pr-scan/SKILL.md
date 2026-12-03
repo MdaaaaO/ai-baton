@@ -32,7 +32,7 @@ mode flags appended:
 bash $BATON/skills/pr-scan/pr-scan.sh --brief --mark <arguments>
 ```
 
-The sweep keeps each candidate's fetched inputs in `enrich-cache.json` in the pr-review state dir, keyed by PR and `updatedAt`. An unchanged PR skips its pull and reviews calls. Three cases still call `gh`: a trivial-PR (A) row, or a direct/team row that failed only on CI, re-runs its trivial check; a row you already reviewed on this head, or with your open thread, re-reads its threads. `--no-cache` forces a full enrichment.
+The sweep keeps each candidate's fetched inputs in `enrich-cache.json` in the pr-review state dir, keyed by PR and `updatedAt`. An unchanged PR skips its pull and reviews calls. Four cases still call `gh`: a trivial-PR (A) row re-runs its trivial check; so does a direct/team row that failed only on transient reasons (CI, unresolved threads, a human changes-request) or that has no cached result (first seen as a sweep row); and a row you already reviewed on this head, or with your open thread, re-reads its threads. `--no-cache` forces a full enrichment.
 
 Decide **NO-OP vs brief**: if it prints `NO-OP` and exits 0 (the summary says `new=0` **and** `pending_auto=0`), answer with the single word `NO-OP` and nothing else. Then by exit code:
 

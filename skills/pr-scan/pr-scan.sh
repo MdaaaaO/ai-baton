@@ -31,7 +31,7 @@
 # no reviews call. Everything derived from the ledger (kind, prio, surfaced, C) and the bot verdict (no network: it reads
 # the cached reviews) is recomputed every sweep. A hit still makes these calls, and only these: (1) trivial-check.py (about
 # eight gh calls) for a direct or team row inside the size pre-filter whose cached result is eligible (an A-row — `updatedAt`
-# does not move when a check run ends), is missing (null), or failed only on CI reasons (it may turn A when CI ends);
+# does not move when a check run ends), is missing (null), or failed only on transient reasons (CI, unresolved threads, a human changes-request: each clears without `updatedAt` moving);
 # (2) the one threads GraphQL call for a row we already reviewed on this head or whose cached `threads.mine` is above 0
 # (a thread resolved without `updatedAt` moving must not leave a stale follow_up). A hit still takes an `--limit` slot.
 # Only a clean enrichment is cached (no failed or degraded call, no unparseable or errored trivial-check). A fingerprint of the
@@ -262,16 +262,16 @@ while IFS= read -r row; do
   gate=0
   if [ "$AUTO_MODE" != off ] && [ "$src" != sweep ] && [ "$(jq -r .changed_files <<<"$pr")" -le "$AUTO_MAXF" ] && [ "$(jq -r '.additions+.deletions' <<<"$pr")" -le $((AUTO_MAXL*4)) ]; then gate=1; fi
   # the gate runs on a miss, and on a hit whose cached result is eligible (A-row: CI moves without `updatedAt`), missing (null: first
-  # seen as a sweep row), or failed only on CI reasons (`ci_only`: it may turn A when CI ends); any other cached result stands
+  # seen as a sweep row), or failed only on transient reasons (`transient`: CI, unresolved threads, a human changes-request; each can clear without `updatedAt` moving); any other cached result stands
   rerun=0
   if [ "$gate" = 1 ]; then
     if [ -z "$hit" ]; then rerun=1
-    elif [ "$(jq -r 'if .==null then "yes" elif (.eligible // false) or (.ci_only // false) then "yes" else "no" end' <<<"$auto")" = yes ]; then rerun=1; fi
+    elif [ "$(jq -r 'if .==null then "yes" elif (.eligible // false) or (.transient // false) then "yes" else "no" end' <<<"$auto")" = yes ]; then rerun=1; fi
   fi
   if [ "$rerun" = 1 ]; then
     auto_raw=$(python3 "$TRIVIAL" "$repo" "$num" 2>>"$ERR.raw" || true)   # exit 1 = gh/API failure, exit 3 = config/setup problem; both still print a JSON with reasons
     auto=$(jq -c '{eligible: (.eligible // false), class,
-      ci_only: (((.reasons // []) | length) > 0 and .class != null and all((.reasons // [])[]; test("^(required checks not green|check-runs not green|no check-runs|combined status)")) and ((.error // false) | not)),
+      transient: (((.reasons // []) | length) > 0 and .class != null and all((.reasons // [])[]; test("^(required checks not green|check-runs not green|no check-runs|combined status|[0-9]+ unresolved review thread|human CHANGES_REQUESTED open)")) and ((.error // false) | not)),
       reasons: ((.reasons // [])[:3]), packages: [.packages[]? | "\(.name) \(.from)→\(.to)"], error: (.error // false)}' <<<"$auto_raw" 2>/dev/null) \
       || { auto='null'; FAILS=$((FAILS+1)); echo "FAIL trivial-check $key: unparseable output: $(head -c 160 <<<"$auto_raw" | tr '\n' ' ')" >> "$ERR"; }
     [ "$(jq -r '.error // false' <<<"$auto")" = true ] && { FAILS=$((FAILS+1)); echo "FAIL trivial-check $key: $(jq -r '.reasons[0] // ""' <<<"$auto")" >> "$ERR"; }
@@ -300,6 +300,7 @@ while IFS= read -r row; do
   if [ -n "$hit" ]; then
     threads=$(jq -c .threads <<<"$hit")
     # a thread resolved without `updatedAt` moving: re-read the threads of a row we reviewed on this head or that holds our open thread
+    # a failed re-read keeps the cached counts, counts one failure (FAILS, degraded threads) and leaves the old entry in the cache
     { [ "$my_head" = "$head" ] || [ "$(jq -r '.mine // 0' <<<"$threads")" != 0 ]; } && refetch=1
   fi
   if [ -n "$hit" ] && [ "$refetch" = 0 ]; then :
