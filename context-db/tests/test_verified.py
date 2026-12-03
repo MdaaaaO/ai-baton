@@ -200,6 +200,113 @@ class CheckCli(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(err, "")
 
+    # ── #794: a bare claim is refused in every shape ──
+    BLOCK = "Command: `make test`\nHead: `abc1234de`\nExit: `{x}`\n\n```\nok\n```\n"
+
+    def test_dw1_claim_with_an_issue_ref_inside_is_still_bare(self):
+        rc, out, err = self._run(self._write("## Verified\n- tests pass for #790\n"))
+        self.assertEqual(rc, 3)
+        self.assertIn("tests pass for #790", err)
+
+    def test_dw1_not_verified_line_exempts_only_itself(self):
+        rc, out, err = self._run(self._write("## Verified\nNot verified locally: no network\n- all tests pass\n"))
+        self.assertEqual(rc, 3)
+        self.assertIn("all tests pass", err)
+        self.assertNotIn("no network", err)
+
+    def test_dw1_block_exempts_only_its_own_lines(self):
+        rc, out, err = self._run(self._write("## Verified\n" + self.BLOCK.format(x=0) + "\n- everything else is fine\n"))
+        self.assertEqual(rc, 3)
+        self.assertIn("everything else is fine", err)
+
+    def test_dw2_near_miss_heading_is_refused_and_named(self):
+        rc, out, err = self._run(self._write("## Verified how\n- tests pass\n"))
+        self.assertEqual(rc, 3)
+        self.assertIn("## Verified how", err)
+
+    def test_dw3_cmd_output_and_claim_url_lines_pass(self):
+        rc, out, err = self._run(self._write(
+            "## Verified\n- `pytest -q` → `12 passed`\n- builds · https://example.com/run/1\n"))
+        self.assertEqual((rc, err), (0, ""))
+
+    def test_dw4_failed_exit_needs_allow_failed(self):
+        for x in ("1", "timeout"):
+            path = self._write("## Verified\n" + self.BLOCK.format(x=x))
+            rc, out, err = self._run(path)
+            self.assertEqual(rc, 3)
+            self.assertIn(f"FAILED EXIT {x}", out)
+            rc, out, err = self._run(path, "--allow-failed")
+            self.assertEqual(rc, 0)
+
+    def test_dw4_exit_0_passes(self):
+        rc, out, err = self._run(self._write("## Verified\n" + self.BLOCK.format(x=0)))
+        self.assertEqual(rc, 0)
+
+    def _bad(self, body, needle, rc=3):
+        r, out, err = self._run(self._write(body))
+        self.assertEqual(r, rc, (out, err))
+        if needle:
+            self.assertIn(needle, out + err)
+
+    def test_794_lookalike_block_lines_are_judged_as_claims(self):
+        ok = self.BLOCK.format(x=0)
+        for line in ("Head: all other suites pass", "Exit: everything else passes", "Command: and lint, all green"):
+            self._bad("## Verified\n" + ok + line + "\n", line.split(": ", 1)[1])
+
+    def test_794_exit_with_trailing_prose_is_a_failed_exit(self):
+        for ex in ("`1` — flaky, rerun green", "`exit 1`", "1 but fine"):
+            body = "## Verified\nCommand: `make test`\nExit: " + ex + "\n\n```\nok\n```\n"
+            path = self._write(body)
+            r, out, err = self._run(path)
+            self.assertEqual(r, 3, ex)
+            self.assertIn("FAILED EXIT", out)
+            r, out, err = self._run(path, "--allow-failed")
+            self.assertNotIn("FAILED EXIT", out)
+
+    def test_794_second_fence_unclosed_fence_and_second_empty_block_are_refused(self):
+        ok = self.BLOCK.format(x=0)
+        self._bad("## Verified\n" + ok + "\n```\nall tests pass\n```\n", "all tests pass")
+        self._bad("## Verified\n" + ok + "\n```\n- all tests pass\n", "all tests pass")
+        self._bad("## Verified\n" + ok + "\n" + self.BLOCK.format(x=0).replace("ok\n", "\n"), "no pasted output")
+
+    def test_794_paren_between_cmd_and_arrow_and_head_line_pass(self):
+        self._bad("## Verified\n- `make ci` (on 35c30b2, `main` merged in) → `Ran 3542 tests`\n"
+                  "Head: 35c30b2\nHead: `35c30b2de1`.\n", None, rc=0)
+        self._bad("## Verified\nHead `35c30b2`.\n", "Head `35c30b2`.")
+
+    def _stub_gh(self, sha):
+        fake_bin = tempfile.mkdtemp()
+        gh_path = Path(fake_bin) / "gh"
+        gh_path.write_text(f"#!/bin/sh\necho {sha}\n")
+        gh_path.chmod(0o755)
+        env = dict(os.environ)
+        env["PATH"] = f"{fake_bin}{os.pathsep}{env.get('PATH', '')}"
+        return env
+
+    def test_794_bare_head_line_is_compared_with_the_pr_head(self):
+        for spelling in ("Head: 1234567abc", "Head: `1234567abc`.", "Head: 1234567abc."):
+            path = self._write("## Verified\n" + spelling + "\n- `pytest -q` → `ok`\n")
+            r = subprocess.run([sys.executable, str(SKILL / "verified.py"), "check", path, "--pr", "a/b", "1"],
+                               capture_output=True, text=True, env=self._stub_gh("deadbeef99" * 4))
+            self.assertEqual(r.returncode, 3, spelling)
+            self.assertIn("STALE 1234567ab → deadbeef9", r.stdout)
+            r = subprocess.run([sys.executable, str(SKILL / "verified.py"), "check", path, "--pr", "a/b", "1"],
+                               capture_output=True, text=True, env=self._stub_gh("1234567abc" * 4))
+            self.assertEqual(r.returncode, 0, spelling)
+
+    def test_794_unreadable_head_line_with_pr_is_named(self):
+        path = self._write("## Verified\nHead: `1234567abc` (the worktree)\n- `pytest -q` → `ok`\n")
+        r = subprocess.run([sys.executable, str(SKILL / "verified.py"), "check", path, "--pr", "a/b", "1"],
+                           capture_output=True, text=True, env=self._stub_gh("1234567abc" * 4))
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("unreadable Head line", r.stderr)
+
+    def test_794_run_block_for_a_command_with_a_backtick_passes_check(self):
+        r = v.run_cmd(str(KIT), "echo `echo hi`", timeout=5)
+        body = "## Verified\n" + v.render_block(r, 5) + "\n"
+        rc, out, err = self._run(self._write(body))
+        self.assertEqual((rc, err), (0, ""), out)
+
     def test_stale_head_via_a_stubbed_gh_on_path(self):
         path = self._write("## Verified\nCommand: `make test`\nHead: `abc1234de`\nExit: `0`\n\n```\nok\n```\n")
         fake_bin = tempfile.mkdtemp()
