@@ -215,6 +215,20 @@ class EnrichmentCache(unittest.TestCase):
         self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
         self.assertTrue(self.row()["auto"]["eligible"], self.row()["auto"])
 
+    def test_a_row_that_stops_being_direct_carries_no_gate_result(self):
+        self.set_auto("shadow")
+        self.assertEqual(self.run_scan(T1, True).returncode, 0)
+        self.assertTrue(self.row()["auto"]["eligible"], self.row()["auto"])
+        r2 = self.run_scan(T1, False)    # same updatedAt, now only a sweep row (the request is gone)
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        row = self.row()
+        self.assertEqual(row["src"], "sweep")
+        self.assertIsNone(row["auto"], row)
+        self.assertIn(" auto=0 ", (self.scanout / "latest" / "summary.txt").read_text())
+        entry = json.loads(self.cache_path().read_text())["entries"][f"{REPO}#{PR_NUM}"]
+        self.assertIsNone(entry["auto"])
+        self.assertEqual((self.state_dir / "ledger.jsonl").read_text(), "")   # a sweep never writes the ledger
+
     def test_a_static_ineligible_row_is_not_rechecked(self):
         self.set_auto("shadow")
         self.assertEqual(self.run_scan(T1, True, STUB_CI="pending").returncode, 0)

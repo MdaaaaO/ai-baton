@@ -234,7 +234,7 @@ threads_q1='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pu
 threads_q2='query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$c){pageInfo{hasNextPage endCursor} nodes{isResolved opener:comments(first:1){nodes{author{login}}} last:comments(last:1){nodes{author{login}}}}}}}}'
 # the enrichment cache (header): $OUT/cache.json is the one this sweep reads; $OUT/enrich.jsonl collects the entries it keeps
 CACHE_FILE=$ROOT/enrich-cache.json; : > "$OUT/enrich.jsonl"
-CACHE_FP=$(printf '%s' "v1|$ME|$OWNER|$BOTS|$AUTO_MODE|$AUTO_BOTS|$AUTO_MAXF|$AUTO_MAXL|$(cksum < "$TRIVIAL")|$(cksum < "$0")" | cksum | cut -d' ' -f1)
+CACHE_FP=$(printf '%s' "v1|$ME|$OWNER|$BOTS|$(jq -c '.owner_teams // []' <<<"$FACTS")|$AUTO_MODE|$AUTO_BOTS|$AUTO_MAXF|$AUTO_MAXL|$(cksum < "$TRIVIAL")|$(cksum < "$0")" | cksum | cut -d' ' -f1)
 if [ "$NO_CACHE" = 0 ] && jq -e --arg fp "$CACHE_FP" '.fp==$fp and (.entries|type=="object")' "$CACHE_FILE" >/dev/null 2>&1; then
   cp "$CACHE_FILE" "$OUT/cache.json"
 else echo '{"entries":{}}' > "$OUT/cache.json"; fi
@@ -261,6 +261,9 @@ while IFS= read -r row; do
   auto='null'; [ -n "$hit" ] && auto=$(jq -c .auto <<<"$hit")
   gate=0
   if [ "$AUTO_MODE" != off ] && [ "$src" != sweep ] && [ "$(jq -r .changed_files <<<"$pr")" -le "$AUTO_MAXF" ] && [ "$(jq -r '.additions+.deletions' <<<"$pr")" -le $((AUTO_MAXL*4)) ]; then gate=1; fi
+  # a row the gate does not apply to in THIS sweep (now a sweep row, auto_approve off, over the size pre-filter) never carries a
+  # gate result, whatever a cached entry from an earlier sweep holds
+  [ "$gate" = 0 ] && auto='null'
   # the gate runs on a miss, and on a hit whose cached result is eligible (A-row: CI moves without `updatedAt`), missing (null: first
   # seen as a sweep row), or failed only on transient reasons (`transient`: CI, unresolved threads, a human changes-request; each can clear without `updatedAt` moving); any other cached result stands
   rerun=0
