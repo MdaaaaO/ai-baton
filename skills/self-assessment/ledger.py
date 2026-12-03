@@ -31,11 +31,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "context-db" / "bin"))
 import kit_profile as profile  # noqa: E402
+from outbound_lint import path_hit  # noqa: E402  the one local-path list
 
 TEMPLATE = HERE / "ledger-template.html"
 DATA_RE = re.compile(r'(<script id="data" type="application/json">)(.*?)(</script>)', re.S)
 FM_RE = re.compile(r"\A---\n(.*?)\n---\n", re.S)
-LOCAL_PATH_RE = re.compile(r"(?<![\w/])\.context/|\.worktrees/|/Users/|/home/", re.I)
 # A template placeholder that leaked into a composed week file: an angle-bracket hint (`<one sentence…>`,
 # `<Evidence link>`, `<step 1's Monday>`), a literal ellipsis, or an unfilled `TBD`/`TODO` marker — none of
 # these belong in a published card. `PLACEHOLDER_TAIL_RE` covers the non-bracket shapes; the angle-bracket
@@ -248,7 +248,7 @@ def build(args) -> None:
     payload = json.dumps(data, ensure_ascii=False, indent=1).replace("</", "<\\/")
     html = html[: m.start(2)] + payload + "\n" + html[m.end(2) :]
     html = refresh_masthead(html, data)
-    # Placeholder text is only ever checked on the cards this run just composed — an old, already
+    # Placeholder text and local paths are only ever checked on the cards this run just composed — an old, already
     # published card is never re-audited, so one legitimate `<`/`>` bullet that slipped past a stale
     # version of this check can never block every later build.
     problems = check_html(html, new_ids)
@@ -265,7 +265,7 @@ def build(args) -> None:
 
 
 def check_html(html: str, new_ids: set[tuple[int, str]] | None = None) -> list[str]:
-    """`new_ids` scopes the placeholder check to the cards a `build` just composed — `None` (the
+    """`new_ids` scopes the placeholder and local-path checks to the cards a `build` just composed — `None` (the
     standalone `check` command, auditing a whole page by hand) checks every card, since there is no
     "this run" to narrow to."""
     m = DATA_RE.search(html)
@@ -281,12 +281,12 @@ def check_html(html: str, new_ids: set[tuple[int, str]] | None = None) -> list[s
         seen.add(key)
         if len(c.get("sections", [])) < 3:
             problems.append(f"{c['id']}: only {len(c.get('sections', []))} section(s)")
-        check_placeholders = new_ids is None or key in new_ids
+        is_new = new_ids is None or key in new_ids  # an old card is never re-judged by a widened list
         for s in c.get("sections", []):
             for b in s["bullets"]:
-                if LOCAL_PATH_RE.search(b):
+                if is_new and path_hit(b):
                     problems.append(f"{c['id']}: local path in a bullet — {b[:60]}…")
-                if check_placeholders and is_placeholder(b):
+                if is_new and is_placeholder(b):
                     problems.append(f"{c['id']}: placeholder text in a bullet — {b[:60]}…")
     left = sorted({m.group(0) for m in PAGE_PLACEHOLDER_RE.finditer(html)})
     if left:
