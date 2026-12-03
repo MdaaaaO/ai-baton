@@ -102,7 +102,9 @@ class BundleBlobCap(unittest.TestCase):
         self.assertTrue((out / "head" / "yarn.lock").exists())
 
     def test_a_malformed_glob_list_or_blob_cap_is_exit_2_not_a_silent_default(self):
-        for cfg in ({"bundle_skip_globs": "*.lock"}, {"bundle_skip_globs": [1]}, {"bundle_blob_max_kb": "big"}):
+        for cfg in ({"bundle_skip_globs": "*.lock"}, {"bundle_skip_globs": [1]}, {"bundle_blob_max_kb": "big"},
+                    {"bundle_blob_max_kb": "256"}, {"bundle_blob_max_kb": 0}, {"bundle_blob_max_kb": "08"},
+                    {"bundle_blob_max_kb": 1.5}):
             with self.subTest(cfg=cfg):
                 self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
                 r, _out = self.run_fetch([file_row("a.txt")])
@@ -172,21 +174,64 @@ class OrphanSweep(unittest.TestCase):
         self.assertTrue((live_pid / "pr-review").exists())
         self.assertTrue((with_owner / "pr-review").exists())
 
-    def test_the_registry_row_decides_a_session_id_dir(self):
+    def store(self, rows):
         ctx = Path(tempfile.mkdtemp(prefix="kit-orphan-ctx."))
         self.addCleanup(shutil.rmtree, ctx, True)
         (ctx / "sessions").mkdir()
-        (ctx / "sessions" / "alpha.md").write_text("---\nsession: alpha\nsession_id: sid-alpha\nstatus: active\n---\n")
-        (ctx / "sessions" / "beta.md").write_text("---\nsession: beta\nsession_id: sid-beta\nstatus: ended\n---\n")
-        alive = self.session("sid-alpha", age_hours=30)
-        ended = self.session("sid-beta", age_hours=30)
-        old_env = os.environ.get("CONTEXT_ROOT")
-        os.environ["CONTEXT_ROOT"] = str(ctx)
-        self.addCleanup(lambda: os.environ.pop("CONTEXT_ROOT", None) if old_env is None
-                        else os.environ.__setitem__("CONTEXT_ROOT", old_env))
+        for name, sid, status in rows:
+            (ctx / "sessions" / f"{name}.md").write_text(
+                f"---\nsession: {name}\nsession_id: {sid}\nstatus: {status}\n---\n")
+        return ctx
+
+    def record(self, d, ctx):
+        (d / "context-root").write_text(f"{ctx}\n")
+
+    def test_the_recorded_stores_registry_row_decides_a_session_id_dir(self):
+        ctx = self.store([("alpha", "sid-alpha", "active"), ("beta", "sid-beta", "ended")])
+        alive, ended = self.session("sid-alpha", age_hours=30), self.session("sid-beta", age_hours=30)
+        for d in (alive, ended):
+            self.record(d, ctx)
         removed = kit_profile.sweep_orphan_pr_review(root=self.root)
         self.assertEqual([t for t, _n, _w in removed], [ended / "pr-review"])
         self.assertTrue((alive / "pr-review").exists())
+
+    def test_a_session_of_another_workspace_is_looked_up_in_its_own_store(self):
+        mine = self.store([])   # the workspace running the sweep: no row for the other session
+        other = self.store([("gamma", "sid-gamma", "active")])
+        d = self.session("sid-gamma", age_hours=30)
+        self.record(d, other)
+        old = os.environ.get("CONTEXT_ROOT")
+        os.environ["CONTEXT_ROOT"] = str(mine)
+        self.addCleanup(lambda: os.environ.pop("CONTEXT_ROOT", None) if old is None
+                        else os.environ.__setitem__("CONTEXT_ROOT", old))
+        self.assertEqual(kit_profile.sweep_orphan_pr_review(root=self.root), [])
+        self.assertTrue((d / "pr-review").exists())
+
+    def test_an_unreadable_row_or_store_keeps_the_bundle(self):
+        ctx = self.store([("delta", "sid-delta", "active")])
+        (ctx / "sessions" / "bad.md").write_bytes(b"---\nsession_id: \xff\xfe\n---\n")   # not UTF-8
+        d = self.session("sid-delta2", age_hours=30)   # no matching row: the unreadable one may be its row
+        self.record(d, ctx)
+        gone_store = self.session("sid-elsewhere", age_hours=30)
+        self.record(gone_store, ctx.parent / "no-such-store")
+        self.assertEqual(kit_profile.sweep_orphan_pr_review(root=self.root), [])
+
+    def test_a_dir_with_no_recorded_store_falls_to_the_age_rule(self):
+        old = self.session("sid-legacy", age_hours=30)
+        fresh = self.session("sid-fresh2", age_hours=1)
+        removed = kit_profile.sweep_orphan_pr_review(root=self.root)
+        self.assertEqual([t for t, _n, _w in removed], [old / "pr-review"])
+        self.assertTrue((fresh / "pr-review").exists())
+
+    def test_scratch_records_its_store(self):
+        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_JOB_DIR", "KIT_SCRATCH", "XDG_RUNTIME_DIR")}
+        parent = Path(tempfile.mkdtemp(prefix="kit-orphan-rec."))
+        self.addCleanup(shutil.rmtree, parent, True)
+        env.update(TMPDIR=str(parent), CLAUDE_CODE_SESSION_ID="rec-test", CONTEXT_ROOT=str(parent / "store"))
+        r = subprocess.run([sys.executable, str(KIT / "context-db" / "bin" / "kit_profile.py"), "scratch"],
+                           env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((Path(r.stdout.strip()) / "context-root").read_text().strip(), str(parent / "store"))
 
     def test_a_file_rewritten_in_place_keeps_an_old_tree(self):
         d = self.session("sess-busy", age_hours=30)

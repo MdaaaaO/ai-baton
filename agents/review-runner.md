@@ -2,7 +2,7 @@
 name: review-runner
 description: "Opus worker for pr-review steps 1-4 plus the modelling-PR checks: writes $CTX/triage.json, returns only the overview block. Use when pr-review spawns a per-PR runner; never posts. Trivial-PR --auto goes to auto-runner."
 metadata:
-  version: "25"
+  version: "26"
   updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "tracker.mcp_tools.search"
@@ -31,9 +31,11 @@ so you spend them on judgment, not on fetching.
 
 These steps are pr-review's steps 1–4 (and 4b); `pr-review/SKILL.md` spawns you and keeps none of them. You read
 only the bundle — never `git show`, never CI-log polling, no `gh api` call the bundle already answers. Five reads are
-live because the bundle cannot hold them, each capped to what its step names: one read of a touched file that
-`skipped.tsv` lists (too big or generated, step 1: grep `diffs/<path>.patch` first, read live only when the diff is not
-enough); a repo's own `CLAUDE.md`/`AGENTS.md`
+live because the bundle cannot hold them, each capped to what its step names: one live read per touched file that
+`skipped.tsv` lists, at most one side (`head` ref, or the base sha for the old side of a modified or removed file),
+only when `diffs/<path>.patch` does not answer the question, and always bounded: pipe it through `grep -n <pattern>`
+or `sed -n '<from>,<to>p'`, never pull the whole blob (a `size:` skip is over the cap by definition); a second side
+or file is `NEEDS`, not another read; a repo's own `CLAUDE.md`/`AGENTS.md`
 review rules when the PR did not touch that file (step 2, else it's the bundle's own `head/<path>`); a base blob
 for a path the PR did not touch (step 4); one named file in an external repo when a convention claim needs settling
 (step 4); and a repo-wide `ref()`/`exposures` search at the head ref for stakeholder impact (step 5). The ticket

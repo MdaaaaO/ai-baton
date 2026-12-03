@@ -228,7 +228,7 @@ Usage from shell:       python3 kit_profile.py                # environment name
                                                                #   from identity, the rest from github.* in the store; exit 1
                                                                #   + one stderr line per --need fact that is empty
                         python3 kit_profile.py scratch [--stable] [sub]  # scratch dir, created: per session (0700, $XDG_RUNTIME_DIR/ai-baton-kit/ or <tmp>/ai-baton-kit-<uid>/; KIT_SCRATCH overrides; exit 2 on a symlinked/foreign root), or --stable per user (survives logout)
-                        python3 kit_profile.py scratch --sweep-orphan-pr-review  # remove pr-review/ subtrees of other sessions whose owner process is gone or untouched for 24 h; exit 2 on a bad scratch root
+                        python3 kit_profile.py scratch --sweep-orphan-pr-review  # remove pr-review/ subtrees of dead owners (a gone pid-<n>, or no live registry row and no file modified for 24 h); exit 2 on a bad scratch root
                         python3 kit_profile.py scratch --sweep-pr-review  # wind-down: remove this session's own pr-review/ scratch subtree only (next.md, session-name stay); exit 2 on a symlinked/escaping one
                         python3 kit_profile.py dir            # deprecated: always "" (kept for old callers)
 Exit: 0 ok · 1 the thing asked about is absent (`get` of an unset key — or, with `--nonempty`, one set to

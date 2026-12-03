@@ -29,8 +29,8 @@ BMAXF=$(jq -r '.bundle_max_files // 60' "$ROOT/config.json"); BMAXKB=$(jq -r '.b
 # generated); the diff stays in diffs/ and diff.patch. A config.json that sets the key replaces the default list.
 # A malformed value is exit 2 like an unparsable config.json — never a silent fallback that turns the guard off.
 # A glob is matched against the whole path and against the basename (so `go.sum` also skips `svc/go.sum`).
-BLOBKB=$(jq -r '.bundle_blob_max_kb // 256' "$ROOT/config.json")
-case $BLOBKB in ''|*[!0-9]*) echo "fetch-context.sh: bundle_blob_max_kb in $ROOT/config.json must be a whole number of KB, got '$BLOBKB'" >&2; exit 2;; esac
+BLOBKB=$(jq -r '(.bundle_blob_max_kb // 256) | if type=="number" and . >= 1 and . == floor then tostring else "bad" end' "$ROOT/config.json")
+case $BLOBKB in bad|''|*[!0-9]*) echo "fetch-context.sh: bundle_blob_max_kb in $ROOT/config.json must be a whole number of KB, 1 or more (a JSON number, not a string)" >&2; exit 2;; esac
 SKIPGLOBS=$(jq -r '(.bundle_skip_globs // ["package-lock.json","pnpm-lock.yaml","yarn.lock","*.lock","go.sum","*.min.*","*.snap","*/__snapshots__/*","*.generated.*","*_pb2.py","*.pb.go"]) | if type=="array" and all(.[]; type=="string") then .[] else error("bundle_skip_globs must be a list of strings") end' "$ROOT/config.json" 2>&1) \
   || { echo "fetch-context.sh: bundle_skip_globs in $ROOT/config.json must be a list of strings ($(printf '%s' "$SKIPGLOBS" | head -1))" >&2; exit 2; }
 repo=${1:?usage: fetch-context.sh <owner/repo> <pr> [--out DIR] [--no-bundle]}; pr=${2:?pr number}; shift 2; out=""; bundle=1
@@ -135,7 +135,7 @@ if [ "$bundle" = 1 ]; then
           if sk=$(mktemp "$BLOBSKIP/XXXXXX"); then
             printf '%s\t%s\tsize: %s bytes > bundle_blob_max_kb=%s\n' "$4" "${5:-$4}" "$nbytes" "$BLOBKB" > "$sk"; rm -f "$err"; return 0
           fi
-          echo "blob $1:$2 over bundle_blob_max_kb but the skip could not be recorded" > "$(mktemp "$BLOBERR/XXXXXX")"; rm -f "$err"; return 1
+          echo "blob $1:$2 failed after 0 attempts: over bundle_blob_max_kb but the skip could not be recorded" > "$(mktemp "$BLOBERR/XXXXXX")"; rm -f "$err"; return 1
         fi
         printf '%s' "$o" > "$3"; rm -f "$err"; return 0
       fi

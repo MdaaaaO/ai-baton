@@ -64,7 +64,7 @@ Usage from shell:       python3 kit_profile.py                # environment name
                                                                #   from identity, the rest from github.* in the store; exit 1
                                                                #   + one stderr line per --need fact that is empty
                         python3 kit_profile.py scratch [--stable] [sub]  # scratch dir, created: per session (0700, $XDG_RUNTIME_DIR/ai-baton-kit/ or <tmp>/ai-baton-kit-<uid>/; KIT_SCRATCH overrides; exit 2 on a symlinked/foreign root), or --stable per user (survives logout)
-                        python3 kit_profile.py scratch --sweep-orphan-pr-review  # remove pr-review/ subtrees of other sessions whose owner process is gone or untouched for 24 h; exit 2 on a bad scratch root
+                        python3 kit_profile.py scratch --sweep-orphan-pr-review  # remove pr-review/ subtrees of dead owners (a gone pid-<n>, or no live registry row and no file modified for 24 h); exit 2 on a bad scratch root
                         python3 kit_profile.py scratch --sweep-pr-review  # wind-down: remove this session's own pr-review/ scratch subtree only (next.md, session-name stay); exit 2 on a symlinked/escaping one
                         python3 kit_profile.py dir            # deprecated: always "" (kept for old callers)
 Exit: 0 ok · 1 the thing asked about is absent (`get` of an unset key — or, with `--nonempty`, one set to
@@ -604,6 +604,12 @@ def scratch(sub: str | None = None, stable: bool = False) -> Path:
         key = os.environ.get("CLAUDE_CODE_SESSION_ID") or (f"pid-{owner}" if owner else f"uid-{os.getuid()}")
         base = root / re.sub(r"[^\w.-]", "_", key)
         base.mkdir(mode=0o700, exist_ok=True)  # `parents=True` below would give it the umask's mode
+        rec = base / "context-root"   # which workspace's registry owns this dir: the orphan sweep looks the owner up there
+        if not rec.exists():
+            try:
+                rec.write_text(str(context_root()) + "\n", encoding="utf-8")
+            except OSError:
+                pass
     if sub:
         base = base / sub
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -689,33 +695,45 @@ def _newest_mtime(path: Path) -> float:
 
 
 def _scratch_owner_row_live(d: Path) -> bool:
-    """True when the session whose scratch dir is `d` still has a registry row that is not ended: the name comes from
-    the dir's `session-name` file, else from a live row whose `session_id` (made filename-safe the way `scratch()`
-    keys its dir) is the dir's name. No row, no store or an unreadable one reads as not live (the age rule then
-    decides), so a missing registry never keeps a bundle forever."""
+    """True when the session whose scratch dir is `d` may still be running: the store `scratch()` recorded in the dir
+    (`context-root`, the workspace that session belongs to — the scratch root is shared by every workspace of the
+    user) has a registry row that is not ended. The row is found by the dir's `session-name` file, else by a row
+    whose `session_id` (made filename-safe the way `scratch()` keys its dir) is the dir's name. Anything that cannot
+    be read — the recorded store, a row — keeps the bundle (True). False (the age rule then decides) when the dir
+    records no store (made before this file existed), or the store was read and holds no live row for it."""
     try:
-        sess = context_root() / "sessions"
-        if not sess.is_dir():
-            return False
-        names = []
-        try:
-            names.append((d / "session-name").read_text(encoding="utf-8").strip())
-        except OSError:
-            pass
-        rows = [sess / f"{n}.md" for n in names if re.fullmatch(r"[A-Za-z0-9][\w.-]{0,63}", n)]
-        rows += sorted(sess.glob("*.md"))
-        for f in rows:
-            try:
-                head = f.read_text(encoding="utf-8", errors="replace").split("\n---", 2)[0]
-            except OSError:
-                continue
-            sid = re.search(r"^session_id:\s*[\"']?([^\"'\n]+)", head, re.M)
-            st = re.search(r"^status:\s*[\"']?([^\"'\s]+)", head, re.M)
-            mine = f.stem in names or (sid and re.sub(r"[^\w.-]", "_", sid.group(1).strip()) == d.name)
-            if mine:
-                return (st.group(1) if st else "unknown") != "ended"
-    except (OSError, ValueError):
+        rec = (d / "context-root").read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
         return False
+    except (OSError, UnicodeDecodeError):
+        return True
+    if not rec:
+        return False
+    store = Path(rec)
+    sess = store / "sessions"
+    if not store.is_dir():
+        return True
+    try:
+        name = (d / "session-name").read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        name = ""
+    except (OSError, UnicodeDecodeError):
+        return True
+    if re.fullmatch(r"[A-Za-z0-9][\w.-]{0,63}", name):
+        return _session_row_live(name, store)
+    try:
+        rows = sorted(sess.glob("*.md"))
+    except OSError:
+        return True
+    for f in rows:
+        try:
+            text = f.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return True   # a row we cannot read may be this session's
+        fm = re.match(r"---\r?\n(.*?)\r?\n---", text, re.S)
+        sid = re.search(r"^session_id:[ \t]*[\"']?([^\"'\r\n]+)", fm.group(1), re.M) if fm else None
+        if sid and re.sub(r"[^\w.-]", "_", sid.group(1).strip()) == d.name:
+            return _row_text_live(text)
     return False
 
 
@@ -724,7 +742,9 @@ def sweep_orphan_pr_review(root: Path | None = None, max_age_hours: float = 24, 
     """Remove the `pr-review/` subtree of a session scratch dir under the per-user root whose owner is gone. Only the
     `pr-review` subtree goes — `next.md`, `session-name` and the rest of the session dir stay. A live owner always
     keeps its bundle, whatever its age: a `pid-<n>` dir whose process runs, and a session-id dir whose registry row
-    is not ended (`owner_live(dir) -> bool`, default `_scratch_owner_row_live`). The rest goes when the owner is a
+    is not ended in the store its dir recorded (`owner_live(dir) -> bool`, default `_scratch_owner_row_live`; an
+    unreadable store or row keeps the bundle; a dir with no recorded store — made before `scratch()` wrote
+    `context-root` — has no owner to find and falls to the age rule). The rest goes when the owner is a
     `pid-<n>` process that is gone, or when nothing — no file or directory under `pr-review/`, by modification
     time — changed in `max_age_hours` (default 24). The shared `uid-<uid>` dir has no owner to test: age only.
     A symlinked root, session dir or subtree and the `skip` dir (this session's own) are never touched. Returns
@@ -1062,20 +1082,25 @@ FOOTER = "session `{}`"  # the bare self-identifier — no AI attribution anywhe
 _STALE_WARNED: set = set()
 
 
-def _session_row_live(name: str) -> bool:
-    """False only when the store was read and has no `sessions/<name>.md`, or its frontmatter `status` is `ended`.
-    True when the row is active — and when the store cannot be read (a transient error must not make the footer
-    disappear)."""
-    root = context_root()
+def _row_text_live(text: str) -> bool:
+    """False only when a session row's frontmatter `status` is `ended`."""
+    m = re.match(r"---\r?\n(.*?)\r?\n---", text, re.S)
+    st = re.search(r"^status:[ \t]*[\"']?([^\"'\s#]*)", m.group(1), re.M) if m else None
+    return not (st and st.group(1) == "ended")
+
+
+def _session_row_live(name: str, root: Path | None = None) -> bool:
+    """False only when the store (`root`, default the workspace's) was read and has no `sessions/<name>.md`, or its
+    frontmatter `status` is `ended`. True when the row is active — and when the store cannot be read (a transient
+    error must not make the footer disappear)."""
+    root = context_root() if root is None else root
     try:
         text = (root / "sessions" / f"{name}.md").read_text(encoding="utf-8")
     except FileNotFoundError:
         return not root.is_dir()  # no store at all = unreadable, not "no row"
     except (OSError, UnicodeDecodeError):
         return True
-    m = re.match(r"---\r?\n(.*?)\r?\n---", text, re.S)
-    st = re.search(r"^status:[ \t]*[\"']?([^\"'\s#]*)", m.group(1), re.M) if m else None
-    return not (st and st.group(1) == "ended")
+    return _row_text_live(text)
 
 
 def session_name() -> str:
