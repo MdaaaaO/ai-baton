@@ -1,10 +1,10 @@
 ---
 name: pr-scan
-description: "Sweep for the review queue: direct and CODEOWNERS team requests, then open PRs minus bots, drafts and seen heads. A script renders the <=8-row brief or NO-OP; a Monitor wakes the session only when there is work; hand a row to `pr-review`. Use when sweeping the review queue, or to arm the 2-hour queue watch (`/pr-scan`; `/pr-scan --fork` where no Monitor exists)."
+description: "Review-queue sweep: direct and team requests, then open PRs minus bots, drafts and seen heads. A script renders the <=8-row brief or NO-OP; a Monitor wakes the session only on work. Use when sweeping the queue or arming its 2h watch (`/pr-scan`; `--fork` without Monitor)."
 metadata:
   version: "31"
-  updated: "2026-12-02"
-  reviewed: "2026-11-04"
+  updated: "2026-12-03"
+  reviewed: "2026-12-03"
   facts: "github.display_names"
 argument-hint: "[--fork] [--every SECONDS] [--days N] [--limit N (enrich cap, not row count — max_rows caps rows)] [--repo owner/name]"
 ---
