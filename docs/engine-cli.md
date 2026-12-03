@@ -952,7 +952,9 @@ missing one. One line, anywhere in the body/description:
 Usage:
   sizing.py parse   <file|->                              → prints "model\tdecision\treason"
                                                               exit 1 no Sizing line in the body, 2 malformed
-  sizing.py check   <file|->                              same exit codes; prints "ok · <model>, <decision>"
+  sizing.py parse   --body <file|-> [--comments <file|->]  the body's line wins; the comments are read only when
+                                                              the body has none (the last comment line wins)
+  sizing.py check   <file|-> | --body … [--comments …]    same exit codes; prints "ok · <model>, <decision>"
   sizing.py format  <model> "<delegate|main session>" "<reason>"   → the line text, exit 2 on a bad model/decision
   sizing.py models                                         → the accepted models, one per line
 
