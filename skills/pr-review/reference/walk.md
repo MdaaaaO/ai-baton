@@ -78,8 +78,8 @@ The script refuses a closed/merged PR (set `PR_REVIEW_ALLOW_CLOSED=1` for a post
 anchors; never APPROVE/REQUEST_CHANGES post-merge — a PR can merge mid-walk), an unattended COMMENT on the user's
 own PR (set `PR_REVIEW_ALLOW_OWN=1` only when the user asked for their own PRs to be reviewed; COMMENT only), a moved head, a digest mismatch, a
 path outside the diff, and a second submit of the same digest; it appends `reviewed` to the ledger and prints
-`status: submitted · review <id> · url`. `uncertain` → check GitHub before any retry. `failed` → fix the request
-(usually a line outside a hunk) and preview again. The body gets no footer (config `footer` is empty by owner
+`status: submitted · review <id> · url`. `uncertain` (exit 7, ledger row `uncertain`) → check GitHub before any retry. `failed` (exit 6: nothing landed) → fix the request
+(usually a line outside a hunk) and preview again. The exits are the `submit-review.sh` header's table. The body gets no footer (config `footer` is empty by owner
 decision — attribution text only costs the reader) and the marker `<!-- pr-review:v1 head=… base=… by=<login> -->`
 — that marker is how the next run knows the mode.
 
@@ -95,4 +95,5 @@ then run the **same loop as 5b**, 4 threads per `AskUserQuestion`:
 - Decisions land in `$CTX/replies.json` after every batch
   (`{"replies":[{"thread_id":"PRRT_…","body":"…","resolve":false}]}`); preview with `reply-threads.sh`, show the
   digest, submit on the user's go. The script refuses `resolve:true` on any thread we did not open
-  (`dont-resolve-threads-pending-a-third-party`).
+  (`dont-resolve-threads-pending-a-third-party`), and a reply to a thread we already answered ("already replied";
+  `"again": true` overrides) — the rules and exits are the `reply-threads.sh` header.

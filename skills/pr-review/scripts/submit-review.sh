@@ -5,6 +5,16 @@
 # submit:  refuses unless --confirm matches the digest, the live head still equals --head, and this
 #          digest has not been submitted before; posts ONE review atomically (GitHub rejects the whole
 #          review with 422 if any comment cannot be anchored, so nothing half-lands); verifies afterwards.
+# exits:   0 posted (or preview ok) · 2 request/config refused (shape, lint, body rule, flags) · 3 a gh read failed or the head moved
+#          · 4 --confirm does not match the digest · 5 this digest was already submitted (the lock stays; the line names the stored
+#          review id when one is known) · 6 the POST failed and no review of ours on this head carries this payload's body: nothing
+#          landed, the lock is freed, a corrected request may be submitted · 7 uncertain: the POST answered but the review is not
+#          listed yet, or the POST failed and the list call that would tell failed too; the lock stays and a ledger row with status
+#          `uncertain` is written. On 6 or 7 the unattended path runs `preview` again and never `submit` until the list call answers
+#          (runner.md step 2 points here) · 8 the auto/auto-comment gate refused · any other nonzero: the ledger append failed.
+#          A failed POST is not proof that nothing landed (a timeout can follow a stored review): before it frees the lock the script
+#          lists this login's reviews, and one on this head whose body equals the payload's body (marker included), submitted after
+#          this run began, means the POST landed — the lock stays, the ledger row is written and the run reports it as submitted.
 # every path refuses a body that says "Checked and fine" (exit 2). preview warns on a body over about 300 characters beside inline comments
 #          and on "Not checked" next to a CI phrase; --auto-comment refuses both (exit 2). --auto also refuses an inline comment, a body over
 #          3 lines or 300 characters, and attribution wording (exit 2). review-writing.md § Body is the rule.
@@ -383,13 +393,30 @@ lock="$ROOT/.submitted/$digest"; mkdir -p "$ROOT/.submitted"
 # submit of this review, whether or not it left a `claimed` file. It is not a safe exclusivity check on
 # every host, though: two concurrent submits can both get a yes. So the holder is whoever also creates
 # $lock/claimed with the shell's own exclusive create (claim_owner, portable.sh).
-{ mkdir "$lock" 2>/dev/null && claim_owner "$lock/claimed"; } || { echo "error: this exact review was already submitted (lock $lock). Inspect GitHub before retrying." >&2; exit 5; }
+if ! { mkdir "$lock" 2>/dev/null && claim_owner "$lock/claimed"; }; then
+  prev=$(jq -r '.id // empty' "$lock/response.json" 2>/dev/null)
+  echo "error: this exact review was already submitted (lock $lock${prev:+, review $prev}). Inspect GitHub before retrying." >&2; exit 5
+fi
+ledger_row(){ # ledger_row STATUS REVIEW_ID COMMENTS — one row under the ledger lock
+  ( flock 9; jq -nc --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson id "$2" --arg ev "$(jq -r .event <<<"$payload")" --argjson n "$3" --arg st "$1" \
+    '{repo:$repo, pr:$pr, head:$head, status:$st, ts:$ts, review_id:$id, event:$ev, comments:$n}' >> "$LEDGER" ) 9>"$ROOT/.ledger.lock"
+}
+run_start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 resp=$(printf '%s' "$payload" | gh api -X POST "repos/$repo/pulls/$pr/reviews" --input - 2>"$lock/stderr") ; rc=$?
 printf '%s' "$resp" > "$lock/response.json"
 if [ $rc -ne 0 ] || ! jq -e '.id' <<<"$resp" >/dev/null 2>&1; then
   echo "status: failed (rc=$rc)"; sed -n 1,20p "$lock/stderr"; jq -r '.message? // empty, (.errors[]? | tostring)' <<<"$resp" 2>/dev/null
-  # a failed POST posts nothing (atomic); release the lock so a corrected request can be submitted
-  rm -rf "$lock"; exit 6
+  # a failed POST is not proof that nothing landed: a timeout can follow a stored review. Look for it before the lock is freed.
+  if ! mine=$(gh api --paginate "repos/$repo/pulls/$pr/reviews?per_page=100" 2>/dev/null | jq -sc --arg me "$ME" --arg h "$head" --arg b "$(jq -r .body <<<"$payload")" --arg t "$run_start" \
+      'add // [] | map(select(.user.login==$me and .commit_id==$h and .body==$b and ((.submitted_at // "") >= $t))) | first // null' 2>/dev/null); then
+    ledger_row uncertain null 0
+    echo "status: uncertain — the POST failed and the reviews could not be listed; the lock stays. Run preview again, never submit, until the list call answers"; exit 7
+  fi
+  if [ -z "$mine" ] || [ "$mine" = null ]; then
+    rm -rf "$lock"; exit 6   # nothing of ours landed: release the lock so a corrected request can be submitted
+  fi
+  echo "note: the POST reported a failure but review $(jq -r .id <<<"$mine") is on GitHub with this body; keeping the lock"
+  resp=$mine; printf '%s' "$resp" > "$lock/response.json"
 fi
 rid=$(jq -r .id <<<"$resp")
 # 5. verify on GitHub
@@ -397,7 +424,7 @@ sleep 2
 ver=$(gh api --paginate "repos/$repo/pulls/$pr/reviews?per_page=100" 2>/dev/null | jq -sc --argjson id "$rid" 'add // [] | map(select(.id==$id)) | first // null')
 nposted=$(gh api --paginate "repos/$repo/pulls/$pr/comments?per_page=100" 2>/dev/null | jq -sc --argjson id "$rid" 'add // [] | map(select(.pull_request_review_id==$id)) | length')
 want=$(jq '.comments|length' <<<"$payload")
-if [ "$ver" = "null" ] || [ -z "$ver" ]; then echo "status: uncertain — POST returned id $rid but the review is not listed yet; re-check before any retry"; exit 7; fi
+if [ "$ver" = "null" ] || [ -z "$ver" ]; then ledger_row uncertain "$rid" 0; echo "status: uncertain — POST returned id $rid but the review is not listed yet; re-check before any retry"; exit 7; fi
 echo "status: submitted · review $rid · state $(jq -r .state <<<"$ver") · url $(jq -r .html_url <<<"$ver") · inline comments $nposted/$want"
 [ "$nposted" = "$want" ] || echo "warning: inline comment count differs from request"
 lstatus=reviewed; [ "$auto" = 1 ] && lstatus=auto_approved; [ "$autoc" = 1 ] && lstatus=auto_commented; [ "$approve_clean" = 1 ] && lstatus=auto_approved_clean
