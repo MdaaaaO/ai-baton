@@ -55,6 +55,7 @@ TOOLS = (
     "plan_check.py",
     "evidence_check.py",
     "done_when.py",
+    "ci_evidence.py",
     "length_check.py",
     "migrate_frontmatter.py",
     "check_links.py",

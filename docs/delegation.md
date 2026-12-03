@@ -97,7 +97,8 @@ agent restates them. A worker outside a swarm gets the same list in its prompt.
    turns is a breach like a dollar cap. A worker never extends its own cap: only the owner raises a budget
    (`docs/swarm.md` § Authority matrix). A headless worker takes `spend_usd` as `--max-budget-usd`.
 9. **Before it returns:** CI has finished. A worker returns with no placeholder CI line and sends no `READY` while a
-   background run is going, because a merge into its worktree voids that run. The PR body carries `## Diagrams`, drawn
+   background run is going, because a merge into its worktree voids that run. Its first `READY` rests on the full local
+   run; a fix round on the hosted run at its pushed head (`docs/swarm.md` § Hosted CI as evidence). The PR body carries `## Diagrams`, drawn
    from `diagram-plan.py --repo . --base origin/main --type <bugfix|refactor|feature>`, above `## For the operator`.
 10. **Return:** the return block (≤ 25 lines — branch and sha, what changed and why, the tests and their fail-on-main
     proof naming the `DW-<n>` ids each test covers, anything uncertain) and a ready PR body, each in the scratch file

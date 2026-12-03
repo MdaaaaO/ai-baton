@@ -179,6 +179,9 @@
     "lease_minutes": 120,
     "standby_hours": 24,
     "digest_hours": 4,
+    "ci_workflow": "ci",
+    "ci_command": "make -C context-db ci",
+    "fix_rounds": 2,
     "resources": [],
     "units": {},
     "budget": {

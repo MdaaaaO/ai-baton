@@ -1286,6 +1286,90 @@ class ReadyInForce(CliCase):
         self.assertEqual(self.row()["status"], "pr", "a READY after a re-brief goes through the gates again")
 
 
+class CarryRead(CliCase):
+    """The carry-over (docs/swarm.md § Hosted CI as evidence, rule 2): the READY in force moves to a head that moved
+    only by a merge of the base, so the gate, the merge and the verifier pin the new head."""
+
+    NOTE = f"read at {SHA_A[:7]}; merge-only: exit 0; CI: pass ci run 1"
+
+    def carry(self, *extra: str, head: str = SHA_B, note: str | None = NOTE) -> list[str]:
+        return ["progress", EPIC, "7", "--head", head, "--carry-read", *(["--note", note] if note is not None else []), *extra]
+
+    def test_the_move_sets_both_heads_and_logs_a_carry_line(self):
+        self.plan("7")
+        self.to_pr()
+        before = {k: v for k, v in self.row().items() if k not in ("head", "ready_head")}
+        self.ok(*self.carry())
+        row = self.row()
+        self.assertEqual((row["head"], row["ready_head"]), (SHA_B, SHA_B))
+        self.assertEqual({k: v for k, v in row.items() if k not in ("head", "ready_head")}, before,
+                         "the carry moves no status, counts no stall, changes nothing else")
+        entry = self.ledger()["log"][-1]
+        self.assertEqual((entry["act"], entry["ticket"], entry["old"], entry["new"], entry["note"]),
+                         ("carry", "7", SHA_A, SHA_B, self.NOTE))
+
+    def test_after_the_carry_the_gate_takes_the_new_head(self):
+        self.plan("7")
+        self.to_pr()
+        self.ok("progress", EPIC, "7", "--head", SHA_B)
+        self.assertEqual(self.tick()["needs_ready"], [{"ticket": "7", "head": SHA_B, "ready_head": SHA_A}])
+        self.ok(*self.carry())
+        self.assertEqual(self.tick()["needs_ready"], [])
+        self.ok("status", EPIC, "7", "ready-to-merge", "--head", SHA_B)
+
+    def test_a_carry_at_ready_to_merge_is_accepted(self):
+        self.plan("7")
+        self.to_pr()
+        self.ok("status", EPIC, "7", "ready-to-merge", "--head", SHA_A)
+        self.ok(*self.carry())
+        self.assertEqual(self.row()["status"], "ready-to-merge")
+        self.assertEqual(self.tick()["needs_ready"], [])
+
+    def test_refused_with_no_ready_in_force(self):
+        self.plan("7")
+        self.to_pr()
+        self.ok("assign", EPIC, "7", "--rebrief")
+        self.assertIn("no READY in force", self.refused(*self.carry()))
+
+    def test_refused_at_another_status(self):
+        self.plan("7")
+        self.assign()
+        self.apply("CLAIMED", line_id="m01")
+        self.apply("READY", line_id="m02", sha=SHA_A)
+        self.assertNotIn(self.row()["status"], ("pr", "ready-to-merge"))
+        self.assertIn("pr or ready-to-merge", self.refused(*self.carry()))
+
+    def test_refused_on_a_short_sha(self):
+        self.plan("7")
+        self.to_pr()
+        self.assertIn("full 40-character sha", self.refused(*self.carry(head=SHA_B[:12])))
+
+    def test_refused_on_the_same_head(self):
+        self.plan("7")
+        self.to_pr()
+        self.assertIn("nothing to carry", self.refused(*self.carry(head=SHA_A)))
+
+    def test_refused_with_no_note(self):
+        self.plan("7")
+        self.to_pr()
+        self.assertIn("--note must name the read head", self.refused(*self.carry(note=None)))
+
+    def test_carry_read_takes_head_and_note_only(self):
+        self.plan("7")
+        self.to_pr()
+        for extra in (["--stall"], ["--spent", "1.5"], ["--ref", "agent-x"]):
+            self.refused(*self.carry(*extra), code=2)
+        self.refused("progress", EPIC, "7", "--carry-read", "--note", self.NOTE, code=2)
+        self.assertEqual((self.row()["head"], self.row()["ready_head"], self.row()["stalls"]), (SHA_A, SHA_A, 0))
+
+    def test_refused_when_the_note_does_not_name_the_read_head(self):
+        self.plan("7")
+        self.to_pr()
+        for note in ("merge-only: exit 0; CI: pass ci run 1", f"read at {SHA_A[:6]}", f"read at {SHA_C}"):
+            self.assertIn("--note must name the read head", self.refused(*self.carry(note=note)), note)
+        self.assertEqual((self.row()["head"], self.row()["ready_head"]), (SHA_A, SHA_A), "a refusal changes nothing")
+
+
 class FailOnTheMergedCommit(CliCase):
     """The guard is the row's recorded FAIL, whatever the status just before the assign."""
 

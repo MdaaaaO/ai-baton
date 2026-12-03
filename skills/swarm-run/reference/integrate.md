@@ -34,6 +34,27 @@ whole PR for the owner. Two outcomes per PR:
 `review-runner` with `model: sonnet`; otherwise its own model. A few-line fix needs no deep pass to find what its
 `DW-` ids already prove. The miss check (`docs/miss-check.md`) runs on the body file before ready either way.
 
+## Hosted CI
+
+`swarm.ci_command` (default `make -C context-db ci`) is the repo's CI command and `swarm.ci_workflow` (default `ci`)
+the hosted workflow that runs every gate of it; set them together. `docs/swarm.md` § Hosted CI as evidence has the
+rules; the calls, each in a clone and with the `gh-env` line:
+
+- Before `gh pr ready`: `python3 $BATON/context-db/bin/ci_evidence.py check --repo <owner/repo> --sha <full head sha>
+  --event pull_request` exits 0. Any other exit: what to do is the exit table of that section, not a rule here.
+- A moved head after a `PASS … phase=read` keeps that read on two conditions, both: `python3
+  $BATON/context-db/bin/ci_evidence.py merge-only --repo-dir <clone> --from <read head> --to <new head> --base
+  origin/<base>` exits 0 AND `ci_evidence.py check … --event pull_request` exits 0 at the new head. Carry it before the ready:
+  `swarm.py progress <key> <t> --head <new full sha> --carry-read --note "read <read head> carried: <MERGE-ONLY line>;
+  <CI line>"`. The ledger's `ready_head` moves to the new head, and the merge gate, `pr-merge.sh` and the verifier's
+  `HEAD` take it (`docs/swarm.md` § Hosted CI as evidence, rule 2).
+  Either condition missing (a hand edit, a conflict, any other commit, no hosted pass) → a new `READY` and a new read.
+- Fix rounds: after `swarm.fix_rounds` (default 2) re-briefs with findings, only a `BLOCK`, a failed check or a
+  finding that loses or exposes data starts another; each other finding is answered in the thread and listed as a
+  follow-up in the close comment and the digest.
+- Two open PRs of the epic on the same file: the one nearer its merge is readied first; the other merges the base
+  before its read.
+
 ## The verifier's input
 
 Spawn it fresh by name, in the background, every run (`docs/swarm.md` § Lifecycle). `model: sonnet` when every `DW-<n>`

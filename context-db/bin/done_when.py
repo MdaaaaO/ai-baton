@@ -30,9 +30,13 @@ Usage:
       coverage once per ticket with `--key <key>`: a line qualified with another key is ignored, an unqualified
       line counts as it always did. Without `--key` every line counts, qualified or not (the keys the body uses
       are then named on stderr). The qualifier sits before the ` · `, so it is never read as evidence.
-  done_when.py probe --ticket <ticket-file | -> --repo-dir <dir> [--timeout <s>]
+  done_when.py probe --ticket <ticket-file | -> --repo-dir <dir> [--timeout <s>] [--skip DW-<n>]…
       Runs each command check in <dir> (shell, default 120 s timeout) and prints one line per id:
-      `DW-<n> passing`, `DW-<n> failing (exit <code>)`, `DW-<n> timeout` or `DW-<n> manual`. It runs the
+      `DW-<n> passing`, `DW-<n> failing (exit <code>)`, `DW-<n> timeout` or `DW-<n> manual`. A `--skip`
+      id is not run and prints `DW-<n> skipped`: the verifier leaves out the CI-command id whose evidence is
+      the hosted run (`ci_evidence.py check`). Only an id whose check is exactly the repo's CI command (config
+      `swarm.ci_command`, default `make -C context-db ci`) may be skipped; any other id, an id the ticket does not
+      define, or a `swarm.ci_command` that is not a non-empty string is refused (exit 2). It runs the
       ticket's text as a shell command, so the file is the issue BODY only — never comments, which anyone can
       post — and a file holding more than one `## Done when` section is refused (exit 2). A timeout kills the
       check's whole process group.
@@ -63,6 +67,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import evidence_check as ec  # noqa: E402 — the one place the evidence-shape rules live
 import fsutil  # noqa: E402 — the one `<file | ->` reader
+import kit_profile as profile  # noqa: E402 — `swarm.ci_command`, the one id `--skip` may leave out
 
 DONE_WHEN_HEAD = "## Done when"
 VERIFIED_HEAD = "## Verified"
@@ -84,6 +89,7 @@ IDS_LINE_RE = re.compile(
     r"^(?:[-*]\s+)?(?P<ids>DW-\d+(?:\s*,\s*DW-\d+)*)(?:\s+\((?P<key>[^()\s]+)\))?\s+·\s+(?P<tail>\S.*)$"
 )
 ID_RE = re.compile(r"DW-\d+")
+DEFAULT_CI_COMMAND = "make -C context-db ci"  # swarm.ci_command's default, as in environment-template/config.json
 DEFAULT_PROBE_TIMEOUT = 120
 # A `git diff` operand that names a moving ref (HEAD, a remote branch, a default-branch name) — an "unchanged" check
 # against one passes before the work and again at the merge commit, whatever the change did (#749).
@@ -336,6 +342,8 @@ def _main(argv: list[str]) -> int:
                          help="the issue BODY only (never comments — they are anyone's text), or - for stdin")
     p_probe.add_argument("--repo-dir", required=True, help="the checkout the commands run in")
     p_probe.add_argument("--timeout", type=int, default=DEFAULT_PROBE_TIMEOUT, help="seconds per command")
+    p_probe.add_argument("--skip", action="append", default=[], metavar="DW-<n>",
+                         help="leave this id out (printed `DW-<n> skipped`, never run); repeatable")
     a = ap.parse_args(argv)
 
     crits, rc = load_ticket(a.file if a.cmd == "parse" else a.ticket, body_only=a.cmd == "probe")
@@ -350,8 +358,24 @@ def _main(argv: list[str]) -> int:
             print(f"{c.id}\t{'command' if c.command else 'manual'}\t{c.command or c.check}\t{c.text}")
         return 0
     if a.cmd == "probe":
+        if a.skip:
+            ci_command = profile.get("swarm.ci_command", DEFAULT_CI_COMMAND)
+            if ci_command is None:
+                ci_command = DEFAULT_CI_COMMAND
+            if not isinstance(ci_command, str) or not ci_command.strip():
+                print(f"done_when: swarm.ci_command must be a non-empty command, got {ci_command!r}", file=sys.stderr)
+                return 2
+            by_id = {c.id: c for c in crits}
+            for i in a.skip:
+                if i not in by_id:
+                    print(f"done_when: --skip names {i}, which the ticket does not define", file=sys.stderr)
+                    return 2
+                if (by_id[i].command or "").strip() != ci_command.strip():
+                    print(f"done_when: --skip {i} refused — only the CI-command id (check `{ci_command}`, "
+                          "swarm.ci_command) may be left out; its check is not that command", file=sys.stderr)
+                    return 2
         for c in crits:
-            print(probe(c, a.repo_dir, a.timeout))
+            print(f"{c.id} skipped" if c.id in a.skip else probe(c, a.repo_dir, a.timeout))
         return 0
     if a.cmd == "close":
         missing, bad, unknown = close_check(crits, fsutil.read_arg(a.comment), a.key)

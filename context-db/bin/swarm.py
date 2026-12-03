@@ -30,7 +30,9 @@ Every subcommand takes the epic key first:
   apply     one grammar line, CLAIMED, PR, READY or BLOCKED. A second copy of an id changes nothing. A line from a sender
             that is not the row's worker is recorded and moves nothing. DONE moves no row and is refused
   progress  a new commit, status or comment restarts the clock (--head, --note); --spent records spend, which is not
-            progress; --ref records the worker's ref after the spawn and moves no row; --stall counts a stall
+            progress; --ref records the worker's ref after the spawn and moves no row; --stall counts a stall;
+            --head <full sha> --carry-read --note "…" moves the READY in force to a head that moved only by a merge of
+            the base (docs/swarm.md § Hosted CI as evidence, rule 2): a `carry` log line, no status move
   pass      `DW-<n> --evidence "…" --by verifier`, on a merged row with no FAIL recorded. The last DW moves the row to
             verified
   tick      the orchestrator's input: ready and assignable tickets, stalled workers (assigned and claimed only), READY
@@ -1209,10 +1211,37 @@ def status_act(a, row: dict, ticket: str) -> tuple[str, dict]:
     return "close", {}
 
 
+def carry_read(led: dict, ticket: str, head: str, note: str | None) -> None:
+    """The carry-over (docs/swarm.md § Hosted CI as evidence, rule 2): a head that moved only by a conflict-free merge
+    of the base keeps its `phase=read` pass. The READY in force moves to the new head, so the merge gate, `pr-merge.sh`
+    and the verifier's `HEAD` all take it. The two checks are the orchestrator's; their lines are the note."""
+    row = row_of(led, ticket)
+    old = row["ready_head"]
+    if not old:
+        raise Refused(f"{ticket}: no READY in force; a carry-over moves a READY head")
+    if row["status"] not in ("pr", "ready-to-merge"):
+        raise Refused(f"{ticket}: a carry-over is for a row at pr or ready-to-merge, this one is at {row['status']}")
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise Refused(f"{ticket}: --carry-read takes the full 40-character sha, not {head!r}")
+    if same_sha(head, old):
+        raise Refused(f"{ticket}: {head[:7]} is the READY head in force; nothing to carry")
+    if not note or not any(same_sha(w, old) for w in re.findall(r"(?<![0-9a-f])[0-9a-f]{7,64}(?![0-9a-f])", note)):
+        raise Refused(f"{ticket}: --note must name the read head {old[:7]} and carry the two check lines")
+    row["head"], row["ready_head"] = head, head
+    log(led, "carry", ticket, old=old, new=head, note=note)
+    print(f"{ticket}: {row['status']}, READY head carried {old[:7]} -> {head[:7]}")
+
+
 def cmd_progress(a) -> int:
     ticket = clean_ticket(a.ticket)
     if a.head:
         check_sha(a.head)
+    if a.carry_read:
+        if not a.head or a.spent is not None or a.ref or a.stall:
+            raise SwarmError("--carry-read takes --head and --note only")
+        with edit(a.key) as led:
+            carry_read(led, ticket, a.head, a.note)
+        return 0
     with edit(a.key) as led:
         row = row_of(led, ticket)
         moved = bool(a.head and not same_sha(a.head, row["head"]))
@@ -1590,6 +1619,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--spent", type=float, help="the worker's spend so far, USD; not progress on its own")
     p.add_argument("--ref", help="the worker's ref, once the spawn has made it: the transcript the budget sweep reads; moves no row")
     p.add_argument("--stall", action="store_true", help="count a stall; the stall window restarts")
+    p.add_argument("--carry-read", action="store_true",
+                   help="the carry-over: move the READY in force to --head (full sha); --note names the read head "
+                        "and holds the two check lines")
     p.add_argument("--note")
 
     p = command("pass", cmd_pass, "the verifier records one DW-<n>; refused without --evidence or without --by verifier")
