@@ -2,7 +2,7 @@
 name: ticket-update
 description: "How a session posts a progress update on a tracker ticket (Jira or GitHub issues): one lean, dated DELTA comment, label/status sync, an optional pointer to the thread or PR. Invoke whenever a ticket step lands or direction changes."
 metadata:
-  version: "22"
+  version: "23"
   updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "tracker.kind,tracker.mcp_tools.transitions_list,tracker.mcp_tools.remote_link,tracker.write_api,tracker.setting cloud_id"
@@ -39,6 +39,12 @@ every section below is optional and appears only when it has something new. The 
 **Verified** — <result> · <evidence>   ← ONLY for a fact no linked PR, CI run or earlier comment shows
 ```
 
+- **A delta that adds scope goes into the body.** The Done-when probe at pickup and the verifier read the body,
+  never the comments. So scope a comment would add is written into the body as a dated checkbox line, `- [ ] <the
+  added scope> (YYYY-MM-DD)`, under a `**Deltas (YYYY-MM-DD)**` block after the Plan (the block is created the
+  first time), through `python3 $BATON/context-db/bin/tracker_post.py edit <n> --repo <repo> --body-file <file>`
+  (read the body, add the line, write the file back). The comment is one line that names the change. A new
+  Done-when id is folded into the body by `ticket-open`.
 - **Voice.** A comment posted from the user's account does not name the user in the third person.
 - **Omit empty sections.** A quiet update may be just `🟢 … — **Next** …`. Don't scaffold blanks.
 - **A due `Assumed:` line renders as its own line** — `Assumed: <call> (revisit: ticket-update)` — in
@@ -52,7 +58,7 @@ every section below is optional and appears only when it has something new. The 
   (`docs/diagrams.md` § The sketch marker) **and** this Pivot moved WHERE it sits or WHAT its shape
   is → re-stamp the Sketch with the pivot's NEW placements, same shape `ticket-open` uses to stamp it the
   first time: `python3 $BATON/skills/ticket-open/sketch.py stamp --repo-slug <owner/repo> --paths <entry>[,<entry>…]
-  --components <name>[,<name>…]`, post the new marker as part of the Pivot (`sketch.py check` reads the last marker from the ticket text at
+  --components <name>[,<name>…] --tracker <tracker.kind>`, post the new marker as part of the Pivot (`sketch.py check` reads the last marker from the ticket text at
   pickup and close), and link the new sketch from the Pivot instead of copying a before → after
   rendering. No marker on the ticket → nothing changes here.
 - **Verified is for what nothing else shows.** Write it only for a fact that no linked PR, CI run or earlier

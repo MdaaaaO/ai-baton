@@ -109,5 +109,34 @@ class LastLineWins(unittest.TestCase):
         self.assertEqual(sizing.parse(body), ("opus", "delegate", "touches a trust boundary"))
 
 
+class BodyAndComments(unittest.TestCase):
+    BODY = "Goal: x\n**Sizing:** `sonnet`, delegate. body call\n"
+    LATER = "(comment)\n**Sizing:** `opus`, delegate. comment call\n(comment 2)\n**Sizing:** `haiku`, main session. last\n"
+
+    def test_the_body_line_wins_over_a_later_comment(self):  # DW-1
+        self.assertEqual(sizing.parse(self.BODY, self.LATER), ("sonnet", "delegate", "body call"))
+
+    def test_no_body_line_takes_the_last_comment_line(self):  # DW-2
+        self.assertEqual(sizing.parse("Goal: x\n", self.LATER), ("haiku", "main session", "last"))
+
+    def test_a_malformed_body_line_is_not_overridden(self):
+        with self.assertRaises(ValueError) as cm:
+            sizing.parse("**Sizing:** `weird`, delegate. r\n", self.LATER)
+        self.assertIn("weird", str(cm.exception))
+
+    def test_cli_body_and_comments(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            b, c, e = Path(d, "b"), Path(d, "c"), Path(d, "e")
+            b.write_text(self.BODY); c.write_text(self.LATER); e.write_text("no line\n")
+            run = lambda *a: subprocess.run([sys.executable, str(BIN / "sizing.py"), *a], capture_output=True, text=True)
+            r = run("parse", "--body", str(b), "--comments", str(c))
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, "sonnet\tdelegate\tbody call"))
+            r = run("parse", "--body", str(e), "--comments", str(c))
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, "haiku\tmain session\tlast"))
+            self.assertEqual(run("parse", "--body", str(e)).returncode, 1)
+            self.assertEqual(run("parse", str(b), "--body", str(b)).returncode, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,7 @@
 name: ticket-pickup
 description: "Verifies a ticket's Sizing line against the default branch, probes its Done-when ids and Sketch, decides main session vs sub-agent, sizes a missing line, claims the ticket. Use when picking up, starting or resuming a ticket. Not for creating (`ticket-open`) or updating (`ticket-update`)."
 metadata:
-  version: "12"
+  version: "13"
   updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "tracker.kind"
@@ -22,8 +22,9 @@ kind X in this environment" and stop — never improvise.
 
 ## 1. Read the ticket
 
-Open the ticket (adapter below) and run `python3 $BATON/context-db/bin/sizing.py parse <file>` on its body
-(save it to a scratch file first, or pipe it in with `-`). Exit 0 → the parsed `model, decision, reason`.
+Open the ticket (adapter below) and run
+`python3 $BATON/context-db/bin/sizing.py parse --body <body file> --comments <comments file>` (scratch files; `-`
+reads stdin for one of them). The body's Sizing line wins; the comments are read only when the body has none. Exit 0 → the parsed `model, decision, reason`.
 Exit 1 → no Sizing line at all: go to § 4. Exit 2 → a line is there but malformed (a model outside `sonnet` /
 `haiku` / `opus`, or the wrong shape): say so, quoting the raw line, and treat it as missing (§ 4).
 
@@ -78,8 +79,9 @@ Exit 1 (a `git` read failed) → report the `FAIL` line from stderr; never read 
 
 ## 4. A missing or malformed Sizing line
 
-Size it now — same table, same reasoning `ticket-open` would have used — and write it back (adapter below) so
-the next pickup reads it directly instead of re-deriving it. Say the line you added and why.
+Size it now — same table, same reasoning `ticket-open` would have used — and write it back into the body
+(adapter below), replacing the body's Sizing line (or adding one), so the next pickup reads it directly instead of
+re-deriving it. No comment carries it. Say the line you added and why.
 
 ## 5. Claim it
 
@@ -90,10 +92,11 @@ scanning the same tracker does not start the same ticket twice.
 
 1. **Read** the description and the comments via the tracker's read tool. `ticket-open` writes the Sizing
    line into the description, and a sized or corrected line is added as a comment (step 2), so read the
-   description first and then every comment, oldest first: the last Sizing line found wins. (Tickets opened
-   before this change carry the opening block in their first comment; the same order covers them.)
-2. **Write a sized/corrected line** as a new comment (`tracker.mcp_tools.comment`), produced by
-   `sizing.py format`, never hand-rolled. It overrides the earlier line because the last one wins.
+   description and the comments to two files; `sizing.py parse --body … --comments …` takes the description's
+   line, and the comments' last line only when the description has none. (Tickets opened before this change carry
+   the opening block in their first comment; that case is the second one.)
+2. **Write a sized/corrected line** into the description (edit the Sizing line in place, or add it), produced by
+   `sizing.py format`, never hand-rolled. No comment is posted for it.
 3. **Claim** by transitioning to the environment's in-progress state (`tracker.transitions`, if the env config
    names one) and assigning the current user.
 
@@ -102,12 +105,14 @@ scanning the same tracker does not start the same ticket twice.
 Tools: `gh` with the token per skill `gh-cli` (`github.sandbox_token_prefix`), in one of `tracker.repos`.
 
 1. **Read:** `gh issue view <n> -R <repo> --json body,comments`. `ticket-open` writes the Sizing line in the
-   body, or in a first comment when it fell back to `gh issue comment`. Pass the body followed by the
-   comments, oldest first, to `sizing.py parse`; the last line wins.
-2. **Write a sized/corrected line** as a new comment:
-   `python3 $BATON/context-db/bin/sizing.py format <model> "<delegate|main session>" "<reason>"`, posted with
-   `python3 $BATON/context-db/bin/tracker_post.py post <n> --repo <repo> --body-file <file> --title-has <words of the ticket you were asked for>` (the title check runs before the post; exit 5 → refused, stop). It overrides the earlier line because the last one
-   wins.
+   body, or in a first comment when it fell back to `gh issue comment`. Save the body and the comments (oldest
+   first) to two files and pass both: `sizing.py parse --body <body file> --comments <comments file>`; the body's
+   line wins, the comments' last line is read only when the body has none.
+2. **Write a sized/corrected line** into the body, not a comment:
+   `python3 $BATON/context-db/bin/sizing.py format <model> "<delegate|main session>" "<reason>"` gives the line;
+   replace the body's `**Sizing:**` line with it (add it when there is none) in a body file, then
+   `python3 $BATON/context-db/bin/tracker_post.py edit <n> --repo <repo> --body-file <file>` (exit 7 → read the
+   ticket before retrying). Post no comment for it.
 3. **Claim:** first `python3 $BATON/context-db/bin/tracker_post.py guard <n> --repo <repo> --for claim
    --title-has <words of the ticket you were asked for>` (exit 5 → stop, wrong or taken ticket; exit 6 → a `gh` call failed, read the ticket and retry), then
    `tracker_post.py edit <n> --repo <repo> --add-assignee @me`; add the repo's in-progress label too

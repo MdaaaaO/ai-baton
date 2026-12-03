@@ -13,7 +13,9 @@ missing one. One line, anywhere in the body/description:
 Usage:
   sizing.py parse   <file|->                              → prints "model\\tdecision\\treason"
                                                               exit 1 no Sizing line in the body, 2 malformed
-  sizing.py check   <file|->                              same exit codes; prints "ok · <model>, <decision>"
+  sizing.py parse   --body <file|-> [--comments <file|->]  the body's line wins; the comments are read only when
+                                                              the body has none (the last comment line wins)
+  sizing.py check   <file|-> | --body … [--comments …]    same exit codes; prints "ok · <model>, <decision>"
   sizing.py format  <model> "<delegate|main session>" "<reason>"   → the line text, exit 2 on a bad model/decision
   sizing.py models                                         → the accepted models, one per line
 """
@@ -48,11 +50,15 @@ def find_raw(body: str) -> str | None:
     return found
 
 
-def parse(body: str) -> tuple[str, str, str]:
-    """(model, decision, reason) from `body`'s last Sizing line. Raises ValueError("missing") when there is no
+def parse(body: str, comments: str = "") -> tuple[str, str, str]:
+    """(model, decision, reason) from `body`'s last Sizing line; when `body` has no `**Sizing:**` line at all,
+    from the last one in `comments` (a body's line, even a malformed one, is never overridden by a comment).
+    With one text only (`comments` empty) the last line in it wins. Raises ValueError("missing") when there is no
     `**Sizing:**` line at all, or ValueError(<the raw line>) when one exists but is not `LINE`-shaped (including
     a model outside MODELS)."""
     raw = find_raw(body)
+    if raw is None and comments:
+        raw = find_raw(comments)
     if raw is None:
         raise ValueError("missing")
     m = LINE.search(raw)
@@ -77,7 +83,9 @@ def _main(argv: list[str]) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("parse", "check"):
         p = sub.add_parser(name)
-        p.add_argument("file", help="path, or - for stdin")
+        p.add_argument("file", nargs="?", default=None, help="path, or - for stdin (one text: last line wins)")
+        p.add_argument("--body", default=None, help="the ticket body: its Sizing line wins; path, or -")
+        p.add_argument("--comments", default=None, help="the comments, read only when the body has no line")
     p_format = sub.add_parser("format")
     p_format.add_argument("model")
     p_format.add_argument("decision", help='"delegate" or "main session" — one shell argument, quote it')
@@ -96,9 +104,18 @@ def _main(argv: list[str]) -> int:
             print(f"sizing: {e}", file=sys.stderr)
             return 2
 
-    body = fsutil.read_arg(a.file)
+    if a.body is not None and a.file is not None:
+        ap.error("give either <file> or --body, not both")
+    if a.body is None and a.file is None:
+        ap.error("give <file> or --body")
+    if a.body is None and a.comments is not None:
+        ap.error("--comments needs --body")
+    if a.body == "-" and a.comments == "-":
+        ap.error("--body and --comments cannot both read stdin")
+    body = fsutil.read_arg(a.file if a.body is None else a.body)
+    comments = fsutil.read_arg(a.comments) if a.comments is not None else ""
     try:
-        model, decision, reason = parse(body)
+        model, decision, reason = parse(body, comments)
     except ValueError as e:
         if str(e) == "missing":
             print("sizing: no Sizing line in the body", file=sys.stderr)
