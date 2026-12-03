@@ -59,6 +59,10 @@ in the body only on an interactive APPROVE under thread resolution, `review-writ
 
 ## 6. Post exactly one review
 
+Before an interactive APPROVE with a NIT, read the base ruleset: `gh api --paginate "repos/<o>/<r>/rules/branches/<base>?per_page=100"`
+(the call `submit-review.sh`'s approve_on_clean gate makes). A `pull_request` rule with `required_review_thread_resolution: true` puts
+the NIT in the body, not inline (`review-writing.md` § Body rule 10).
+
 Write `$CTX/request.json` (`{"event","body","comments":[{"path","line","side","body"}]}`; `line` is the line
 number in the **new** file for `RIGHT`, old file for `LEFT`; it must be inside a hunk of `diff.patch` or GitHub
 rejects the whole review — nothing half-posts). Then:

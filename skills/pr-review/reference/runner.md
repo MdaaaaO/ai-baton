@@ -143,6 +143,9 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
      the "no hand-off" this path exists for. The script re-runs its own gate at submit time (event must
      be `COMMENT`, `auto_comment.mode` must be `live`, the live PR author must not be the login unless
      `PR_REVIEW_ALLOW_OWN=1`, which admits a `COMMENT` only) and refuses otherwise. Ledger status `auto_commented`.
+     An exit 2 that names the body (over 300 characters beside inline comments, or "Not checked" next to a CI phrase) posts nothing and
+     writes no ledger row: move the unanchored body text into inline comments once and preview again; if it still refuses, append
+     status `held` for the head through `ledger-append.sh` (it does not validate the status) and leave the PR to the interactive walk.
    - **No STOP and a clean sheet** with `auto_comment.approve_on_clean` = `live` (2a): build `request.json`
      with `event: "APPROVE"`, an empty `comments` array and a ≤3-line scope body ("Checked: <what>, <axis>.", `review-writing.md` § Body), preview, then
      submit with `submit-review.sh submit … --auto-comment --triage $CTX/triage.json --confirm <digest>`.

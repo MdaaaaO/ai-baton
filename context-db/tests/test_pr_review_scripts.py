@@ -547,14 +547,16 @@ class BodyRule(unittest.TestCase):
         self.assertIn("300 characters", r.stderr)
 
     def test_auto_refuses_attribution_wording(self):
-        for word in ("auto-approved by the bot", "Checked by a Bot.", "Automated check: docs only."):
+        for word in ("auto-approved by the bot", "Checked by a Bot.", "Auto approved.", "Approved by the review bot",
+                     "AI-generated summary: docs only."):
             r = self.run_submit({"event": "APPROVE", "body": word, "comments": []}, "--auto")
             self.assertEqual(r.returncode, 2, word + r.stdout + r.stderr)
             self.assertIn("attribution wording", r.stderr)
 
-    def test_auto_keeps_a_scope_line_that_names_an_auto_or_bot_path(self):
+    def test_auto_keeps_a_scope_line_that_only_looks_like_attribution(self):
         for body in ("Checked: auto-changelog 2.4.0 to 2.4.1, patch bump, lockfile consistent.",
-                     "Checked: docs/bot/README.md typo fix only."):
+                     "Checked: docs/bot/README.md typo fix only.", "Checked: automated tests green on the head.",
+                     "Checked: robot reviewer config, docs only.", "Checked: the botsetup script, comment fix only."):
             r = self.run_submit({"event": "APPROVE", "body": body, "comments": []}, "--auto")
             self.assertNotIn("--auto refuses the request", r.stderr, body)
 
@@ -578,14 +580,26 @@ class BodyRule(unittest.TestCase):
         r = self.run_submit({"event": "COMMENT", "body": "x" * 300, "comments": comments})
         self.assertNotIn("warning:", r.stderr)
 
-    def test_preview_warns_on_not_checked_next_to_a_ci_word(self):
+    def test_preview_warns_on_not_checked_next_to_a_ci_phrase(self):
         comments = [{"path": "a.txt", "line": 1, "body": "why?"}]
-        for body in ("Not checked: CI is still pending.", "The build is red. Not checked."):
+        for body in ("Not checked: CI is still pending.", "The build is red. Not checked.", "Not  checked: CI",
+                     "Not checked:\n- CI pending", "Not checked: e2e", "Not checked: lint", "Not checked: the workflow run"):
             r = self.run_submit({"event": "COMMENT", "body": body, "comments": comments})
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertIn('"Not checked" next to a CI word', r.stderr)
-        r = self.run_submit({"event": "COMMENT", "body": "Not checked: grants on prod.", "comments": comments})
-        self.assertNotIn("warning:", r.stderr)
+            self.assertIn('"Not checked" next to a CI phrase', r.stderr, body)
+
+    def test_preview_does_not_warn_on_not_checked_beside_the_words_check_and_build(self):
+        comments = [{"path": "a.txt", "line": 1, "body": "why?"}]
+        for body in ("Not checked: whether the backfill is idempotent; please check it.",
+                     "Not checked: check constraints on the new table", "Not checked: the dbt build output on the backfill",
+                     "Not checked: grants on prod."):
+            r = self.run_submit({"event": "COMMENT", "body": body, "comments": comments})
+            self.assertNotIn("warning:", r.stderr, body)
+
+    def test_preview_warns_on_not_checked_ci_without_inline_comments(self):
+        r = self.run_submit({"event": "COMMENT", "body": "Not checked: CI is pending.", "comments": []})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('"Not checked" next to a CI phrase', r.stderr)
 
     def test_preview_is_quiet_for_an_empty_body_and_for_a_body_without_comments(self):
         r = self.run_submit({"event": "COMMENT", "body": "", "comments": [{"path": "a.txt", "line": 1, "body": "why?"}]})

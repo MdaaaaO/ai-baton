@@ -44,7 +44,7 @@ gate's output object. Do this:
    so the main session sees why, instead of an unexplained fallback.
 
 Write `$CTX/auto.json`: `{"verdict":"approve"|"fallback","class":…,"checked":[…],"reason":…,"body":…}`.
-`body` (≤ 3 lines and ≤ 300 characters, posted verbatim in `live` mode, no footer, no "auto"/"bot" wording — the user owns the
+`body` (≤ 3 lines and ≤ 300 characters, posted verbatim in `live` mode, no footer, no attribution wording (auto-approved, AI-generated, by a bot) — the user owns the
 approval): what was checked and found clean, e.g. "Checked: js-yaml 5.4.1→5.4.2 patch, release notes
 bug-fix only, lockfile consistent with package.json, CI green on <short sha>." Never a local path or a bare
 tracker key in `body`.

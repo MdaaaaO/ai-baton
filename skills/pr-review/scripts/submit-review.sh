@@ -6,7 +6,7 @@
 #          digest has not been submitted before; posts ONE review atomically (GitHub rejects the whole
 #          review with 422 if any comment cannot be anchored, so nothing half-lands); verifies afterwards.
 # every path refuses a body that says "Checked and fine" (exit 2). preview warns on a body over about 300 characters beside inline comments
-#          and on "Not checked" next to a CI word; --auto-comment refuses both (exit 2). --auto also refuses an inline comment, a body over
+#          and on "Not checked" next to a CI phrase; --auto-comment refuses both (exit 2). --auto also refuses an inline comment, a body over
 #          3 lines or 300 characters, and attribution wording (exit 2). review-writing.md § Body is the rule.
 # --auto:  the trivial-PR auto-approve path (or PR_REVIEW_AUTO=1). Refuses unless auto_approve.mode == "live" AND
 #          trivial-check.py --head <sha> says eligible on the exact head being approved. Ledger status auto_approved.
@@ -66,9 +66,11 @@ if [ "$(jq -r '.event' "$req")" = "COMMENT" ] && [ "$(jq -r '(.body|length)==0 a
 if [ "$(jq -r '(.body | test("checked and fine"; "i"))' "$req")" = true ]; then
   echo "error: the body says \"Checked and fine\" — review-writing.md § Body (rule 6): never post it; the trail stays in the ledger and the KB" >&2; exit 2; fi
 # 1a'. body limits (review-writing.md § Body, #777 item 11): a body over 300 characters beside inline comments, or a
-# "Not checked" line next to a CI word (ci, check(s), test(s), build, pipeline(s)). preview warns; --auto-comment refuses.
-bodywarn=$(jq -r '[ (if (.comments|length) > 0 and (.body|length) > 300 then "a body of \(.body|length) characters beside \(.comments|length) inline comment(s) (limit about 300)" else empty end),
-  (if (.body | test("not checked[^\n]{0,80}\\b(ci|checks?|tests?|build|pipelines?)\\b|\\b(ci|checks?|tests?|build|pipelines?)\\b[^\n]{0,80}not checked"; "i")) then "\"Not checked\" next to a CI word (ci, check, test, build, pipeline) — pending or red CI is never a \"Not checked\" item" else empty end) ] | join("; ")' "$req")
+# "Not checked" next to a CI phrase (ci, tests, pipeline, lint, e2e, workflow, required checks, ci build, the build is red/pending/failing; the same
+# line or the next one). preview warns; --auto-comment refuses.
+bodywarn=$(jq -r '"\\b(ci|tests?|pipelines?|lint(ing)?|e2e|workflows?|required checks?|ci build|(the )?build (is |was )?(red|pending|failing|broken))\\b" as $ci
+  | [ (if (.comments|length) > 0 and (.body|length) > 300 then "a body of \(.body|length) characters beside \(.comments|length) inline comment(s) (limit about 300)" else empty end),
+  (if (.body | (any(match("not\\s+checked[^\n]{0,80}(\n[^\n]{0,80})?"; "gi").string; test($ci; "i")) or test($ci + "[^\n]{0,80}not\\s+checked"; "i"))) then "\"Not checked\" next to a CI phrase (ci, tests, pipeline, lint, e2e, workflow, required checks, the build is red/pending/failing) — pending or red CI is never a \"Not checked\" item" else empty end) ] | join("; ")' "$req")
 if [ -n "$bodywarn" ] && [ "$autoc" = 1 ]; then echo "error: --auto-comment refuses the request: $bodywarn — review-writing.md § Body" >&2; exit 2; fi
 # 1b. external-surface lint — local paths and bare Jira keys never leave the workspace
 leaks=$(jq -r '[.body, .comments[].body] | map(select(test("(^|[^A-Za-z0-9_])\\.context/|scratchpad|/tmp/|\\.cache/tmp|(claude|ai-baton)-kit(-[0-9]+)?/|/run/user/|/Users/[a-z]|/home/[a-z]|(^|[^A-Za-z0-9_])\\.claude/"))) | length' "$req")
@@ -109,11 +111,11 @@ fi
 if [ "$auto" = 1 ]; then
   [ "$(jq -r .event "$req")" = "APPROVE" ] || { echo "error: --auto is only for APPROVE" >&2; exit 2; }
   # the trivial-PR approve is a scope line only (review-writing.md § Body; agents/auto-runner.md): no inline comment,
-  # a body of at most 3 lines and 300 characters, and no "auto"/"bot" wording (the user owns the approval)
+  # a body of at most 3 lines and 300 characters, and no attribution wording (auto-approved, AI-generated, by a bot; the user owns the approval)
   autobad=$(jq -r '[ (if (.comments|length) > 0 then "an inline comment" else empty end),
     (if (.body | rtrimstr("\n") | split("\n") | length) > 3 then "a body over 3 lines" else empty end),
     (if (.body|length) > 300 then "a body over 300 characters" else empty end),
-    (if (.body | test("auto-?approv|automated|auto-generated|by (a |the )?bot|bot[- ](approv|review)"; "i")) then "attribution wording (auto-approved, automated, by a bot)" else empty end) ] | join(", ")' "$req")
+    (if (.body | test("\\bauto[- ]?approv|\\b(auto|ai)[- ]generated|\\bby (a |the )?([a-z-]+ )?bot\\b|\\bbot[- ](approv|review)"; "i")) then "attribution wording (auto-approved, AI-generated, by a bot)" else empty end) ] | join(", ")' "$req")
   [ -z "$autobad" ] || { echo "error: --auto refuses the request: $autobad — the trivial-PR approve is a scope line of at most 3 lines and 300 characters, no inline comment (review-writing.md § Body)" >&2; exit 2; }
   [ "$AUTO_MODE" = live ] || { echo "error: auto_approve.mode is '$AUTO_MODE', not 'live' — refusing to auto-approve (shadow mode reports only)" >&2; exit 8; }
 fi
