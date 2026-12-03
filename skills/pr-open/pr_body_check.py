@@ -90,7 +90,7 @@ def tracker_kind(flag: str | None) -> tuple[str | None, str]:
         return flag.strip().lower(), ""
     rc, out = run([sys.executable, str(BIN / "kit_profile.py"), "get", "tracker.kind"])
     if rc != 0 or not out.strip():
-        return None, "could not read tracker.kind (kit_profile.py get exit %d); pass --tracker-kind" % rc
+        return None, "could not read tracker.kind (exit %d); pass --tracker-kind" % rc
     return out.strip().splitlines()[-1].strip().lower(), ""
 
 

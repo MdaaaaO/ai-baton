@@ -1,5 +1,18 @@
 # Labels — the three axes, and creating one the repo doesn't have yet
 
+## The steps (step 3)
+
+1. If `labels.repos.<repo>` exists in the env config, that is the repo's type/area/risk map — use it.
+   Otherwise (or to confirm a name still exists) `gh label list -R <o>/<r> --limit 200 --json name -q
+   '.[].name'` — never guess a name (an unknown one silently creates a bare label).
+2. Pick exactly one **type**, one or more **area**, and a **risk/handling** label when one applies
+   (`reference/labels.md` § The three axes). Under the conventional style `commit_style.py label "<title>"`
+   gives the type (`enhancement` / `bug` / `documentation`, empty for the others); spell type labels as
+   `labels.shared` does.
+3. Apply with `gh api -X POST repos/<o>/<r>/issues/<n>/labels -f 'labels[]=…'` and re-read the PR to verify.
+4. No name for an axis that applies → **create a best-practice label**, never ship unlabelled
+   (`reference/labels.md` § Creating one). Dependabot's automatic labels are never added by hand.
+
 ## The three axes (step 3.2)
 
 | axis | meaning | typical names |

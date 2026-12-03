@@ -43,57 +43,35 @@ environment has Slack (`systems.slack`); everything else holds in every environm
    on this PR), run `python3 $BATON/context-db/bin/kit_profile.py public-text-check <file> --repo <o>/<r>` —
    exit 0 → post; exit 1 → rewrite the hits generically and re-check; exit 3 → do not post (the env store could
    not be loaded; fix it or check the file by hand); a no-op when `<o>/<r>` is one of `tracker.repos` or not
-   public. Then run the one body check, `python3 $BATON/skills/pr-open/pr_body_check.py <file>` (§ The body check): it
+   public. Then run the one body check, `python3 $BATON/skills/pr-open/pr_body_check.py <file>` (`reference/body-check.md`): it
    runs `operator_brief.py check`, `verified.py check` and `length_check.py --surface pr`, and refuses a footer that is
    not last and a missing `Closes #<n>`/`Refs #<n>` line on a GitHub tracker. Exit 3 → fix first; the `LENGTH:` line
    is a warning (step 7), never a blocker; a long template overrides the budget via `length.repos.<o>/<r>.pr_words`.
 2. **Reviewers**: `python3 $BATON/skills/pr-open/codeowners.py resolve <o>/<r> --pr <n>`: exit **0** → request exactly
    its `team:`/`user:` lines plus a non-empty `github.review_bot` (`gh api -X POST repos/<o>/<r>/pulls/<n>/requested_reviewers`);
    exit **3** → nothing to request; exit **2** is a failed read, never "nothing to request" — `reference/codeowners.md`.
-3. **Labels — always, in every repo, whether or not the repo asks for them.** A PR without labels is not open.
-   1. If `labels.repos.<repo>` exists in the env config, that is the repo's type/area/risk map — use it.
-      Otherwise (or to confirm a name still exists) `gh label list -R <o>/<r> --limit 200 --json name -q
-      '.[].name'` — never guess a name (an unknown one silently creates a bare label).
-   2. Pick exactly one **type**, one or more **area**, and a **risk/handling** label when one applies
-      (`reference/labels.md` § The three axes). Under the conventional style `commit_style.py label "<title>"`
-      gives the type (`enhancement` / `bug` / `documentation`, empty for the others); spell type labels as
-      `labels.shared` does.
-   3. Apply with `gh api -X POST repos/<o>/<r>/issues/<n>/labels -f 'labels[]=…'` and re-read the PR to verify.
-   4. No name for an axis that applies → **create a best-practice label**, never ship unlabelled
-      (`reference/labels.md` § Creating one). Dependabot's automatic labels are never added by hand.
+3. **Labels — always, in every repo, whether or not the repo asks for them.** A PR without labels is not open. Read the
+   repo's names (`labels.repos.<repo>` or `gh label list`, never guess one), pick one type, one or more area and a risk
+   label where one applies, apply them and re-read the PR; none fits → create one. Steps: `reference/labels.md`.
 4. **Watch**: arm `/pr-watch` on the head (`PR_WATCH_WORKTREE=<checkout> bash $BATON/skills/pr-watch/pr-watch.sh <o/r> <n> <head>`).
 5. **Tracker**, one pointer rule per kind (`ticket-update` § Sync — core, step 3). `jira`: the one line `**PR** <url>` is the
    whole comment; where the PR is the deliverable, move it to *In Review* (`tracker.transitions.in_review`).
    `github`: `Closes #<n>` in the body is the link, so post no comment; add the in-review label if the repo uses one.
-6. **Slack review request — as a DRAFT, never sent — only when `systems.slack` is true.** When it is false,
-   skip the step and say so in one line ("no Slack in this environment — reviewer request on GitHub is the ask").
-   Channel = `slack.repo_channels.<owner/repo>` (the env fact `slack.review-venue <owner/repo>`); no entry →
-   `/env-init slack.review-venue <owner/repo>` (never type a channel id from memory). Create the draft through
-   `slack-draft`; the user reviews and sends it. Run `python3 $BATON/context-db/bin/drafts.py asked --to <who> --about <ref>` first: no second draft for
-   a pending one, and the tool cannot update it, so say what the user changes (`slack-draft` § 1, § 3). Shape: `reference/slack-review-request.md`.
+6. **Slack review request — as a DRAFT, never sent — only when `systems.slack` is true.** When it is false, skip the step and say so in one line ("no Slack in this environment — reviewer request on GitHub is the ask"). Channel = `slack.repo_channels.<owner/repo>` (the env fact `slack.review-venue <owner/repo>`); no entry → `/env-init slack.review-venue <owner/repo>` (never type a channel id from memory). Create the draft through `slack-draft`; the user reviews and sends it.
+   Run `python3 $BATON/context-db/bin/drafts.py asked --to <who> --about <ref>` first: no second draft for a pending one, and the tool cannot update it, so say what the user changes (`slack-draft` § 1, § 3). Shape: `reference/slack-review-request.md`.
 7. **Tell the user** in one line: PR link + labels + where the ask went ("review-request draft is in
    #<channel>" or "reviewers requested: …") + the resolved Sizing line from step 0 when a ticket was sized
    ("sizing: `sonnet`, delegate") + step 1's `LENGTH:` line (`LENGTH: over (<n> words, budget <m>)` when over)
    + the `DONE WHEN:` line of § Verified step 5 when the ticket has ids.
-8. **Ready — last, and only on a clean check.** After the miss check (§ Verified step 6), the reviewers, labels and
-   watch, run `python3 $BATON/skills/pr-open/pr_body_check.py <file> --pr <o>/<r> <n>`; it calls `verified.py check`
-   without `--allow-failed`. Exit 0 → `gh pr ready <n> -R <o>/<r>`. Exit 3 → fix the named line, push, re-run; the
-   PR stays a draft. Exit 2 → the check could not run; fix that, never mark ready past it. A PR whose own verify
-   command failed (§ Verified step 1) stays a draft and is said so in step 7.
+8. **Ready — last, on a clean check only.** After the miss check (§ Verified step 6), run `python3
+   $BATON/skills/pr-open/pr_body_check.py <file> --pr <o>/<r> <n>` (no `--allow-failed`). Exit 0 → `gh pr ready <n> -R
+   <o>/<r>`; exit 3 or 2 → fix, push, re-run, the PR stays a draft. A failed own verify command keeps it a draft.
 
-## The body check — one script, before create and after every own push
+## The body check
 
-`pr_body_check.py <file> [--pr <o>/<r> <n>] [--tracker-kind <kind>]` prints one block: `OK <rule>` / `FIX <rule>`
-lines, then the `LENGTH:` line. Exit **0** ok, **3** fix first, **2** could not check. On a file it runs the
-operator-brief, `## Verified` and length checks plus two rules: the footer is the last line that is not a comment,
-and a `Closes #<n>`/`Refs #<n>` line exists where `tracker.kind` is `github`. With `--pr` it adds the diagram marker
-check (`diagram-plan.py --check`), at least one label, and the `## Verified` `Head:` against the PR's head (`STALE
-<old> → <new>`). The `LENGTH:` and `LINT:` lines are warnings; every other line must be clean before step 8.
-
-**After every push this session makes** (a fix, a merge of `origin/main`, a review round) run, in the same turn:
-`verified.py run` for the new head, paste its block, then `pr_body_check.py <file> --pr <o>/<r> <n>`, then update the
-body. The `pr-watch` head-move event is the reminder for someone else's push only: with `PR_WATCH_WORKTREE` set
-the session's own push prints no event.
+`pr_body_check.py` runs before `gh pr create` and after every push this session makes, in the same turn (`verified.py run`,
+then `pr_body_check.py <file> --pr <o>/<r> <n>`). Exit 0 ok, 3 fix first, 2 could not check. The `pr-watch` head-move
+event is for someone else's push only. Rules and output: `reference/body-check.md`.
 
 ## Diagrams — the right set for this PR's content, derived from the diff
 
@@ -118,7 +96,7 @@ the diff, never by habit (`reference/diagrams.md` § Why this shape).
    `LINT:` lines only warn (`reference/diagrams.md` § Lint). On drift, redraw in the same turn as the code (and
    re-run `--sketch` when the ticket has a marker). Before creating or updating the PR, and after any redraw, run
    the cold-reader gate on `## Diagrams` (`docs/cold-reader.md`) unless the plan is `SKIP`. `pr_body_check.py --pr`
-   runs this check with the other body checks (§ The body check); re-run it after every own push.
+   runs this check with the other body checks (`reference/body-check.md`); re-run it after every own push.
 
 Exit codes, the facet → question matrix, the `ddl` facet and the block rules: `reference/diagrams.md`.
 
@@ -142,7 +120,7 @@ cold-reader gate on the four lines alone (`docs/cold-reader.md` § The operator 
 3. `## Not in this PR` and `## One honest limit` are optional, ≤ 3 lines each — `## One honest limit` also carries every due `Assumed:` line still open on the session whose tag is `(revisit: pr-open)` (`docs/assumptions.md` § Checkpoints — `ticket-update` and `session-end` lines stay where they are), each verbatim in that doc's grammar, `Assumed: <one line> (revisit: pr-open)` — the tag is part of the line, not commentary — outside those three lines (at most 4), asked in the carousel before `gh pr create`.
 4. Before `gh pr create`, and on every later push: `python3 $BATON/skills/pr-open/verified.py check <file>
    [--allow-failed] [--pr <o>/<r> <n>]` — refuses a bare claim; with `--pr` prints `STALE <old> → <new>` (exit 3) when the
-   recorded head moved; rerun it in the same turn as the push, through `pr_body_check.py` (§ The body check). Shapes and examples: `reference/verified.md`.
+   recorded head moved; rerun it in the same turn as the push, through `pr_body_check.py` (`reference/body-check.md`). Shapes and examples: `reference/verified.md`.
 5. **Done when, beside step 4.** A ticket whose `## Done when` carries `DW-<n>` ids: one `## Verified` line per id the PR proves,
    `DW-<n> · <evidence>`, then `python3 $BATON/context-db/bin/done_when.py coverage --ticket <ticket-file> --body <file>` (the
    ticket file holds its body, then its comments, oldest first) with every `verified.py check`. `DONE WHEN: covered` (exit 0) → go on; `gap DW-n[, …]` (exit 3) → prove the id, or answer it in `## One honest limit` as `DW-<n> · <why it is not verified>`, then re-run; exit 1 → no ids, skip. A PR closing several tickets whose ids collide qualifies each line with its ticket's key, `DW-<n> (<key>) · <evidence>`, and runs `coverage` once per ticket with `--key <key>` (`reference/verified.md` § One PR, several tickets). Step 7 reports the line(s) (`reference/verified.md`).
