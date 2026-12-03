@@ -12,7 +12,7 @@ link target is the `(url)` half of `[text](url)`, a reference-style `[label]: ur
 bare `http(s)://` URL — the link TEXT still counts as prose, only the target is dropped.
 
 Budgets (about 200 words a minute, kept here as the one source): ticket 400 (~2 min), PR
-1,000 (~5 min), handoff 600 (~3 min), tracker comment 80 (a delta, about 5 lines outside tables). A repo with a long PR template overrides its PR budget with the env
+1,000 (~5 min), handoff 600 (~3 min) and 25 lines, tracker comment 80 (a delta, about 5 lines outside tables). A repo with a long PR template overrides its PR budget with the env
 fact `length.repos.<owner/repo>.pr_words` (`kb.py` / `environment-template/config.json`); pass `--repo` to
 look it up. No override exists for the ticket, handoff or comment surface.
 
@@ -103,8 +103,25 @@ def budget_for(surface: str, repo: str) -> int:
     return int(override) if isinstance(override, (int, float)) and not isinstance(override, bool) else default
 
 
-def render(n: int, budget: int) -> str:
-    return "LENGTH: ok" if n <= budget else f"LENGTH: over ({n} words, budget {budget})"
+HANDOFF_MAX_LINES = 25
+
+
+def line_count(text: str) -> int:
+    """Non-blank lines of the raw text, fences and tables included: the cap bounds what the reader sees."""
+    return sum(1 for ln in text.splitlines() if ln.strip())
+
+
+def render(n: int, budget: int, lines: int = 0, max_lines: int = 0) -> str:
+    over_words = n > budget
+    over_lines = bool(max_lines) and lines > max_lines
+    if not over_words and not over_lines:
+        return "LENGTH: ok"
+    parts = []
+    if over_words:
+        parts.append(f"{n} words, budget {budget}")
+    if over_lines:
+        parts.append(f"{lines} lines, max {max_lines}")
+    return f"LENGTH: over ({', '.join(parts)})"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -120,7 +137,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     n = word_count(text)
     budget = budget_for(a.surface, a.repo)
-    print(render(n, budget))
+    max_lines = HANDOFF_MAX_LINES if a.surface == "handoff" else 0
+    print(render(n, budget, line_count(text), max_lines))
     return 0
 
 

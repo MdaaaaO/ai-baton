@@ -2,8 +2,8 @@
 name: session-handoff
 description: "Flushes durable knowledge before a session ends or a ticket/PR/epic step lands: context doc, priorities, indexes, stats, the next-session prompt; then stops monitors, closes the registry row, ends with the close line. Invoke when finishing work, before ending a session, or on \"wrap up / hand off / update context\"."
 metadata:
-  version: "45"
-  updated: "2026-11-17"
+  version: "46"
+  updated: "2026-12-02"
   reviewed: "2026-11-05"
 user-invocable: true
 ---
@@ -103,7 +103,7 @@ end"** rules in `$BATON/WORKSPACE.md` (the shared body of the root `CLAUDE.md`).
    the block shows the main/subagent split — and say "estimate" when you quote it. If the transcript isn't discoverable (no
    `CLAUDE_CODE_SESSION_ID`, e.g. a subagent), say so and skip; never invent the figures.
 9. **Session registry + PR watches** — first refresh `.context/sessions/<name>/prs.tsv` in place of the prose `## Open PRs`
-   (every open PR you own: `repo`, `pr`, `head7`, `state`, `ticket`; an orchestrator also leaves the swarm ledger current):
+   (every open PR you own: `repo`, `pr`, `head7`, `state` — read from `gh pr view <n> --json state`, never typed from memory — `ticket`; an orchestrator also leaves the swarm ledger current):
    your `pr-watch` `Monitor`s died with step 7, and the successor's `session-register` startup step
    re-arms exactly that list. Then mark the session ended:
    `make -C $BATON/context-db session-end NAME=<name> NEXT=<prompt file>` (step 10 writes the file; or
@@ -130,24 +130,23 @@ end"** rules in `$BATON/WORKSPACE.md` (the shared body of the root `CLAUDE.md`).
       successor: …" note instead of being omitted; either way it is not a real prompt, so the Ended table
       never lists the session for it (`gen_sessions.py`'s `has_next_prompt`).
     - **Something to hand over:** draft the prompt a fresh session on this lane should be started with.
-      It opens with `### Since last handoff` — decisions taken (one pointer to the ledger lines quoted
-      below, not a second copy), PRs landed, open assumptions (the session file's `## Assumptions` list, when
+      It opens with `### Since last handoff` — decisions taken (one pointer to the ledger lines, not a second copy), PRs landed, open assumptions (the session file's `## Assumptions` list, when
       present), and what moved in the epic doc's `## Architecture` section (when the doc has one) — built
-      from the activity list (`make session-activity`, step 8) and the ledger lines already quoted below,
-      no extra turn. A session with no predecessor handoff to diff against writes `first handoff` instead
-      of the block. The block sits above the cap. Directly under it, write `### What changed, in plain words`: for
-      each PR landed since the last handoff, its link and the four lines of its `## For the operator` block
-      (`python3 $BATON/skills/pr-open/operator_brief.py extract --pr <o>/<r> <n>`, copied unchanged —
-      `docs/operator-brief.md`); exit 1 (no block) gets `no operator block` after its link, exit 2 (the read failed) is reported, never written as no block; no PR landed
-      means no section. Then the full state as today:
-      ≤12 plain lines (no code fence inside), covering the session `NAME` to register (successor of `<this
+      from the activity list (`make session-activity`, step 8) and the ledger lines, no extra turn. A session with no predecessor handoff to diff against writes `first handoff` instead
+      of the block. Directly under it, write `### What changed, in plain words`: **one line per PR landed since the last
+      handoff** — its link, and its `Do differently:` line (from `python3 $BATON/skills/pr-open/operator_brief.py extract --pr <o>/<r> <n>`,
+      copied unchanged — `docs/operator-brief.md`) only when that line is not `Nothing.`; exit 1 (no block) gets `no operator block` after its link,
+      exit 2 (the read failed) is reported, never written as no block; no PR landed means no section. Count a PR as landed only
+      when `gh pr view <n> --json state` says `MERGED`: the `make session-activity` PR line (`merged`, `merge failed`, `merge unconfirmed`) is a hint, and
+      that state decides. The whole prompt is **25 lines at most**
+      (`length_check.py --surface handoff` counts them): the block above, then
+      plain lines (no code fence inside), covering the session `NAME` to register (successor of `<this
       name>`, as `SUCCESSOR_OF=<this name>`), the epic and tickets *this session* owned, the files to read first (context doc sections,
       exports), what it owns and must NOT touch, the first task with its ticket, open follow-ups (drafts by
       `draft_id`, pending verdicts), this session's ledger lines — the *Key decisions & gotchas* lines dated
-      today, or since the last handoff, quoted verbatim (`docs/carousel.md`), and the open PRs / watchers to
-      re-arm (or "none"). The ledger lines count toward the ≤12-line cap: when they do not all fit, quote
-      only the newest ones that do and point at the context doc's *Key decisions & gotchas* section for the
-      rest — never a paraphrase, only verbatim lines or that pointer. Before `session-end`, run the
+      today, or since the last handoff (`docs/carousel.md`), and the open PRs / watchers to
+      re-arm (or "none"). The ledger lines are **a count and a pointer**: "N decision lines dated since the last handoff —
+      see the context doc's *Key decisions & gotchas* section", never a paraphrase and not copied into the prompt. Before `session-end`, run the
       cold-reader gate on the drafted prompt (`docs/cold-reader.md`) and fix it on a miss before handing
       it off. Also, before this step's prompt is written, fork the miss check (`docs/miss-check.md`) on the draft, the
       `## Done when` of each ticket the session worked (read from the tracker; `none` when none has one) and the session's `git diff --stat`: its result line goes under `### Since last handoff`,
@@ -156,23 +155,29 @@ end"** rules in `$BATON/WORKSPACE.md` (the shared body of the root `CLAUDE.md`).
       that exists on every machine — never a bare `/tmp` path, which sessions overwrite; shell variables do
       not survive between tool calls, so the Write call takes the literal path) to write the prompt to
       `<dir>/next.md`; right after that write, run `python3 $BATON/context-db/bin/length_check.py
-      <dir>/next.md --surface handoff` — fold its `LENGTH:` line into this step's close-out, never a reason
+      <dir>/next.md --surface handoff` — it counts words (600) and lines (25) and prints one `LENGTH:` line; fold it into this step's close-out, never a reason
       to withhold the handoff; trim or point at the context doc instead when it's over. Then pass the same
       path to the registry step: `make -C $BATON/context-db session-end NAME=<name>
       NEXT=<dir>/next.md` (`session-touch … NEXT=<dir>/next.md` when only pausing). It lands in `## Next
       session` of your session file — never copied into `SESSION_INDEX.md` itself, which shows only a
       starter that points at that file and section (a paste-ready "Register as the successor of `<name>`;
       your prompt is in `<path>` § Next session." plus a link) — the successor's `session-register` startup
-      opens the file from there and reads the full text. Then **end your
-      last chat message with the same prompt in a code block** so the user can paste it into the new
-      session without opening the index. Internal surface: local paths are fine here.
+      opens the file from there and reads the full text. Then the final message
+      carries the same prompt in a code block, so the user can paste it into the new session without opening the
+      index. Internal surface: local paths are fine here. (The order of the final message is fixed in step 12.)
 11. **Coordination** — if another active session owns follow-on work (check `SESSION_INDEX.md`),
    leave the handoff in the context doc; message a peer only for a lock/handoff, not to dump
    context (`$BATON/WORKSPACE.md` § Cost & context hygiene).
-12. **Retro (optional, last)** — offer `/session-retro` in one line, above the step-10 code block (or last in the final message when there is none): "Run a
-    retro of this session against the kit?". It forks, so the main session pays only for its ≤ 15-line result;
-    a yes runs it now, before the session ends. Skip the offer for a short read-only session.
-13. **Close the process — the last line of the final message.** Once step 9's `session-end` has run, say the
+12. **The final message — one order.** Nothing before the carousel call is the end of the turn; the message that ends it has
+    this order and no other: **(1)** the step-10 prompt in its code block (or "no follow-up from this session"), **(2)** the
+    close line of step 13. No offer, question or "tell me if" in prose, in the message or before it. Every offer for the
+    turn goes into **one carousel** (`docs/carousel.md`), called before the final message: `/session-retro` ("Run a retro of
+    this session against the kit?", skipped for a short read-only session), `session-retro`'s own offers (`/memory-prune`
+    after memory notes, `/kit-health lint` after three docs touched) and any other open decision. A yes to the retro runs it
+    now, before the session ends; it forks, so the main session pays only for its ≤ 15-line result. **Headless**
+    (no `AskUserQuestion`): the same offers become the numbered `Decisions` block (`docs/carousel.md` § No tool), the last
+    thing in the reply, after the prompt block and the close line.
+13. **Close the process — the close line, last in an interactive final message.** Once step 9's `session-end` has run, say the
     session is finished and that this claude process/pane should close now (`/exit`, or close the pane). A
     handed-off session that keeps running is a zombie: its row says `ended`, but the live process pins the
     transcript's mtime (a "move transcripts idle > N days" cleanup matches nothing and a dedicated transcript
@@ -183,7 +188,7 @@ end"** rules in `$BATON/WORKSPACE.md` (the shared body of the root `CLAUDE.md`).
 ## Done when
 
 The next session could pick up cold from `.context/` alone — no reliance on this transcript. Either its
-start prompt is in the registry **and** in your final chat message (step 10), or there genuinely is no
+start prompt is in the registry **and** in your final chat message (step 10, order in step 12), or there genuinely is no
 follow-on work and your final message says so instead of inventing one.
 Then end the session — the process closes (step 13), it does not idle on (don't let it sprawl past its ticket; the backstop is a clone install's own
 `settings.json`, or on a plugin install the user's `autoCompactWindow` setting in `~/.claude/settings.json`
