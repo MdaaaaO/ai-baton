@@ -28,7 +28,7 @@ does: a procedure, an example exchange, a rationale, an environment value.
 ## Layer 2 — on invoke (when a skill or agent runs)
 
 - **`SKILL.md` bodies** load when the skill is invoked (by trigger or `/name`): <!-- kit-verify:bodies -->34<!-- /kit-verify:bodies --> bodies,
-  <!-- kit-verify:body-bytes -->273,792 B<!-- /kit-verify:body-bytes --> together, so the
+  <!-- kit-verify:body-bytes -->273,523 B<!-- /kit-verify:body-bytes --> together, so the
   layer is roughly ten times the always-on one and is paid only by the session that uses it. Cap `BODY_MAX_LINES` = 300
   lines per body (a warn past `BODY_WARN_LINES` = 130); target 70–130 (`docs/contributing.md` § Skills). A unit that
   genuinely needs more is named in `BODY_LINES_ALLOW` (kit_verify.py) with a reason. `kit_verify.py --loading-table`
@@ -37,7 +37,7 @@ does: a procedure, an example exchange, a rationale, an environment value.
   history go there, not into the body. `scripts/` are run, never read into context.
 - **Agent bodies** (`agents/*.md`) load into the fork they run; `omitClaudeMd: true` keeps layer 1 out of a cheap
   worker's prefix, and a `context: fork` skill returns a brief so its reading never enters the main prefix.
-  The `triage` agent and the three read-and-classify fork skills run on Haiku (a per-agent override of the Sonnet default).
+  The `triage` agent and the read-and-classify fork skills (`pr-event-brief`, `alerts-sweep`) run on Haiku (a per-agent override of the Sonnet default).
 
 ## Layer 3 — on open (only when a session reads the file)
 

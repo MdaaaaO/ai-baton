@@ -2298,6 +2298,14 @@ def main() -> int:
             return 2
         print(f"removed {len(gone)} ended session scratch dir(s), {human_size(sum(n for _d, n in gone))}" if gone
               else "no ended session scratch dirs to remove")
+        # orphaned review bundles of other sessions (owner process gone, or untouched for 24 h): #781
+        try:
+            orphans = kit_profile.sweep_orphan_pr_review(skip=own_scratch())
+        except (kit_profile.ScratchError, OSError) as e:
+            print(f"kit-health: orphan pr-review sweep stopped ({type(e).__name__}: {e})", file=sys.stderr)
+            orphans = []
+        if orphans:
+            print(f"removed {len(orphans)} orphan pr-review bundle tree(s), {human_size(sum(n for _t, n, _w in orphans))}")
         for name, path in failed:
             print(f"could not remove `{name}` (stuck at {path})", file=sys.stderr)
         return 1 if failed else 0

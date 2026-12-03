@@ -30,7 +30,7 @@ An `Agent` call without `model` inherits the main session's model: the most expe
 
 When unsure, start with `sonnet` and escalate the one ticket that comes back uncertain.
 
-The kit's own read-and-classify forks (`triage` and the `pr-scan`, `pr-event-brief`, `alerts-sweep` skills) set `model: haiku` in their frontmatter as a trial; the pool stays the `sonnet` default for workers without a `model:` line. After a week the `cost-report` `haiku%` column (Haiku's share of weekday output; `cheap%` counts Sonnet too and cannot see the switch) shows the keep/revert evidence.
+The kit's own read-and-classify forks (`triage` and the `pr-event-brief`, `alerts-sweep` skills; `pr-scan --fork` spawns `triage` too) set `model: haiku` in their frontmatter as a trial; the pool stays the `sonnet` default for workers without a `model:` line. After a week the `cost-report` `haiku%` column (Haiku's share of weekday output; `cheap%` counts Sonnet too and cannot see the switch) shows the keep/revert evidence.
 
 ## The Sizing line — the call, written once, read at pickup
 

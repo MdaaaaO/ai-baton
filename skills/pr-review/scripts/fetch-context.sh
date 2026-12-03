@@ -24,6 +24,15 @@ FACTS=$(python3 "$KIT/context-db/bin/kit_profile.py" review-facts --need login) 
   || { echo "fetch-context.sh: no GitHub login (the kit_profile line above names where to set it)" >&2; exit 2; }
 ME=$(jq -r .login <<<"$FACTS"); BOTS=$(jq -c .bots <<<"$FACTS")
 BMAXF=$(jq -r '.bundle_max_files // 60' "$ROOT/config.json"); BMAXKB=$(jq -r '.bundle_max_kb // 200' "$ROOT/config.json")
+# bundle_blob_max_kb: a cap on the BYTES of one stored blob (the `.changes x 80` proxy below, bundle_max_kb, sees only changed lines, so a
+# one-line change to a multi-MB lockfile passed it). bundle_skip_globs: paths never stored (lockfiles, minified, snapshots,
+# generated); the diff stays in diffs/ and diff.patch. A config.json that sets the key replaces the default list.
+# A malformed value is exit 2 like an unparsable config.json — never a silent fallback that turns the guard off.
+# A glob is matched against the whole path and against the basename (so `go.sum` also skips `svc/go.sum`).
+BLOBKB=$(jq -r 'if has("bundle_blob_max_kb") then .bundle_blob_max_kb else 256 end | if . == null then 256 else . end | if type=="number" and . >= 1 and . == floor then (floor | tostring) else "bad" end' "$ROOT/config.json")
+case $BLOBKB in bad|''|*[!0-9]*) echo "fetch-context.sh: bundle_blob_max_kb in $ROOT/config.json must be a whole number of KB, 1 or more (a JSON number, not a string)" >&2; exit 2;; esac
+SKIPGLOBS=$(jq -r '(.bundle_skip_globs // ["package-lock.json","pnpm-lock.yaml","yarn.lock","*.lock","go.sum","*.min.*","*.snap","*/__snapshots__/*","*.generated.*","*_pb2.py","*.pb.go"]) | if type=="array" and all(.[]; type=="string") then .[] else error("bundle_skip_globs must be a list of strings") end' "$ROOT/config.json" 2>&1) \
+  || { echo "fetch-context.sh: bundle_skip_globs in $ROOT/config.json must be a list of strings ($(printf '%s' "$SKIPGLOBS" | head -1))" >&2; exit 2; }
 repo=${1:?usage: fetch-context.sh <owner/repo> <pr> [--out DIR] [--no-bundle]}; pr=${2:?pr number}; shift 2; out=""; bundle=1
 while [ $# -gt 0 ]; do case $1 in --out) out=$2; shift 2;; --no-bundle) bundle=0; shift;; *) echo "unknown arg $1" >&2; exit 2;; esac; done
 if [ -z "$out" ]; then base=$(python3 "$(dirname "$0")/../../../context-db/bin/kit_profile.py" scratch pr-review) && [ -n "$base" ] || { echo "error: cannot resolve the snapshot dir (kit_profile.py scratch failed)" >&2; exit 2; }; out="$base/${repo//\//_}/$pr"; fi
@@ -103,21 +112,31 @@ bundled_head=0; bundled_base=0; skipped=0
 if [ "$bundle" = 1 ]; then
   mkdir -p "$out/head" "$out/base" "$out/diffs"
   : > "$out/skipped.tsv"
-  # per-file patches straight from files.json (no extra call)
+  # per-file patches straight from files.json (no extra call); the `patch` field is dropped from files.json right after
   jq -r '.[] | select(.patch) | @base64' "$out/files.json" | while IFS= read -r b; do
     f=$(base64 -d <<<"$b"); p=$(jq -r .filename <<<"$f"); mkdir -p "$out/diffs/$(dirname "$p")"
     jq -r '"--- a/\(.previous_filename // .filename)\n+++ b/\(.filename)\n\(.patch)"' <<<"$f" > "$out/diffs/$p.patch"; done
+  # files.json keeps no `patch` field from here on: the same text is in diffs/ and diff.patch (#781)
+  jq -c 'map(del(.patch))' "$out/files.json" > "$out/files.json.tmp" && mv "$out/files.json.tmp" "$out/files.json" || { rm -f "$out/files.json.tmp"; echo "files.json patch strip failed" >> "$ERR"; }
   # contents at head (added/modified/renamed) and base (modified/removed/renamed) — capped by count and size.
-  # files.json carries no byte size, only `.changes` (added+deleted LINES); the cap treats one line as ~80 bytes
-  # (a conservative proxy — the blob itself is never larger than what a PR of that many lines touches usefully).
+  # files.json carries no byte size, only `.changes` (added+deleted LINES); bundle_max_kb treats one line as ~80 bytes
+  # (a rough proxy for a file's changed part); bundle_blob_max_kb then caps the real bytes of each blob in fetch_blob.
   # fetch_blob retries a transient failure up to 3 times, backing off longer when the error looks like a
   # rate limit (403/429) — a swallowed error must never read as "the file is unchanged".
   # PR_REVIEW_FETCH_RETRY_DELAY: base backoff in seconds (default 2; a test sets it near 0 to stay fast).
   RDELAY=${PR_REVIEW_FETCH_RETRY_DELAY:-2}
-  fetch_blob(){ # fetch_blob <ref> <path> <dest>
-    local o attempt err; mkdir -p "$(dirname "$3")"; err=$(mktemp "${TMPDIR:-/tmp}/fetch-blob.XXXXXX")
+  fetch_blob(){ # fetch_blob <ref> <path> <dest> <file path> [<previous path>]
+    local o attempt err nbytes; mkdir -p "$(dirname "$3")"; err=$(mktemp "${TMPDIR:-/tmp}/fetch-blob.XXXXXX")
     for attempt in 1 2 3; do
       if o=$(gh api "repos/$repo/contents/$(jq -rn --arg p "$2" '$p|@uri')?ref=$1" -H 'Accept: application/vnd.github.raw+json' 2>"$err"); then
+        nbytes=$(printf '%s' "$o" | wc -c)
+        if [ "$nbytes" -gt $((BLOBKB*1024)) ]; then
+          # too big to keep: nothing is written; one file per skip (like BLOBERR), merged into skipped.tsv after the wait
+          if sk=$(mktemp "$BLOBSKIP/XXXXXX"); then
+            printf '%s\t%s\tsize: %s bytes > bundle_blob_max_kb=%s\n' "$4" "${5:-$4}" "$nbytes" "$BLOBKB" > "$sk"; rm -f "$err"; return 0
+          fi
+          echo "blob $1:$2 failed after 0 attempts: over bundle_blob_max_kb but the skip could not be recorded" > "$(mktemp "$BLOBERR/XXXXXX")"; rm -f "$err"; return 1
+        fi
         printf '%s' "$o" > "$3"; rm -f "$err"; return 0
       fi
       if [ "$attempt" -lt 3 ]; then
@@ -130,9 +149,21 @@ if [ "$bundle" = 1 ]; then
   }
   # bounded concurrency: PR_REVIEW_FETCH_CONCURRENCY background fetches at a time (default 6), never one per file —
   # a 300-file PR must not fire 300 parallel requests and trip GitHub's secondary rate limit.
-  BLOBERR=$(mktemp -d "${TMPDIR:-/tmp}/fetch-blob-errors.XXXXXX") || fail "cannot create a temp dir for the blob fetch errors"; i=0; n=0; CONC=${PR_REVIEW_FETCH_CONCURRENCY:-6}
+  BLOBERR=$(mktemp -d "${TMPDIR:-/tmp}/fetch-blob-errors.XXXXXX") || fail "cannot create a temp dir for the blob fetch errors"
+  BLOBSKIP=$(mktemp -d "${TMPDIR:-/tmp}/fetch-blob-skips.XXXXXX") || fail "cannot create a temp dir for the blob size skips"; i=0; n=0; CONC=${PR_REVIEW_FETCH_CONCURRENCY:-6}
   spawn(){ "$@" & n=$((n+1)); [ $((n % CONC)) -eq 0 ] && wait; }
   while IFS=$'\t' read -r status path prev size; do
+    globhit=""
+    while IFS= read -r g; do
+      [ -n "$g" ] || continue
+      # shellcheck disable=SC2254
+      case "$path" in $g) globhit=$g; break;; esac
+      # shellcheck disable=SC2254
+      case "${path##*/}" in $g) globhit=$g; break;; esac
+    done <<<"$SKIPGLOBS"
+    if [ -n "$globhit" ]; then   # before the file count: a lockfile must not use up a bundle_max_files slot
+      skipped=$((skipped+1)); printf '%s\tglob: matches bundle_skip_globs %s\n' "$path" "$globhit" >> "$out/skipped.tsv"; continue
+    fi
     i=$((i+1))
     if [ "$i" -gt "$BMAXF" ]; then skipped=$((skipped+1)); printf '%s\tcap: over bundle_max_files=%s\n' "$path" "$BMAXF" >> "$out/skipped.tsv"; continue; fi
     if [ $(( ${size:-0} * 80 )) -gt $((BMAXKB*1024)) ] 2>/dev/null; then
@@ -141,13 +172,23 @@ if [ "$bundle" = 1 ]; then
       continue
     fi
     case "$status" in
-      added)           spawn fetch_blob "$head" "$path" "$out/head/$path" ;;
-      removed)         spawn fetch_blob "$base" "$path" "$out/base/$path" ;;
-      renamed|copied)  spawn fetch_blob "$head" "$path" "$out/head/$path"; spawn fetch_blob "$base" "${prev:-$path}" "$out/base/${prev:-$path}" ;;
-      *)               spawn fetch_blob "$head" "$path" "$out/head/$path"; spawn fetch_blob "$base" "$path" "$out/base/$path" ;;
+      added)           spawn fetch_blob "$head" "$path" "$out/head/$path" "$path" ;;
+      removed)         spawn fetch_blob "$base" "$path" "$out/base/$path" "$path" ;;
+      renamed|copied)  spawn fetch_blob "$head" "$path" "$out/head/$path" "$path" "${prev:-$path}"; spawn fetch_blob "$base" "${prev:-$path}" "$out/base/${prev:-$path}" "$path" "${prev:-$path}" ;;
+      *)               spawn fetch_blob "$head" "$path" "$out/head/$path" "$path"; spawn fetch_blob "$base" "$path" "$out/base/$path" "$path" ;;
     esac
   done < <(jq -r '.[] | [.status, .filename, (.previous_filename // ""), ((.changes // 0)|tostring)] | @tsv' "$out/files.json")
   wait
+  # a file over bundle_blob_max_kb on either side is dropped from both (one side without the other misleads a diff reader);
+  # one skipped.tsv line per path however many sides were too big
+  if find "$BLOBSKIP" -mindepth 1 -print -quit | grep -q .; then
+    while IFS=$'\t' read -r p pv msg; do
+      rm -f "$out/head/$p" "$out/base/$pv"   # a rename: the head side is the new path, the base side the old (never head/<old>)
+      printf '%s\t%s\n' "$p" "$msg"
+    done < <(cat "$BLOBSKIP"/* | sort -u -t$'\t' -k1,1) >> "$out/skipped.tsv"
+    skipped=$((skipped + $(cat "$BLOBSKIP"/* | cut -f1 | sort -u | wc -l)))
+  fi
+  rm -rf "$BLOBSKIP"
   bundled_head=$(find "$out/head" -type f | wc -l); bundled_base=$(find "$out/base" -type f | wc -l)
   # a blob fetch exhausting its retries is a recorded, visible skip (skipped.tsv + errors.txt), not a
   # non-zero exit: the bundle still degrades gracefully, same as the file-count/size caps above, and
@@ -156,7 +197,8 @@ if [ "$bundle" = 1 ]; then
     for f in "$BLOBERR"/*; do
       ln=$(cat "$f")
       p=$(printf '%s\n' "$ln" | sed -E 's/^blob [^:]+:(.*) failed after [0-9]+ attempts:.*/\1/')
-      [ "$p" != "$ln" ] && [ -n "$p" ] && { printf '%s\tfetch-failed: after retries, see errors.txt\n' "$p" >> "$out/skipped.tsv"; skipped=$((skipped+1)); }
+      [ "$p" != "$ln" ] && [ -n "$p" ] && { case "$ln" in *" failed after 0 attempts:"*) why="fetch-failed: over cap, skip not recorded";; *) why="fetch-failed: after retries, see errors.txt";; esac
+        printf '%s\t%s\n' "$p" "$why" >> "$out/skipped.tsv"; skipped=$((skipped+1)); }
       echo "$ln" >> "$ERR"
     done
   fi

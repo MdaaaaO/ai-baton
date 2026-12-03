@@ -32,7 +32,7 @@ is the full contract. `docs/authoring.md` explains how to write a new one.
   a watch.
 - **pr-watch** — one low-noise Monitor per repo that surfaces only events you can act on.
 - **pr-event-brief** — forked triage of one watch event, returning a brief with one recommended action.
-- **pr-scan** — forked sweep that builds your review queue.
+- **pr-scan** — sweep that builds your review queue; a script renders the brief, no fork.
 - **pr-review** — reviews someone else's PR with you, then posts one approved review. The body keeps the trigger,
   spawn, walk, post and KB write-back; the walk in full is `reference/walk.md`, the trivial-PR auto-approve
   contract `reference/auto-approve.md`.
