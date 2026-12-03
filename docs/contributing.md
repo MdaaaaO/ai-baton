@@ -155,7 +155,7 @@ pre-2026-09-26 unit under `metadata:` and adds `compatibility` (idempotent).
 | `name` `description` `license` `compatibility` `metadata` `allowed-tools` | spec | the Agent Skills spec's own fields |
 | `model` | Claude Code | the forked skills and the agents pin the model tier they are priced for (the `triage` agent for sweeps, Opus review) |
 | `effort` | Claude Code | the reasoning budget of a forked skill or agent (`low` for sweeps, `medium` for reviews) |
-| `context` | Claude Code | `fork` runs a skill in a subagent so its output never enters the main prefix (alerts-sweep, pr-scan, pr-event-brief) |
+| `context` | Claude Code | `fork` runs a skill in a subagent so its output never enters the main prefix (alerts-sweep, pr-event-brief) |
 | `agent` | Claude Code | which `agents/*.md` definition a forked skill runs under (`triage`) |
 | `user-invocable` | Claude Code | whether the skill is offered as a `/slash` command or only auto-triggers |
 | `argument-hint` | Claude Code | the argument line shown for a `/slash` skill (`<owner/repo> <pr>`) |
