@@ -24,8 +24,8 @@ the summary a session needs on the common path.
 ## Adapter — GitHub issues (tracker.kind = github)
 
 - **Comment** per Sync — core § 1 (`--body-file`). Mentions are plain `@login`. Edit-the-last-comment =
-  `gh issue comment <n> --edit-last` under the same gate.
-- **Status = labels + milestone** (no workflow states): `gh issue edit <n> -R <repo>
-  --add-label/--remove-label/--milestone` from the repo's own label set; an open PR with
+  `gh issue comment <n> --edit-last` under the same gate (stays bare: `tracker_post.py` has no comment edit).
+- **Status = labels + milestone** (no workflow states): `tracker_post.py edit <n> --repo <repo> --add-label …` (exit 6 or 7 → read the ticket before retrying; `gh issue edit` stays bare only for
+  `--remove-label`/`--milestone`, which `edit` does not read back) from the repo's own label set; an open PR with
   `Closes #<n>` in its body is the "In Review" signal — no extra state to set.
 - **Pointer** = `#<pr>` or the thread URL in the comment; GitHub cross-links PRs/issues itself.

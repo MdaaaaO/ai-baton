@@ -2,7 +2,7 @@
 name: ticket-close
 description: "Checklist for closing a ticket (Jira or GitHub issues): outcome comment with one pointer line per DW id (evidence_check), close reason, delivering PRs linked, context-doc flush. Invoke when a ticket's work is finished, decided against, or abandoned."
 metadata:
-  version: "23"
+  version: "24"
   updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "tracker.kind,tracker.close_reasons,tracker.mcp_tools.edit,tracker.mcp_tools.transitions_list"
@@ -50,18 +50,8 @@ kind X in this environment" and stop.
    `As-built: #<pr> — Sketch: differs (+a, −b) — <reason>` (or the `MOVED`/`STALE` result) only when it
    differs; a match writes no line.
    **Miss check — before the comment posts.** Fork `docs/miss-check.md` on the drafted comment, the ticket's `## Done when` and the delivering diff; log the run through `ctx_log` (`section: Log`; `--section Log` on the Bash route). Write a `Miss check:` line (`fixed <n>, open <m>`) into the comment only on a finding; a clean run writes none. Put an unfixed `MISSED` into the same turn's carousel. No delivering diff → skip it in one line.
-2. **Post via a file — both adapters run this, not just GitHub's.** Write the comment to a file, then run,
-   in order: `python3 $BATON/context-db/bin/evidence_check.py <file>` — exit 0 → continue; exit 3 → fix the
-   comment (add the missing evidence item(s), named on stderr) and re-check, never post as is; exit 2 → the
-   file couldn't be read — fix the call or the file, never post. Also run
-   `python3 $BATON/context-db/bin/length_check.py <file> --surface comment` (a warning, never a block). On GitHub, also run
-   `python3 $BATON/context-db/bin/kit_profile.py public-text-check <file> --repo <repo>` — exit 0 → post;
-   exit 1 → rewrite the hits generically (never post the file as is) and re-check; exit 2 → fix the call or
-   the file, never post; exit 3 → do not post — the env store could not be loaded, so the check did not
-   run; fix the store or check the file by hand before posting; a no-op when `<repo>` is one of
-   `tracker.repos` or not public. Then post from that file, never by pasting the text: GitHub —
-   `gh issue comment <n> -R <repo> --body-file <file>`; Jira — the file's text as the body of
-   `tracker.mcp_tools.comment`.
+2. **Post via a file — both adapters run this, not just GitHub's.** Write the comment to a file, then on GitHub run
+   `python3 $BATON/context-db/bin/tracker_post.py guard <n> --repo <repo> --for close`. If `guard` itself exits 6 (a `gh` call failed) or 5, read the ticket before retrying; do not post and do not close; exit 2 or 4 → do not post. Open → `tracker_post.py post <n> --repo <repo> --body-file <file>`, then close. `ALREADY CLOSED` (a merged PR with `Closes #<n>` did it) → `tracker_post.py post <n> --repo <repo> --body-file <file> --for close` (it prints `SKIP duplicate` when your outcome comment is already the last one → stop; else it posts it), and skip the close call. `post` runs `check` (evidence, public text and `length_check.py <file> --surface comment`, a warning, never a block), skips a repeat and posts. Exit 0 → continue; exit 1 → rewrite the lines it names and re-run; exit 5 → refused, stop and read the ticket; exit 6 → a `gh` call failed, read the ticket before retrying; exit 2, 3 or 4 → do not post. Jira — run `python3 $BATON/context-db/bin/tracker_post.py check <file> --surface comment` (no `--repo`: a Jira tracker has none, so the public-text part is skipped; exit 0 post · 1 rewrite the lines it names, never post as is · 2 bad call or unreadable file, fix it · 3 not checked, fix the store), then the file's text as the body of `tracker.mcp_tools.comment`.
 3. **Confirm delivering PRs are linked** and merged; don't resolve a PR review thread that's waiting
    on a third party (`WORKSPACE.md` § Rules — the open thread is the gate).
 4. **Close with the right outcome** — one of three, each a key under the adapter's config:
@@ -92,10 +82,9 @@ kind X in this environment" and stop.
   then pass it **quoted**: `gh issue close <n> -R <repo> --reason "$reason"`. GitHub knows only two reasons, so
   `done` → `completed` and both `wont_do` and `cancelled` → `not planned` (the value has a space; `not_planned` is
   rejected by `gh`, and a store still carrying it is fixed by `kb.py migrate`). For `wont_do`, also retitle
-  `(won't do — reason)` (`gh issue edit --title`) so it doesn't read as cancelled.
-- **Parent:** tick this issue's `- [ ] #<n>` line on the parent/tracking issue (`gh issue edit` with
-  the re-read body); close the parent too if this was its last open child.
-- A PR body carrying `Closes #<n>` closes it on merge as `completed` — still post the final comment (the single-PR template above).
+  `(won't do — reason)` (`tracker_post.py edit <n> --repo <repo> --title …`) so it doesn't read as cancelled.
+- **Parent:** tick this issue's `- [ ] #<n>` line on the parent/tracking issue (`tracker_post.py check` then `tracker_post.py edit <parent> --repo <repo> --body-file …`, from the re-read body); close the parent too if this was its last open child.
+- A PR body carrying `Closes #<n>` closes it on merge as `completed` — still post the final comment (the single-PR template above), with `post … --for close` once the ticket is closed (step 2).
 
 ## Not in scope
 Creating → `ticket-open`. Progress updates → `ticket-update`. The PR merge itself →

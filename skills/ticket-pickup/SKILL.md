@@ -2,8 +2,8 @@
 name: ticket-pickup
 description: "Verifies a ticket's Sizing line against the default branch, probes its Done-when ids and Sketch, decides main session vs sub-agent, sizes a missing line, claims the ticket. Use when picking up, starting or resuming a ticket. Not for creating (`ticket-open`) or updating (`ticket-update`)."
 metadata:
-  version: "11"
-  updated: "2026-11-17"
+  version: "12"
+  updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "tracker.kind"
 user-invocable: true
@@ -106,10 +106,13 @@ Tools: `gh` with the token per skill `gh-cli` (`github.sandbox_token_prefix`), i
    comments, oldest first, to `sizing.py parse`; the last line wins.
 2. **Write a sized/corrected line** as a new comment:
    `python3 $BATON/context-db/bin/sizing.py format <model> "<delegate|main session>" "<reason>"`, posted with
-   `gh issue comment <n> -R <repo> --body-file <file>`. It overrides the earlier line because the last one
+   `python3 $BATON/context-db/bin/tracker_post.py post <n> --repo <repo> --body-file <file> --title-has <words of the ticket you were asked for>` (the title check runs before the post; exit 5 → refused, stop). It overrides the earlier line because the last one
    wins.
-3. **Claim:** `gh issue edit <n> -R <repo> --add-assignee @me`; add the repo's in-progress label too if one
-   exists in its label set (`gh label list -R <repo>`) — don't invent one.
+3. **Claim:** first `python3 $BATON/context-db/bin/tracker_post.py guard <n> --repo <repo> --for claim
+   --title-has <words of the ticket you were asked for>` (exit 5 → stop, wrong or taken ticket; exit 6 → a `gh` call failed, read the ticket and retry), then
+   `tracker_post.py edit <n> --repo <repo> --add-assignee @me`; add the repo's in-progress label too
+   (`--add-label`) if one exists in its label set (`gh label list -R <repo>`) — don't invent one. Exit 7 means the read-back
+   differs from what was asked (the write may have applied), exit 6 a `gh` call failed: read the ticket before retrying.
 
 ## Not in scope
 

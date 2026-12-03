@@ -2,8 +2,8 @@
 name: epic-decompose
 description: "Splits a discovered epic into child tickets with areas, waves and budgets, refuses overlapping areas, ledgers them and asks the owner's go on the plan. Use when decomposing or re-planning an epic. Not for opening one (`epic-discover`) or running it (`swarm-run`)."
 metadata:
-  version: "4"
-  updated: "2026-11-20"
+  version: "5"
+  updated: "2026-12-02"
   reviewed: "2026-11-20"
 user-invocable: true
 argument-hint: "<epic key> [<owner/repo>]"
@@ -94,8 +94,9 @@ of its children's caps; the caps never add up past the money left.
    <cap>`, one `--area` per path and one `--dep` per dependency, with `--repo` when the child lives in another repo than
    the ledger's.
 4. **The parent's `## Plan`**: one `**Wave <w>** — $<sum>` line per wave, then per child `- [ ] #<n> <title> · area
-   `<path>`… · <model> · cap $<c> · depends on #<d>`, replacing the bare lines `ticket-open` appended. The public-text
-   check, then `gh issue edit <key> -R <repo> --body-file <file>`.
+   `<path>`… · <model> · cap $<c> · depends on #<d>`, replacing the bare lines `ticket-open` appended. Then
+   `python3 $BATON/context-db/bin/tracker_post.py check <file> --repo <repo> --surface ticket` and
+   `tracker_post.py edit <key> --repo <repo> --body-file <file>` (it reads the body back; exit 6 or 7 → read the ticket before retrying).
 5. **`## Swarm`**: `python3 $E/swarm.py render <key>`, replacing the doc's `## Swarm` section through the store's tools.
 
 ## 6. The owner's go

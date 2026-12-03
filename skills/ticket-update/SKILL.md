@@ -2,7 +2,7 @@
 name: ticket-update
 description: "How a session posts a progress update on a tracker ticket (Jira or GitHub issues): one lean, dated DELTA comment, label/status sync, an optional pointer to the thread or PR. Invoke whenever a ticket step lands or direction changes."
 metadata:
-  version: "21"
+  version: "22"
   updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "tracker.kind,tracker.mcp_tools.transitions_list,tracker.mcp_tools.remote_link,tracker.write_api,tracker.setting cloud_id"
@@ -103,19 +103,11 @@ The gate is **not the clock** — it's *did notify-worthy state change, and has 
 
 ## Sync — core
 
-1. **Post via a file — both adapters run this, not just GitHub's.** Write the comment to a file, then run,
-   in order: `python3 $BATON/context-db/bin/evidence_check.py <file>` — exit 0 → continue; exit 3 → fix the
-   comment (add the missing evidence item(s), named on stderr) and re-check, never post as is; exit 2 → the
-   file couldn't be read — fix the call or the file, never post. Also run
-   `python3 $BATON/context-db/bin/length_check.py <file> --surface comment` (a warning, never a block). On GitHub, also run
-   `python3 $BATON/context-db/bin/kit_profile.py public-text-check <file> --repo <repo>` — exit 0 → post;
-   exit 1 → rewrite the hits generically (never post the file as is) and re-check; exit 2 → fix the call or
-   the file, never post; exit 3 → do not post — the env store could not be loaded, so the check did not
-   run; fix the store or check the file by hand before posting; a no-op when `<repo>` is one of
-   `tracker.repos` or not public. Then post from that file, never by pasting the text: GitHub —
-   `gh issue comment <n> -R <repo> --body-file <file>` (token per skill `gh-cli` —
-   `github.sandbox_token_prefix`; `<repo>` from `tracker.repos`); Jira — the file's text as the body of
-   `tracker.mcp_tools.comment`.
+1. **Post via a file — both adapters run this, not just GitHub's.** Write the comment to a file, then on GitHub run
+   `python3 $BATON/context-db/bin/tracker_post.py post <n> --repo <repo> --body-file <file>`: it guards the ticket
+   (open; with `--title-has <text>` the title must also contain it, without it the title is not checked), runs `check` (evidence, public text and `length_check.py <file> --surface comment`, whose
+   length line is a warning, never a block), skips a repeat of your last comment and posts. Exit 0 → done; exit 1 → rewrite the lines it names and re-run; exit 5 → refused (closed, wrong title), stop and read the ticket; exit 6 → a `gh` call failed, read the ticket before retrying; exit 2, 3 or 4 → do not post, fix the call or the store. Jira — run `python3 $BATON/context-db/bin/tracker_post.py check <file> --surface comment` (no `--repo`: a Jira tracker has none, so the public-text part is skipped; exit 0 post · 1 rewrite the lines it names, never post as is · 2 bad call or unreadable file, fix it · 3 not checked, fix the store), then the file's text as the body of `tracker.mcp_tools.comment`. Token per skill `gh-cli` (`github.sandbox_token_prefix`);
+   `<repo>` from `tracker.repos`. The comment is `tracker_post.py post`, never a bare `gh issue comment`.
 2. **Status** matches reality (adapter below). **Labels** stay honest (`ticket-open` § Labels / the
    repo's label set) — e.g. add `bug` once it turns out to be one, matching the PR label.
 3. **Pointer (thread ↔ ticket, when feasible).** The ticket carries the discussion with a *pointer*,
@@ -134,8 +126,8 @@ The gate is **not the clock** — it's *did notify-worthy state change, and has 
 Follow exactly one, by `tracker.kind`. Comment: Sync — core § 1 in both. **Jira** — status via
 `tracker.mcp_tools.transition` (In Progress → In Review once the PR is up → Done at `ticket-close`); the PR pointer is one line, `**PR** <url>`, and that line is the whole comment (the grammar's one headline exception), optionally mirrored as a remote issue link when
 `tracker.write_api` is true; @-mentions need an ADF cc, not a markdown mention. **GitHub** — status = labels
-+ milestone (no workflow states, `gh issue edit`); the PR pointer is `Closes #<n>` in the PR body, so post **no** comment for a PR link; a thread URL pointer is `#<pr>`/the URL, GitHub cross-links
-itself; edit-the-last-comment is `gh issue comment <n> --edit-last`. Full per-adapter mechanics (mention
++ milestone (no workflow states, `tracker_post.py edit`); the PR pointer is `Closes #<n>` in the PR body, so post **no** comment for a PR link; a thread URL pointer is `#<pr>`/the URL, GitHub cross-links
+itself; edit-the-last-comment is `gh issue comment <n> --edit-last` (bare: `tracker_post.py` has no comment edit). Full per-adapter mechanics (mention
 format, transition ids, the remote-link check/create sequence, cloud id, the write-scope fallback):
 `reference/adapters.md`.
 

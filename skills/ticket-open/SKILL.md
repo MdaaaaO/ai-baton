@@ -2,8 +2,8 @@
 name: ticket-open
 description: "Checklist for CREATING a ticket (Jira or GitHub issues): goal interview gate, placement, labels, epic/parent link, a lean opening block plus the required `## Done when` ids, cold-reader and length gates, the .context/ doc. Use when creating a ticket, right before/after posting it."
 metadata:
-  version: "24"
-  updated: "2026-11-17"
+  version: "25"
+  updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "tracker.kind"
 user-invocable: true
@@ -117,22 +117,20 @@ Tools: `gh` with the token per skill `gh-cli` (`github.sandbox_token_prefix`), i
 in terminal replies, bare `#162` (auto-linked) inside GitHub.
 
 1. **Create with labels + milestone — they replace the sprint field.** Before posting the body file
-   (this one and the parent's, step 2), `python3 $BATON/context-db/bin/kit_profile.py public-text-check
-   <file> --repo <repo>`: exit 0 → post; exit 1 → rewrite the hits generically (never post the file as
-   is) and re-check; exit 3 → do not post — the env store could not be loaded, so the check did not run;
-   fix the store or check the file by hand before posting. Only applies when `<repo>` is public and not
-   one of `tracker.repos` — a session in a
+   (this one and the parent's, step 2), `python3 $BATON/context-db/bin/tracker_post.py check <file> --repo <repo>
+   --surface ticket`: exit 0 → post; exit 1 → rewrite the lines it names and re-check; exit 2 or 3 → do not
+   post (bad call, not checked). The public-text part applies only when `<repo>` is public and not one of `tracker.repos` — a session in a
    private work environment opening an issue on an unrelated public repo is exactly the case it exists for.
    `gh issue create -R <repo> --title … --body-file <file> --label <type>,<area> [--milestone <open milestone>]`.
    Labels come from the repo's **own** set (`gh label list -R <repo>`) — one type label + any area
    labels, spelled like the PR labels; don't invent new ones. Milestone = the open one covering today
    if the repo uses milestones (`gh api repos/<repo>/milestones`), else none.
 2. **Parent instead of epic link.** Put `Parent: #<n>` in the body **and** add a task-list line
-   `- [ ] #<new>` to the parent/tracking issue (`gh issue edit <n> -R <repo> --body-file …`, after
-   reading its current body — same `public-text-check` step before posting). Related issues: a
+   `- [ ] #<new>` to the parent/tracking issue (`tracker_post.py check <file> --repo <repo> --surface ticket`, then `tracker_post.py edit <n> --repo <repo> --body-file …`, after
+   reading its current body). Related issues: a
    `Related: #a, #b` line.
 3. **Opening block goes in the body** — the Core step 3 block is the issue body itself (the
-   body is the opening comment on GitHub); `gh issue comment` only when the body was written by someone
+   body is the opening comment on GitHub); `tracker_post.py post` only when the body was written by someone
    else. Mention whoever must act with `@login` on one line.
 
 ## Not in scope
