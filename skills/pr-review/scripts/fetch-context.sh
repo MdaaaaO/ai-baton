@@ -8,7 +8,9 @@
 # Besides the snapshot it writes the BUNDLE the runner works from, so no model turn is spent on `gh api contents`
 # or `git show`: head/<path> and base/<path> for every touched file, diffs/<path>.patch, checks+statuses,
 # kb-traps.md (repo KB traps sections + sections matching touched paths), bundle.json (per-file stats, unresolved
-# threads with their last comment). Prints the manifest summary; the SKILL tells the model what to do with it.
+# threads with their last comment). A fetch rebuilds head/, base/ and diffs/ from nothing: a file of an earlier head is never kept.
+# Base blobs come from the merge base of base and head (manifest.json merge_base), or from base.sha when the compare call fails.
+# Prints the manifest summary; the SKILL tells the model what to do with it.
 set -uo pipefail
 KIT="$(cd "$(dirname "$0")/../../.." && pwd)"
 # the workspace's .context/ (#74) the way every kit script finds it (kit_profile.py context), never from this
@@ -95,14 +97,23 @@ case $bot_rc in
   *) fail "bot-verdict.sh failed: $(head -1 "$bot_err")" ;;
 esac
 rm -f "$bot_err"
-jq -n --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg base "$base" --arg mode "$mode" --arg me "$ME" \
+# the merge base of base and head (#850): a base that moved on since the branch was cut would show its own newer changes as
+# this PR's deletions. One compare call; a failure is a line in errors.txt and the base blobs come from base.sha.
+merge_base=""
+if [ "$bundle" = 1 ]; then
+  cmp=$(get "repos/$repo/compare/$base...$head?per_page=1") && merge_base=$(jq -r '.merge_base_commit.sha // ""' <<<"$cmp" 2>/dev/null)
+  if [ -z "$merge_base" ]; then echo "merge base unknown: no merge_base_commit for $base...$head; base blobs come from base.sha" >> "$ERR"
+  elif ! [[ $merge_base =~ ^[0-9a-f]{40}$ ]]; then echo "merge base unusable ($merge_base): base blobs come from base.sha" >> "$ERR"; merge_base=""; fi
+fi
+base_ref=${merge_base:-$base}
+jq -n --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg base "$base" --arg merge_base "$merge_base" --arg mode "$mode" --arg me "$ME" \
   --argjson prj "$(jq -c '{title, state, author: .user.login, base_ref: .base.ref, default_branch: .base.repo.default_branch, head_ref: .head.ref, draft, mergeable_state, additions, deletions, changed_files, html_url, body, labels: [.labels[].name], requested_reviewers: [.requested_reviewers[].login], requested_teams: [.requested_teams[].slug], updated_at}' "$out/pr.json")" \
   --argjson mine "$mine" --arg marker_head "$marker_head" --arg bot "$bot" --argjson complete "$complete" \
   --argjson humans "$(jq -c --argjson b "$BOTS" --arg me "$ME" '[.[] | select((.user.login as $u | ($b|index($u))|not) and .user.login!=$me and .state!="PENDING")] | group_by(.user.login) | map({login: .[0].user.login, state: (last.state), commit: (last.commit_id[:9])})' "$out/reviews.json")" \
   --argjson threads "$(jq -c --arg me "$ME" '{total: length, unresolved: ([.[] | select(.is_resolved|not)] | length), mine_unresolved: ([.[] | select(.mine and (.is_resolved|not))] | length), mine_awaiting_me: ([.[] | select(.mine and (.is_resolved|not) and .last_author!=$me)] | length)}' "$out/threads.json")" \
   --argjson checks "$(jq -c --slurpfile s "$out/status.json" '{total: length, not_green: [.[] | select(.status=="completed" and (.conclusion!="success" and .conclusion!="skipped" and .conclusion!="neutral")) | "\(.name): \(.conclusion)"], pending: ([.[] | select(.status!="completed")] | length), status: {state: $s[0].state, total: $s[0].total_count, not_success: [$s[0].statuses[] | select(.state!="success") | "\(.context): \(.state)"]}}' "$out/checks.json")" \
   --arg out "$out" --arg fetched "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  '{repo:$repo, pr:$pr, head:$head, base:$base, mode:$mode, me:$me, pr_meta:$prj,
+  '{repo:$repo, pr:$pr, head:$head, base:$base, merge_base:(if $merge_base=="" then null else $merge_base end), mode:$mode, me:$me, pr_meta:$prj,
     my_last_review:(if $mine==null then null else {id:$mine.id, state:$mine.state, commit_id:$mine.commit_id, submitted_at:$mine.submitted_at, marker_head:$marker_head, html_url:$mine.html_url} end),
     humans:$humans, bot_assessment:$bot, threads:$threads, threads_complete:$complete, checks:$checks, context_dir:$out, fetched_at:$fetched}' \
   > "$out/manifest.json" 2>>"$ERR" || fail "manifest build failed (see $ERR)"
@@ -110,7 +121,9 @@ jq -n --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg base "$base
 # ---- bundle: the files at head and base, per-file patches, KB traps — fetched once, in parallel, by shell ----
 bundled_head=0; bundled_base=0; skipped=0
 if [ "$bundle" = 1 ]; then
-  mkdir -p "$out/head" "$out/base" "$out/diffs"
+  # a fetch for a new head keeps nothing of an earlier one (#849): files that left the PR, and a blob that fails now
+  # must not show the content of an older head
+  rm -rf "$out/head" "$out/base" "$out/diffs"; mkdir -p "$out/head" "$out/base" "$out/diffs"
   : > "$out/skipped.tsv"
   # per-file patches straight from files.json (no extra call); the `patch` field is dropped from files.json right after
   jq -r '.[] | select(.patch) | @base64' "$out/files.json" | while IFS= read -r b; do
@@ -135,7 +148,7 @@ if [ "$bundle" = 1 ]; then
           if sk=$(mktemp "$BLOBSKIP/XXXXXX"); then
             printf '%s\t%s\tsize: %s bytes > bundle_blob_max_kb=%s\n' "$4" "${5:-$4}" "$nbytes" "$BLOBKB" > "$sk"; rm -f "$err"; return 0
           fi
-          echo "blob $1:$2 failed after 0 attempts: over bundle_blob_max_kb but the skip could not be recorded" > "$(mktemp "$BLOBERR/XXXXXX")"; rm -f "$err"; return 1
+          printf '%s\tblob %s:%s failed after 0 attempts: over bundle_blob_max_kb but the skip could not be recorded\n' "$4" "$1" "$2" > "$(mktemp "$BLOBERR/XXXXXX")"; rm -f "$err"; return 1
         fi
         printf '%s' "$o" > "$3"; rm -f "$err"; return 0
       fi
@@ -145,14 +158,16 @@ if [ "$bundle" = 1 ]; then
     done
     # one file per failure (never a shared append target): concurrent background fetches writing their own
     # file each, created atomically by mktemp, cannot interleave or clobber one another's line.
-    echo "blob $1:$2 failed after 3 attempts: $(tr '\n' ' ' < "$err" | cut -c1-160)" > "$(mktemp "$BLOBERR/XXXXXX")"; rm -f "$err"; return 1
+    rm -f "$3"   # a failed fetch leaves no file at its path
+    printf '%s\tblob %s:%s failed after 3 attempts: %s\n' "$4" "$1" "$2" "$(tr '\n' ' ' < "$err" | cut -c1-160)" > "$(mktemp "$BLOBERR/XXXXXX")"; rm -f "$err"; return 1
   }
   # bounded concurrency: PR_REVIEW_FETCH_CONCURRENCY background fetches at a time (default 6), never one per file —
   # a 300-file PR must not fire 300 parallel requests and trip GitHub's secondary rate limit.
   BLOBERR=$(mktemp -d "${TMPDIR:-/tmp}/fetch-blob-errors.XXXXXX") || fail "cannot create a temp dir for the blob fetch errors"
   BLOBSKIP=$(mktemp -d "${TMPDIR:-/tmp}/fetch-blob-skips.XXXXXX") || fail "cannot create a temp dir for the blob size skips"; i=0; n=0; CONC=${PR_REVIEW_FETCH_CONCURRENCY:-6}
   spawn(){ "$@" & n=$((n+1)); [ $((n % CONC)) -eq 0 ] && wait; }
-  while IFS=$'\t' read -r status path prev size; do
+  # the optional previous_filename is the LAST field: read with a tab IFS drops an empty field in the middle and shifts the rest (#852)
+  while IFS=$'\t' read -r status size path prev; do
     globhit=""
     while IFS= read -r g; do
       [ -n "$g" ] || continue
@@ -173,11 +188,11 @@ if [ "$bundle" = 1 ]; then
     fi
     case "$status" in
       added)           spawn fetch_blob "$head" "$path" "$out/head/$path" "$path" ;;
-      removed)         spawn fetch_blob "$base" "$path" "$out/base/$path" "$path" ;;
-      renamed|copied)  spawn fetch_blob "$head" "$path" "$out/head/$path" "$path" "${prev:-$path}"; spawn fetch_blob "$base" "${prev:-$path}" "$out/base/${prev:-$path}" "$path" "${prev:-$path}" ;;
-      *)               spawn fetch_blob "$head" "$path" "$out/head/$path" "$path"; spawn fetch_blob "$base" "$path" "$out/base/$path" "$path" ;;
+      removed)         spawn fetch_blob "$base_ref" "$path" "$out/base/$path" "$path" ;;
+      renamed|copied)  spawn fetch_blob "$head" "$path" "$out/head/$path" "$path" "${prev:-$path}"; spawn fetch_blob "$base_ref" "${prev:-$path}" "$out/base/${prev:-$path}" "$path" "${prev:-$path}" ;;
+      *)               spawn fetch_blob "$head" "$path" "$out/head/$path" "$path"; spawn fetch_blob "$base_ref" "$path" "$out/base/$path" "$path" ;;
     esac
-  done < <(jq -r '.[] | [.status, .filename, (.previous_filename // ""), ((.changes // 0)|tostring)] | @tsv' "$out/files.json")
+  done < <(jq -r '.[] | [.status, ((.changes // 0)|tostring), .filename, (.previous_filename // "")] | @tsv' "$out/files.json")
   wait
   # a file over bundle_blob_max_kb on either side is dropped from both (one side without the other misleads a diff reader);
   # one skipped.tsv line per path however many sides were too big
@@ -194,11 +209,13 @@ if [ "$bundle" = 1 ]; then
   # non-zero exit: the bundle still degrades gracefully, same as the file-count/size caps above, and
   # callers already see it in the printed "skipped" summary.
   if find "$BLOBERR" -mindepth 1 -print -quit | grep -q .; then
+    # one skipped.tsv line per file path, however many sides failed (a rename's two blobs are one file); errors.txt keeps every line
     for f in "$BLOBERR"/*; do
-      ln=$(cat "$f")
-      p=$(printf '%s\n' "$ln" | sed -E 's/^blob [^:]+:(.*) failed after [0-9]+ attempts:.*/\1/')
-      [ "$p" != "$ln" ] && [ -n "$p" ] && { case "$ln" in *" failed after 0 attempts:"*) why="fetch-failed: over cap, skip not recorded";; *) why="fetch-failed: after retries, see errors.txt";; esac
-        printf '%s\t%s\n' "$p" "$why" >> "$out/skipped.tsv"; skipped=$((skipped+1)); }
+      raw=$(cat "$f"); p=${raw%%$'\t'*}; ln=${raw#*$'\t'}
+      if [ -n "$p" ] && [ "$p" != "$raw" ] && ! cut -f1 "$out/skipped.tsv" | grep -qxF -- "$p"; then
+        case "$ln" in *" failed after 0 attempts:"*) why="fetch-failed: over cap, skip not recorded";; *) why="fetch-failed: after retries, see errors.txt";; esac
+        printf '%s\t%s\n' "$p" "$why" >> "$out/skipped.tsv"; skipped=$((skipped+1))
+      fi
       echo "$ln" >> "$ERR"
     done
   fi
