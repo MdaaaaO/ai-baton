@@ -41,7 +41,7 @@ from commit_style import ATTRIBUTION_RE  # noqa: E402  same dir — the one attr
 from leak_shapes import SECRET_SHAPES  # noqa: E402  same dir — the one secret list, imported as it is
 
 SURFACES = ("review", "reply", "pr", "comment", "chat", "doc-comment", "report")
-STRICT_SURFACES = frozenset({"review", "reply"})  # a local path or a bare key blocks here, as before #799
+STRICT_SURFACES = frozenset({"review", "reply"})  # a local path or a bare key blocks here, as it did before this lint
 
 # Every local-path shape, one entry each. The lookbehinds keep a word that merely ends in the name (`foo.context/`)
 # or a URL path segment (`…/users/x`) out; `/tmp/` and `scratchpad` match anywhere, as the review lint always did.
