@@ -143,7 +143,7 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
      the retry and the permanent refusals (dismiss stale reviews off, a red check, an unresolved thread, `dirty`/`behind`, a `blocked`
      the pending checks do not explain) are defined in the `submit-review.sh` header; on a permanent refusal post the one-line `COMMENT`
      above (`Checked: …`, no inline comment — the stated exception to the empty-body rule: the body is never empty).
-     On a submit exit 6 or 7 the unattended path runs `preview` again and never `submit` until the list call answers (exits: the header).
+     What to do on a submit exit 5, 6 or 7: the `submit-review.sh` header, the one home.
      Never post a plain APPROVE by hand: that skips the required-check, dismiss-stale and thread checks. Under
      `shadow` the `COMMENT` above is built and submitted as usual, with `--triage $CTX/triage.json` added.
    - **Any STOP** → `on_stop` (config): `hold` (default) — post nothing; append ledger status `held` for

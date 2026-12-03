@@ -1,20 +1,28 @@
 #!/usr/bin/env bash
-# submit-review.sh preview|submit --repo O/R --pr N --head SHA --request FILE [--confirm DIGEST] [--auto] [--auto-comment [--triage FILE]]
+# submit-review.sh preview|submit --repo O/R --pr N --head SHA --request FILE [--confirm DIGEST] [--auto] [--auto-comment [--triage FILE]] [--list-waits "S1 S2 S3"]
 # request FILE: {"event":"COMMENT|APPROVE|REQUEST_CHANGES","body":"…","comments":[{"path":"…","line":N,"side":"RIGHT","body":"…"}]}
 # preview: validates and writes nothing (not even the ledger), injects the snapshot marker (no footer — owner decision 2026-09-19: attribution text only costs the reader), prints the exact payload and its digest.
 # submit:  refuses unless --confirm matches the digest, the live head still equals --head, and this
 #          digest has not been submitted before; posts ONE review atomically (GitHub rejects the whole
 #          review with 422 if any comment cannot be anchored, so nothing half-lands); verifies afterwards.
-# exits:   0 posted (or preview ok) · 2 request/config refused (shape, lint, body rule, flags) · 3 a gh read failed or the head moved
-#          · 4 --confirm does not match the digest · 5 this digest was already submitted (the lock stays; the line names the stored
-#          review id when one is known) · 6 the POST failed and no review of ours on this head carries this payload's body: nothing
-#          landed, the lock is freed, a corrected request may be submitted · 7 uncertain: the POST answered but the review is not
-#          listed yet, or the POST failed and the list call that would tell failed too; the lock stays and a ledger row with status
-#          `uncertain` is written. On 6 or 7 the unattended path runs `preview` again and never `submit` until the list call answers
-#          (runner.md step 2 points here) · 8 the auto/auto-comment gate refused · any other nonzero: the ledger append failed.
-#          A failed POST is not proof that nothing landed (a timeout can follow a stored review): before it frees the lock the script
-#          lists this login's reviews, and one on this head whose body equals the payload's body (marker included), submitted after
-#          this run began, means the POST landed — the lock stays, the ledger row is written and the run reports it as submitted.
+# exits:   0 posted (or preview ok) · 2 request/config refused (shape, lint, body rule, flags, a bad --list-waits) · 3 a gh read
+#          failed (the pre-POST review list included) or the head moved · 4 --confirm does not match the digest · 5 this digest was
+#          already submitted: the lock stays and a second submit never POSTs (it exits 5 at once, naming the lock and the stored
+#          review id when one is known) · 6 the server rejected the POST with an HTTP 4xx answer (not 408): nothing landed, the lock is
+#          freed · 7 uncertain: the POST failed any other way (timeout, network, 5xx) or answered without a listed review, and the
+#          reviews list shows no new review of ours with this body after 3 reads; the lock stays and a ledger row with status
+#          `uncertain` is written · 8 the auto/auto-comment gate refused · any other nonzero: the ledger append failed.
+#          What the unattended caller does: exit 6 -> the lock is free; fix the request, run `preview`, then `submit` the new digest.
+#          Exit 7 -> hold: preview and submit nothing for that digest (pr-scan shows `needs you (post uncertain)`); the interactive
+#          walk reads the PR's reviews on GitHub. A review of ours with this body is there -> nothing to do. None -> release the lock
+#          with `rm -rf "$PR_REVIEW_HOME/.submitted/<digest>"` (the path is printed with exit 7 and exit 5), then `submit` again.
+#          Exit 5 -> stop, nothing to do.
+#          A failed POST is not proof that nothing landed (a timeout can follow a stored review, and the list lags a fresh one).
+#          So before the POST the script lists this login's review ids on the head (a failed list is exit 3, nothing posted); after
+#          a non-4xx failure it reads the list again up to 3 times (waits from --list-waits "S1 S2 S3", default "2 4 8" seconds, one
+#          non-negative integer per read; anything else exits 2) and takes a review whose id was not in the pre-POST list, on this
+#          head, whose body equals the payload's body (marker included; CRLF and trailing whitespace ignored on both sides): the
+#          POST landed, the lock stays, the ledger row is written and the run reports it as submitted. No clock is compared.
 # every path refuses a body that says "Checked and fine" (exit 2). preview warns on a body over about 300 characters beside inline comments
 #          and on "Not checked" next to a CI phrase; --auto-comment refuses both (exit 2). --auto also refuses an inline comment, a body over
 #          3 lines or 300 characters, and attribution wording (exit 2). review-writing.md § Body is the rule.
@@ -92,13 +100,16 @@ APPROVE_CLEAN=$(jq -r '.auto_comment.approve_on_clean // "off" | if type=="objec
 PEND_H=$(jq -r '.auto_comment.approve_pending_hours | if type=="number" and . > 0 then . else 6 end' "$ROOT/config.json")
 TRIVIAL=$(dirname "$0")/trivial-check.py
 mkdir -p "$ROOT/.submitted"; find "$ROOT/.submitted" -mindepth 1 -maxdepth 1 -type d -mtime +"$RET" -exec rm -rf {} + 2>/dev/null
-usage(){ echo "usage: submit-review.sh preview|submit --repo O/R --pr N --head SHA --request FILE [--confirm DIGEST] [--auto] [--auto-comment [--triage FILE]]" >&2; exit 2; }
-cmd=${1:-}; shift || usage; repo=""; pr=""; head=""; req=""; triage=""; confirm=""; auto=${PR_REVIEW_AUTO:-0}; autoc=${PR_REVIEW_AUTO_COMMENT:-0}
+usage(){ echo "usage: submit-review.sh preview|submit --repo O/R --pr N --head SHA --request FILE [--confirm DIGEST] [--auto] [--auto-comment [--triage FILE]] [--list-waits \"S1 S2 S3\"]" >&2; exit 2; }
+cmd=${1:-}; shift || usage; repo=""; pr=""; head=""; req=""; triage=""; confirm=""; list_waits="2 4 8"; auto=${PR_REVIEW_AUTO:-0}; autoc=${PR_REVIEW_AUTO_COMMENT:-0}
 while [ $# -gt 0 ]; do case $1 in
-  --repo) repo=$2; shift 2;; --pr) pr=$2; shift 2;; --head) head=$2; shift 2;; --request) req=$2; shift 2;; --confirm) confirm=$2; shift 2;; --auto) auto=1; shift;; --auto-comment) autoc=1; shift;; --triage) triage=$2; shift 2;; *) usage;; esac; done
+  --repo) repo=$2; shift 2;; --pr) pr=$2; shift 2;; --head) head=$2; shift 2;; --request) req=$2; shift 2;; --confirm) confirm=$2; shift 2;; --auto) auto=1; shift;; --auto-comment) autoc=1; shift;; --triage) triage=$2; shift 2;; --list-waits) [ $# -ge 2 ] || usage; list_waits=$2; shift 2;; *) usage;; esac; done
 [ "$auto" = 1 ] && [ "$autoc" = 1 ] && { echo "error: --auto and --auto-comment are mutually exclusive" >&2; exit 2; }
 [ "$cmd" = preview ] || [ "$cmd" = submit ] || usage
 [ -n "$repo" ] && [ -n "$pr" ] && [ -n "$head" ] && [ -f "$req" ] || usage
+LIST_WAITS=$list_waits
+for w in $LIST_WAITS; do [[ "$w" =~ ^[0-9]+$ ]] || { echo "error: --list-waits must be non-negative integers (seconds) separated by spaces, got '$LIST_WAITS'" >&2; exit 2; }; done
+[ -n "${LIST_WAITS//[[:space:]]/}" ] || { echo "error: --list-waits is empty; give at least one wait in seconds" >&2; exit 2; }
 [[ "$head" =~ ^[0-9a-f]{40}$ ]] || { echo "error: --head must be the full 40-char sha" >&2; exit 2; }
 
 # 1. validate shape
@@ -389,31 +400,40 @@ if [ "$approve_clean" = 1 ]; then
   [ "$now_head" = "$head" ] || { echo "error: head moved ${head:0:9} -> ${now_head:0:9} between the gate and the POST; nothing posted" >&2; exit 3; }
 fi
 lock="$ROOT/.submitted/$digest"; mkdir -p "$ROOT/.submitted"
+# our review ids on this head BEFORE the POST: a review that appears after a failed POST is ours only when its id is new
+list_mine(){ gh api --paginate "repos/$repo/pulls/$pr/reviews?per_page=100" 2>/dev/null | jq -sc --arg me "$ME" --arg h "$head" 'add // [] | map(select(.user.login==$me and .commit_id==$h))'; }
+[ -d "$lock" ] || pre=$(list_mine) || { echo "error: cannot list the reviews on $repo#$pr before the POST; nothing posted" >&2; exit 3; }
+pre_ids=$(jq -c 'map(.id)' <<<"${pre:-[]}")
 # two gates, both must hold. `mkdir "$lock"` refuses a digest dir that already exists — an earlier
 # submit of this review, whether or not it left a `claimed` file. It is not a safe exclusivity check on
 # every host, though: two concurrent submits can both get a yes. So the holder is whoever also creates
 # $lock/claimed with the shell's own exclusive create (claim_owner, portable.sh).
 if ! { mkdir "$lock" 2>/dev/null && claim_owner "$lock/claimed"; }; then
   prev=$(jq -r '.id // empty' "$lock/response.json" 2>/dev/null)
-  echo "error: this exact review was already submitted (lock $lock${prev:+, review $prev}). Inspect GitHub before retrying." >&2; exit 5
+  echo "error: this exact review was already submitted (lock $lock${prev:+, review $prev}). A second submit never POSTs; inspect GitHub, and see the header for exit 7." >&2; exit 5
 fi
 ledger_row(){ # ledger_row STATUS REVIEW_ID COMMENTS — one row under the ledger lock
   ( flock 9; jq -nc --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson id "$2" --arg ev "$(jq -r .event <<<"$payload")" --argjson n "$3" --arg st "$1" \
     '{repo:$repo, pr:$pr, head:$head, status:$st, ts:$ts, review_id:$id, event:$ev, comments:$n}' >> "$LEDGER" ) 9>"$ROOT/.ledger.lock"
 }
-run_start=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 resp=$(printf '%s' "$payload" | gh api -X POST "repos/$repo/pulls/$pr/reviews" --input - 2>"$lock/stderr") ; rc=$?
 printf '%s' "$resp" > "$lock/response.json"
 if [ $rc -ne 0 ] || ! jq -e '.id' <<<"$resp" >/dev/null 2>&1; then
   echo "status: failed (rc=$rc)"; sed -n 1,20p "$lock/stderr"; jq -r '.message? // empty, (.errors[]? | tostring)' <<<"$resp" 2>/dev/null
-  # a failed POST is not proof that nothing landed: a timeout can follow a stored review. Look for it before the lock is freed.
-  if ! mine=$(gh api --paginate "repos/$repo/pulls/$pr/reviews?per_page=100" 2>/dev/null | jq -sc --arg me "$ME" --arg h "$head" --arg b "$(jq -r .body <<<"$payload")" --arg t "$run_start" \
-      'add // [] | map(select(.user.login==$me and .commit_id==$h and .body==$b and ((.submitted_at // "") >= $t))) | first // null' 2>/dev/null); then
+  # a clear rejection (an HTTP 4xx answer other than 408) stored nothing: free the lock so a corrected request can be submitted
+  if [ $rc -ne 0 ] && grep -qE 'HTTP 4(0[0-79]|[1-9][0-9])' "$lock/stderr"; then rm -rf "$lock"; exit 6; fi
+  # anything else (timeout, network, 5xx, unknown) is not proof that nothing landed, and the list lags a stored review: read it again
+  mine=null
+  for w in $LIST_WAITS; do
+    sleep "$w"
+    now=$(list_mine) || continue
+    mine=$(jq -c --argjson pre "$pre_ids" --argjson p "$payload" 'def norm: gsub("\r";"") | sub("\\s+$";"");
+      map(select((.id as $i | $pre | index($i) | not) and ((.body // "") | norm) == ($p.body | norm))) | first // null' <<<"$now") || mine=null
+    [ "$mine" != null ] && break
+  done
+  if [ "$mine" = null ]; then
     ledger_row uncertain null 0
-    echo "status: uncertain — the POST failed and the reviews could not be listed; the lock stays. Run preview again, never submit, until the list call answers"; exit 7
-  fi
-  if [ -z "$mine" ] || [ "$mine" = null ]; then
-    rm -rf "$lock"; exit 6   # nothing of ours landed: release the lock so a corrected request can be submitted
+    echo "status: uncertain — the POST failed without a clear rejection and no new review of ours with this body is listed; the lock stays at $lock. Do not submit this digest again: the header says how it is settled"; exit 7
   fi
   echo "note: the POST reported a failure but review $(jq -r .id <<<"$mine") is on GitHub with this body; keeping the lock"
   resp=$mine; printf '%s' "$resp" > "$lock/response.json"
@@ -424,7 +444,7 @@ sleep 2
 ver=$(gh api --paginate "repos/$repo/pulls/$pr/reviews?per_page=100" 2>/dev/null | jq -sc --argjson id "$rid" 'add // [] | map(select(.id==$id)) | first // null')
 nposted=$(gh api --paginate "repos/$repo/pulls/$pr/comments?per_page=100" 2>/dev/null | jq -sc --argjson id "$rid" 'add // [] | map(select(.pull_request_review_id==$id)) | length')
 want=$(jq '.comments|length' <<<"$payload")
-if [ "$ver" = "null" ] || [ -z "$ver" ]; then ledger_row uncertain "$rid" 0; echo "status: uncertain — POST returned id $rid but the review is not listed yet; re-check before any retry"; exit 7; fi
+if [ "$ver" = "null" ] || [ -z "$ver" ]; then ledger_row uncertain "$rid" 0; echo "status: uncertain — POST returned id $rid but the review is not listed yet; the lock stays at $lock, the header says how it is settled"; exit 7; fi
 echo "status: submitted · review $rid · state $(jq -r .state <<<"$ver") · url $(jq -r .html_url <<<"$ver") · inline comments $nposted/$want"
 [ "$nposted" = "$want" ] || echo "warning: inline comment count differs from request"
 lstatus=reviewed; [ "$auto" = 1 ] && lstatus=auto_approved; [ "$autoc" = 1 ] && lstatus=auto_commented; [ "$approve_clean" = 1 ] && lstatus=auto_approved_clean

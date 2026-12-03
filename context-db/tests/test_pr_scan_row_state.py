@@ -26,7 +26,7 @@ HEADS = {
     601: "a" * 40, 602: "b" * 40, 603: "c" * 40, 604: "d" * 40,
     605: "e" * 40, 606: "f" * 40, 607: "1" * 40, 608: "2" * 40,
     609: "3" * 40, 610: "4" * 40, 611: "5" * 40, 612: "6" * 40, 613: "7" * 40,
-    614: "8" * 40, 615: "c" * 39 + "d",
+    614: "8" * 40, 615: "c" * 39 + "d", 616: "9" * 39 + "a", 617: "9" * 39 + "b",
 }
 OLD_HEAD_607 = "0" * 40  # the head our prior review on #607 was posted against
 OLD_HEAD_608 = "9" * 40  # ditto for #608
@@ -53,6 +53,8 @@ QUEUE = [
     row(614),                                   # held on this head only because the body was refused
     row(615),                                   # held for a STOP and for a refused body
     row(613, kind="done", mine={"state": "APPROVED", "review_id": 130013}),  # clean_pending, then the retry approved
+    row(616, eligible=True),                    # a submit ended in exit 7 (uncertain); reviews fetch degraded, none listed
+    row(617, kind="done", mine={"state": "COMMENTED", "review_id": 170017}),  # uncertain, but our review is listed
 ]
 
 LEDGER = [
@@ -81,6 +83,8 @@ LEDGER = [
     {"repo": REPO, "pr": 613, "head": HEADS[613], "status": "clean_pending", "event": "APPROVE", "ts": "2026-09-01T00:00:00Z"},
     {"repo": REPO, "pr": 613, "head": HEADS[613], "status": "auto_approved_clean", "event": "APPROVE",
      "review_id": 130013, "ts": "2026-09-01T00:05:00Z"},
+    {"repo": REPO, "pr": 616, "head": HEADS[616], "status": "uncertain", "event": "COMMENT", "review_id": 160016, "ts": "2026-09-01T00:00:00Z"},
+    {"repo": REPO, "pr": 617, "head": HEADS[617], "status": "uncertain", "event": "COMMENT", "review_id": 170017, "ts": "2026-09-01T00:00:00Z"},
 ]
 
 EXPECTED = {
@@ -99,6 +103,8 @@ EXPECTED = {
     613: ("watching", "Watching"),            # the retry approved: clean_pending is history
     614: ("needs_you", "Needs you"),
     615: ("needs_you", "Needs you"),
+    616: ("uncertain", "Needs you"),          # not new (auto): nothing posts again until the walk checks GitHub
+    617: ("handled", "Handled this tick"),    # our review is listed: the existing rule wins
 }
 
 
@@ -148,6 +154,11 @@ class RowStateSections(unittest.TestCase):
     def test_clean_pending_row_says_it_retries_the_gate(self):
         by_pr = {r["pr"]: r for r in self.run_row_state()}
         self.assertEqual(by_pr[612]["state_label"], "approve pending checks (retry gate)")
+
+    def test_uncertain_row_needs_you_and_a_listed_review_wins(self):
+        by_pr = {r["pr"]: r for r in self.run_row_state()}
+        self.assertEqual(by_pr[616]["state_label"], "needs you (post uncertain)")
+        self.assertNotEqual(by_pr[617]["state"], "uncertain")
 
     def test_missing_ledger_file_leaves_only_what_the_rows_carry(self):
         missing = self.tmp / "no-such-ledger.jsonl"

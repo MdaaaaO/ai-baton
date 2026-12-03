@@ -5,8 +5,9 @@
 #          (shape, lint, or a plan problem: thread not found/resolved, resolve refused, already replied) · 3 a gh read failed or the
 #          head moved · 4 --confirm does not match the digest · 5 this exact batch was already submitted (the lock stays, so a retry
 #          never posts a second copy; fix a partial batch with a NEW request holding only the threads still missing).
-# already replied: a thread whose last comment is ours, or in which one of our last 10 comments has the same body, is refused
-#          (exit 2) unless its request item has "again": true. The digest covers the request only (repo, pr, head, thread_id, body,
+# already replied: a thread whose last comment is ours AND is a reply (the thread has more than one comment) or whose id sits in a
+#          `replied` ledger row of this PR, or in which one of our last 10 comments has the same body (only the last 10 are read), is
+#          refused (exit 2) unless its request item has "again": true. A thread of one comment of ours, never answered by us, is open. The digest covers the request only (repo, pr, head, thread_id, body,
 #          resolve, again), never live thread state, so a reply that landed does not change it.
 # Replies inside existing review threads (GraphQL). `resolve:true` is honoured ONLY for threads whose
 # root comment is ours AND whose last comment is by us or the PR author — never resolve a thread that waits
@@ -66,10 +67,11 @@ while :; do
 done
 # root = the opener, last = the newest comment (not the last of the first 50), recent = our repeat check
 threads=$(jq -sc '[.[] | {id, is_resolved: .isResolved, path, line, root_author: .root.nodes[0].author.login, last_author: .last.nodes[0].author.login, n: .recent.totalCount, recent: [.recent.nodes[]? | {a: .author.login, b: .body}]}]' <<<"$raw")
-plan=$(jq -c --argjson t "$threads" --arg me "$ME" --arg pa "$pr_author" '[.replies[] | . as $rp | ($t | map(select(.id==$rp.thread_id)) | first) as $th |
+replied_ids=$(jq -sc --arg r "$repo" --argjson p "$pr" '[.[] | select(.repo==$r and .pr==$p and .status=="replied") | .threads[]?] | unique' "$LEDGER" 2>/dev/null) || replied_ids='[]'
+plan=$(jq -c --argjson rids "$replied_ids" --argjson t "$threads" --arg me "$ME" --arg pa "$pr_author" '[.replies[] | . as $rp | ($t | map(select(.id==$rp.thread_id)) | first) as $th |
   {thread_id: $rp.thread_id, body: $rp.body, resolve: ($rp.resolve // false), again: ($rp.again // false), path: $th.path, line: $th.line, root_author: $th.root_author, last_author: $th.last_author, is_resolved: $th.is_resolved,
    problem: (if $th==null then "thread not found on this PR" elif $th.is_resolved then "thread already resolved"
-             elif ($rp.again // false | not) and $th.last_author==$me then "already replied: the last comment of the thread is ours (set \"again\": true to reply anyway)"
+             elif ($rp.again // false | not) and $th.last_author==$me and ($th.n > 1 or ($rids | index($th.id))) then "already replied: the last comment of the thread is ours (set \"again\": true to reply anyway)"
              elif ($rp.again // false | not) and any($th.recent[]; .a==$me and (.b|gsub("^\\s+|\\s+$";""))==($rp.body|gsub("^\\s+|\\s+$";""))) then "already replied: a recent comment of ours has this body (set \"again\": true to reply anyway)"
              elif ($rp.resolve // false) and $th.root_author!=$me then "resolve refused: root comment is by \($th.root_author), not us"
              elif ($rp.resolve // false) and ($th.last_author|IN($me,$pa)|not) then "resolve refused: last comment is by \($th.last_author) (third party) — the open thread is the gate"

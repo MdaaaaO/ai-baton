@@ -319,7 +319,7 @@ while IFS= read -r row; do
   # ledger: every status ever recorded for THIS head (order-independent — no grep on serialised key order)
   lset=$(jq -c --arg repo "$repo" --argjson pr "$num" --arg h "$head" '[.[] | select(.repo==$repo and .pr==$pr and .head==$h)]' <<<"$LEDGER_JSON")
   has(){ jq -e --arg s "$1" 'map(.status) | index($s)' >/dev/null <<<"$lset"; }
-  lstatus=$(jq -r 'map(.status) | (if index("reviewed") then "reviewed" elif index("replied") then "replied" elif index("skipped") then "skipped" elif index("auto_approved") then "auto_approved" elif index("auto_approved_clean") then "auto_approved_clean" elif index("shadow_approve") then "shadow_approve" elif index("shadow_approve_clean") then "shadow_approve_clean" elif index("shadow_fallback") then "shadow_fallback" elif index("held") then "held" elif index("shadow_comment") then "shadow_comment" elif index("surfaced") then "surfaced" else "" end)' <<<"$lset")
+  lstatus=$(jq -r 'map(.status) | (if index("reviewed") then "reviewed" elif index("replied") then "replied" elif index("skipped") then "skipped" elif index("auto_approved") then "auto_approved" elif index("auto_approved_clean") then "auto_approved_clean" elif index("shadow_approve") then "shadow_approve" elif index("shadow_approve_clean") then "shadow_approve_clean" elif index("shadow_fallback") then "shadow_fallback" elif index("held") then "held" elif index("shadow_comment") then "shadow_comment" elif index("uncertain") then "uncertain" elif index("surfaced") then "surfaced" else "" end)' <<<"$lset")
   if [ "$my_head" = "$head" ] || has reviewed || has auto_commented; then
     vstate=$(jq -r '.state // ""' <<<"$mine_cur")
     if [ "$(jq -r .mine <<<"$threads")" != "0" ] && [ "$(jq -r .mine <<<"$threads")" != "null" ]; then kind=follow_up
@@ -423,7 +423,7 @@ autocmt=$(jq --argjson m "$MAXROWS" '[.[:$m][] | select(.auto_comment.eligible /
 # pending_auto: C-eligible rows (they hold a max_per_tick slot, so they are always shown unless max_per_tick > max_rows —
 # the cut ones still count, never silent) plus shown cap-deferred rows, with no terminal ledger status on this head, surfaced or not
 pendauto=$(jq --argjson m "$MAXROWS" '[to_entries[] | select((.value.auto_comment.eligible // false) or (.key < $m and .value.auto_comment.reason == "max_per_tick reached")) | .value
-  | select(.ledger | IN("reviewed","replied","skipped","auto_approved","auto_approved_clean","shadow_approve","shadow_comment","held") | not)] | length' "$OUT/queue.json")
+  | select(.ledger | IN("reviewed","replied","skipped","auto_approved","auto_approved_clean","shadow_approve","shadow_comment","held","uncertain") | not)] | length' "$OUT/queue.json")
 if [ "$QUIET" = 0 ]; then
   printf '%-4s %-28s %-10s %-4s %-18s %-9s %-7s %-14s %-24s %s\n' PRIO PR SRC KIND AUTHOR LINES/F HUMANS THREADS/BOT STATE TITLE
   jq -r --argjson m "$MAXROWS" '.[:$m][]
