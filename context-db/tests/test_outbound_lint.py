@@ -38,6 +38,9 @@ PATH_CASES = [
     ("in ." + "worktrees/kit_1/", True),
     ("under ." + "claude/context-db", True),
     ("the scratch" + "pad file", True),
+    # the bare word stays refused: origin/main's review and reply scripts refused it, not only a path
+    ("reworked the scratch" + "pad flow", True),
+    ("notes in scratch" + "pad" + SL + "x.md", True),
     ("log at " + SL + "tmp" + SL + "out.txt", True),
     ("in ~" + SL + ".cache" + SL + "tmp", True),
     ("in .cache" + SL + "tmp-x", True),

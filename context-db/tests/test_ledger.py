@@ -155,6 +155,49 @@ class MissingReportBlock(BlankStore):
                 self.assertNotIn("Quote self_assessment.scope", b)
 
 
+class OldCardsAreNotReJudged(BlankStore):
+    """The local-path list widened (#799: the bare `scratchpad`, `/tmp/`, `~/`, `.claude/`). A card published before
+    that is never re-judged by a later build, which would otherwise fail and unlink the output every time; a card
+    the build just composed is still checked."""
+
+    PATHY = "- reworked the scratch" + "pad flow\n- logs went to /" + "tmp/x\n"
+
+    def week_text(self, first: str) -> str:
+        return ("---\ntitle: Weekly update\ntype: self-assessment\ndomain: self-assessment\nstatus: archived\n"
+                "updated: 2027-01-11\n---\n\n# Weekly update\n\n## Shipped\n" + first
+                + "\n## Learnings\n- learned a thing\n\n## Next\n- do a thing\n")
+
+    def build(self, page_cards: list[dict], week: Path) -> Path:
+        import argparse
+        import json
+        page = Path(self.tmp.name) / "page.html"
+        page.write_text('<html><body><script id="data" type="application/json">' + json.dumps(page_cards)
+                        + "</script></body></html>", encoding="utf-8")
+        out = Path(self.tmp.name) / "out.html"
+        out.write_text("stale", encoding="utf-8")
+        args = argparse.Namespace(page=str(page), init=False, week=[str(week)], out=str(out), tag="",
+                                  mode="week-file", title="", eyebrow="", report_url="")
+        with redirect_stderr(io.StringIO()):
+            LEDGER.build(args)
+        return out
+
+    def test_an_old_card_with_a_widened_shape_does_not_fail_a_later_build(self):
+        with redirect_stderr(io.StringIO()):
+            old = LEDGER.make_card(self.write_week("2027-W01.md", self.week_text(self.PATHY)), mode="week-file")
+        out = self.build([old], self.write_week("2027-W02.md", self.week_text("- shipped a thing\n")))
+        self.assertTrue(out.is_file())
+        self.assertNotEqual(out.read_text(encoding="utf-8"), "stale")
+
+    def test_a_new_card_with_the_same_text_still_fails_and_leaves_no_output(self):
+        with redirect_stderr(io.StringIO()):
+            old = LEDGER.make_card(self.write_week("2027-W01.md", self.week_text("- shipped a thing\n")),
+                                   mode="week-file")
+        with self.assertRaises(SystemExit) as cm:
+            self.build([old], self.write_week("2027-W02.md", self.week_text(self.PATHY)))
+        self.assertIn("check failed", str(cm.exception))
+        self.assertFalse((Path(self.tmp.name) / "out.html").exists())
+
+
 class PlaceholderCheck(unittest.TestCase):
     """`check_html` used to look for one token (`{{`, the page's own unfilled template placeholder);
     a template placeholder that leaked into a week file's bullets (`<…>`, an ellipsis, `TBD`/`TODO`)
