@@ -184,7 +184,11 @@ class OrphanSweep(unittest.TestCase):
         return ctx
 
     def record(self, d, ctx):
-        (d / "context-root").write_text(f"{ctx}\n")
+        rec = d / "pr-review" / "context-root"
+        t = (d / "pr-review").stat().st_mtime   # as old as the bundle it was written with
+        rec.write_text(f"{ctx}\n")
+        os.utime(rec, (t, t))
+        os.utime(d / "pr-review", (t, t))
 
     def test_the_recorded_stores_registry_row_decides_a_session_id_dir(self):
         ctx = self.store([("alpha", "sid-alpha", "active"), ("beta", "sid-beta", "ended")])
@@ -228,7 +232,7 @@ class OrphanSweep(unittest.TestCase):
         parent = Path(tempfile.mkdtemp(prefix="kit-orphan-rec."))
         self.addCleanup(shutil.rmtree, parent, True)
         env.update(TMPDIR=str(parent), CLAUDE_CODE_SESSION_ID="rec-test", CONTEXT_ROOT=str(parent / "store"))
-        r = subprocess.run([sys.executable, str(KIT / "context-db" / "bin" / "kit_profile.py"), "scratch"],
+        r = subprocess.run([sys.executable, str(KIT / "context-db" / "bin" / "kit_profile.py"), "scratch", "pr-review"],
                            env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((Path(r.stdout.strip()) / "context-root").read_text().strip(), str(parent / "store"))

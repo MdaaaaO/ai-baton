@@ -604,15 +604,21 @@ def scratch(sub: str | None = None, stable: bool = False) -> Path:
         key = os.environ.get("CLAUDE_CODE_SESSION_ID") or (f"pid-{owner}" if owner else f"uid-{os.getuid()}")
         base = root / re.sub(r"[^\w.-]", "_", key)
         base.mkdir(mode=0o700, exist_ok=True)  # `parents=True` below would give it the umask's mode
-        rec = base / "context-root"   # which workspace's registry owns this dir: the orphan sweep looks the owner up there
-        if not rec.exists():
+    if sub:
+        base = base / sub
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if sub and re.split(r"[\\/]", sub)[0] == "pr-review" and job is None and "KIT_SCRATCH" not in os.environ and not stable:
+        # which workspace's registry owns this session: the orphan sweep looks the owner up there. It sits inside the
+        # `pr-review/` subtree it protects, so it goes with the bundle and the session dir holds no extra file.
+        top = base
+        while top.name != "pr-review" and top != top.parent:
+            top = top.parent
+        rec = top / "context-root"
+        if top.name == "pr-review" and not rec.exists():
             try:
                 rec.write_text(str(context_root()) + "\n", encoding="utf-8")
             except OSError:
                 pass
-    if sub:
-        base = base / sub
-    base.mkdir(mode=0o700, parents=True, exist_ok=True)
     return base
 
 
@@ -696,13 +702,13 @@ def _newest_mtime(path: Path) -> float:
 
 def _scratch_owner_row_live(d: Path) -> bool:
     """True when the session whose scratch dir is `d` may still be running: the store `scratch()` recorded in the dir
-    (`context-root`, the workspace that session belongs to — the scratch root is shared by every workspace of the
+    (`pr-review/context-root`, the workspace that session belongs to — the scratch root is shared by every workspace of the
     user) has a registry row that is not ended. The row is found by the dir's `session-name` file, else by a row
     whose `session_id` (made filename-safe the way `scratch()` keys its dir) is the dir's name. Anything that cannot
     be read — the recorded store, a row — keeps the bundle (True). False (the age rule then decides) when the dir
     records no store (made before this file existed), or the store was read and holds no live row for it."""
     try:
-        rec = (d / "context-root").read_text(encoding="utf-8").strip()
+        rec = (d / "pr-review" / "context-root").read_text(encoding="utf-8").strip()
     except FileNotFoundError:
         return False
     except (OSError, UnicodeDecodeError):
@@ -744,7 +750,7 @@ def sweep_orphan_pr_review(root: Path | None = None, max_age_hours: float = 24, 
     keeps its bundle, whatever its age: a `pid-<n>` dir whose process runs, and a session-id dir whose registry row
     is not ended in the store its dir recorded (`owner_live(dir) -> bool`, default `_scratch_owner_row_live`; an
     unreadable store or row keeps the bundle; a dir with no recorded store — made before `scratch()` wrote
-    `context-root` — has no owner to find and falls to the age rule). The rest goes when the owner is a
+    `pr-review/context-root` — has no owner to find and falls to the age rule). The rest goes when the owner is a
     `pid-<n>` process that is gone, or when nothing — no file or directory under `pr-review/`, by modification
     time — changed in `max_age_hours` (default 24). The shared `uid-<uid>` dir has no owner to test: age only.
     A symlinked root, session dir or subtree and the `skip` dir (this session's own) are never touched. Returns
