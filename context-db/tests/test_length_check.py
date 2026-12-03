@@ -205,6 +205,18 @@ class ExitCodes(unittest.TestCase):
     def test_exit_2_on_unreadable_file(self):
         self.assertEqual(lc.main(["/nonexistent/path/does-not-exist.md", "--surface", "ticket"]), 2)
 
+    def test_cli_handoff_40_lines_under_word_budget_prints_over_lines(self):
+        import io
+        from contextlib import redirect_stdout
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "next.md"
+            f.write_text("\n".join(f"line {i} of the prompt" for i in range(40)) + "\n", encoding="utf-8")
+            for surface, want in (("handoff", "LENGTH: over (40 lines, max 25)"), ("pr", "LENGTH: ok"), ("ticket", "LENGTH: ok")):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    self.assertEqual(lc.main([str(f), "--surface", surface]), 0)
+                self.assertEqual(buf.getvalue().strip(), want, surface)
+
     def test_stdin_dash_is_read(self):
         with patch("sys.stdin") as stdin:
             stdin.read.return_value = "one two\n"

@@ -137,7 +137,8 @@ end"** rules in `$BATON/WORKSPACE.md` (the shared body of the root `CLAUDE.md`).
       handoff** — its link, and its `Do differently:` line (from `python3 $BATON/skills/pr-open/operator_brief.py extract --pr <o>/<r> <n>`,
       copied unchanged — `docs/operator-brief.md`) only when that line is not `Nothing.`; exit 1 (no block) gets `no operator block` after its link,
       exit 2 (the read failed) is reported, never written as no block; no PR landed means no section. Count a PR as landed only
-      when its merge call succeeded (`gh pr view <n> --json state` says `MERGED`). The whole prompt is **25 lines at most**
+      when `gh pr view <n> --json state` says `MERGED`: the `make session-activity` PR line (`merged`, `merge failed`, `merge unconfirmed`) is a hint, and
+      that state decides. The whole prompt is **25 lines at most**
       (`length_check.py --surface handoff` counts them): the block above, then
       plain lines (no code fence inside), covering the session `NAME` to register (successor of `<this
       name>`, as `SUCCESSOR_OF=<this name>`), the epic and tickets *this session* owned, the files to read first (context doc sections,

@@ -616,12 +616,14 @@ class Activity(unittest.TestCase):
     def _path(self, name: str) -> Path:
         return self.proj / f"{name}.jsonl"
 
-    def _bash_run(self, name: str, cmd: str, is_error: bool) -> list[str]:
+    def _bash_run(self, name: str, cmd: str, is_error, **inp) -> list[str]:
+        """is_error None: the transcript holds no result for the call."""
         lines = [
             {"type": "user", "timestamp": "2026-09-28T09:00:00Z", "message": {"content": "go"}},
-            assistant("a1", "2026-09-28T09:00:01Z", [{**tool("Bash", command=cmd), "id": "tu-1"}]),
-            result_record("tu-1", is_error, "Exit code 1" if is_error else "ok"),
+            assistant("a1", "2026-09-28T09:00:01Z", [{**tool("Bash", command=cmd, **inp), "id": "tu-1"}]),
         ]
+        if is_error is not None:
+            lines.append(result_record("tu-1", is_error, "Exit code 1" if is_error else "ok"))
         path = write_transcript(self.proj, name, lines)
         return ss.fmt_activity(ss.collect_activity(str(path)))
 
@@ -634,6 +636,39 @@ class Activity(unittest.TestCase):
         out = "\n".join(self._bash_run("merge-ok", "pr-merge.sh owner/repo 42", False))
         self.assertIn("- merged #42", out)
 
+    def test_merge_with_no_result_is_unconfirmed(self):
+        out = "\n".join(self._bash_run("merge-none", "pr-merge.sh owner/repo 42", None))
+        self.assertIn("merge unconfirmed #42", out)
+        self.assertNotIn("merged #42", out)
+        self.assertNotIn("merge failed", out)
+
+    def test_background_merge_is_unconfirmed_not_merged(self):
+        out = "\n".join(self._bash_run("merge-bg", "pr-merge.sh owner/repo 42", False, run_in_background=True))
+        self.assertIn("merge unconfirmed #42", out)
+        self.assertNotIn("merged #42", out)
+
+    def test_create_with_no_result_is_unconfirmed(self):
+        out = "\n".join(self._bash_run("create-none", "gh pr create --title x", None))
+        self.assertIn("create unconfirmed", out)
+        self.assertNotIn("- created", out)
+
+    def test_failed_tracker_post_is_not_counted_or_listed(self):
+        cmd = "python3 x/tracker_post.py post 12 --repo o/r --body-file b.md"
+        self.assertEqual(self._bash_run("tp-fail", cmd, True), [])
+        self.assertIn("- commented #12", self._bash_run("tp-ok", cmd, False))
+        self.assertEqual(ss.ticket_writes(cmd, tracker_post=False), set())
+        # collect(): the same gate on the counters
+        for is_error, want in ((True, 0), (False, 1)):
+            lines = [
+                {"type": "user", "timestamp": "2026-09-28T09:00:00Z", "message": {"content": "go"}},
+                assistant("a1", "2026-09-28T09:00:01Z", [{**tool("Bash", command=cmd), "id": "tu-1"}]),
+                result_record("tu-1", is_error, "x"),
+            ]
+            path = write_transcript(self.proj, f"tp-collect-{is_error}", lines)
+            s = ss.collect(str(path))
+            self.assertEqual(s["tracker"]["comments"], want)
+            self.assertEqual(s["gh_writes"], want)
+
     def test_failed_pr_create_is_not_listed_as_created(self):
         out = "\n".join(self._bash_run("create-fail", "gh pr create --title x", True))
         self.assertNotIn("- created", out)
@@ -641,12 +676,15 @@ class Activity(unittest.TestCase):
 
     def test_tracker_post_calls_count_as_ticket_comments_and_edits(self):
         for cmd, kind in (("python3 $BATON/context-db/bin/tracker_post.py post 12 --repo o/r --body-file b.md", "comment"),
-                          ("python3 $BATON/context-db/bin/tracker_post.py edit 12 --repo o/r --title t", "transition"),
+                          ("python3 $BATON/context-db/bin/tracker_post.py edit 12 --repo o/r --add-label x", "transition"),
                           ("gh issue comment 12 --body x", "comment"),
                           ("gh issue edit 12 --add-label x", "transition")):
             self.assertIn(kind, ss.ticket_writes(cmd), cmd)
         self.assertIn("commented #12", [l for _, l in ss.ticket_events("python3 x/tracker_post.py post 12 --repo o/r")])
-        self.assertIn("edited #12", [l for _, l in ss.ticket_events("python3 x/tracker_post.py edit 12 --repo o/r --title t")])
+        self.assertIn("edited #12", [l for _, l in ss.ticket_events("python3 x/tracker_post.py edit 12 --repo o/r --add-label x")])
+        # like bare `gh issue edit`, an edit with no label or milestone flag is no transition
+        self.assertEqual(ss.ticket_writes("python3 x/tracker_post.py edit 12 --repo o/r --title t"), set())
+        self.assertEqual(ss.ticket_writes("gh issue edit 12 --title t"), set())
         self.assertEqual(ss.ticket_writes("python3 x/tracker_post.py check f.md --repo o/r"), set())
         self.assertEqual(ss.ticket_writes("echo tracker_post.py post 12"), set())
 

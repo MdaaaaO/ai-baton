@@ -6,8 +6,8 @@ change therefore ends with a short block for the operator: four fixed lines in S
 and the block is where that understanding is written down.
 
 The block is one text in three places. `pr-open` writes it as `## For the operator` in the PR body.
-`ticket-close` links to it in the close comment of a single-PR ticket, never copies it (an epic's close comment is the exception below). `session-handoff` copies it into the next-session prompt under
-`### What changed, in plain words`. Nobody rewrites it on the way: the PR body is the source. An epic's close comment and the swarm digest carry a block of
+`ticket-close` links to it in the close comment of a single-PR ticket, never copies it (an epic's close comment is the exception below). `session-handoff` writes one line per landed PR under
+`### What changed, in plain words` of the next-session prompt: its link and its `Do differently:` line when that line is not `Nothing.`. Nobody rewrites it on the way: the PR body is the source. An epic's close comment and the swarm digest carry a block of
 their own, written for the epic as a whole from its children's blocks by `swarm-run` (its close-comment paragraph); the
 children's PR bodies stay the source.
 
