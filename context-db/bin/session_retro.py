@@ -38,6 +38,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import outbound_lint  # same dir — the one outbound lint's shape lists
 import commit_style  # same dir — the title / subject check pr-open uses
 import transcripts  # same dir — the shared transcript reader
 
@@ -54,15 +55,9 @@ DENIAL_RE = re.compile(
     r"|denied by (?:the )?(?:user|policy|rule|hook)|blocked by (?:a |the )?(?:hook|policy|rule|permission)"
     r"|hook (?:error|blocked)|pretooluse\S* .*?(?:denied|blocked)", re.I | re.S)
 FOOTER_RE = re.compile(r"session `[^`\n]+`")
-# matched narrowly — bare "Claude" or "Claude <model family>" immediately followed by the trailer's `<email>` —
-# so a human co-author named Claude is never caught; same pattern as commit_style.py's ATTRIBUTION_RE
-ATTRIBUTION_RE = re.compile(
-    r"Generated with \[Claude Code\]"
-    r"|Co-Authored-By:\s*Claude(?:\s+(?:Code|Opus|Sonnet|Haiku|Fable)(?:[\s-]?\d+(?:\.\d+)*)?)?\s*<[^>\n]*>"
-    r"|Co-Authored-By:[^\n<]*<noreply@anthropic\.com>",  # the vendor bot address, any model name; never a human there
-    re.I,
-)
-LEAK_RE = re.compile(r"(?<![\w.])\.context/|(?<![\w.])\.worktrees/|(?<![\w])/(?:home|Users)/[^/\s`'\"]+/|(?<![\w/])~/")
+# the attribution pattern and the local-path shapes are outbound_lint.py's: one list for every posting path and
+# for this after-the-fact finder, so a shape the review lint refuses is the shape the retro reports
+ATTRIBUTION_RE = outbound_lint.ATTRIBUTION_RE
 TEMP_DIR_RE = re.compile(r"(?:^|/)(?:pytest-of-[^/]+|ai-baton-kit(?:-\d+)?)(?:/|$)")
 PYTEST_RUN_RE = re.compile(r"(?:^|[;&|]\s*)(?:\S*/)?(?:python3?\s+-m\s+)?pytest\b")
 STORE_WRITES = {"kb.py": ("set", "rm", "config-set", "init", "migrate"), "session.py": ("register", "touch", "end")}
@@ -319,9 +314,9 @@ class Retro:
             hits.append({"rule": rule, "turn": c["turn"], "time": c["time"], "tool": c["tool"], "evidence": _clip(evidence, KEY_MAX)})
 
         def leak(c: dict, where: str, text: str) -> None:
-            m = LEAK_RE.search(text or "")
+            m = outbound_lint.path_hit(text or "")
             if m:
-                hit("workspace-path", c, f"{where} contains `{m.group(0)}`")
+                hit("workspace-path", c, f"{where} contains `{m}`")
             elif home_cwd and len(home_cwd) > 1 and home_cwd in (text or ""):
                 hit("workspace-path", c, f"{where} contains the session's working directory")
 

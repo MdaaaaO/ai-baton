@@ -1307,6 +1307,54 @@ so a config value shaped like a secret is redacted before it ever reaches a sess
 Stdlib only.
 ```
 
+## `outbound_lint.py`
+
+```text
+usage: outbound_lint.py [-h]
+                        --surface {review,reply,pr,comment,chat,doc-comment,report}
+                        [--items] [--json]
+                        file
+
+outbound_lint.py — one lint for every text that leaves the workspace (a review, a thread reply, a PR body, a
+comment, a chat message, a doc comment, a report).
+
+Rules, one list each, so every posting path and every after-the-fact finder reads the same shapes:
+  local-path     a workspace path (`.context/`, `.worktrees/`, `.claude/`, a scratchpad, `/tmp/`, `.cache/tmp`,
+                 the kit's temp dirs, `/run/user/`, a home dir, `~/`) — `PATH_SHAPES`, `PATH_RE`
+  secret         a token or key shape — `leak_shapes.SECRET_SHAPES`, imported as it is; the hit line names the
+                 kind only, never the matched text
+  attribution    an AI attribution line or trailer — `ATTRIBUTION_RE` (commit_style.py's pattern)
+  tracker-key    a bare tracker key that is not a link (`tracker.kind`, `tracker.key_regex`,
+                 `tracker.url_template` from the env store); a GitHub tracker is exempt (`#n` links itself)
+  chat-heading, chat-table, chat-mention, chat-url
+                 on `--surface chat` only: a `#` heading, a table row, a typed `@name` (it pings nobody) and a
+                 bare URL; `<url|label>` and `<@U…>` pass
+
+Classes: `secret` and `attribution` are `block` on every surface; `local-path` and `tracker-key` are `block` on
+`review` and `reply` and `warn` elsewhere; the chat rules are `warn`.
+
+Usage:
+  outbound_lint.py <file | -> --surface review|reply|pr|comment|chat|doc-comment|report [--items] [--json]
+      One line per hit on stdout: `<class> <rule> [<item>] line <n>: <matched text>` (a secret prints its kind).
+      `--items`: the input is a JSON array of `{"label": "…", "text": "…"}` objects (or plain strings, labelled
+      by their index); each hit names its item. `--json`: one JSON array of hit objects instead.
+      Exit 0 clean, 1 only `warn` hits, 2 a `block` hit, 3 not checked (unreadable input, a bad flag, an
+      unreadable env store, a `tracker.key_regex` that does not compile cleanly, a POSIX class included).
+      Nothing goes to stderr unless the exit is 3, so a caller treats any stderr as "not checked".
+      A home shape inside a URL (`https://host/home/x`) is exempt: a web path, not a local one.
+Stdlib only.
+
+positional arguments:
+  file                  the text to check, or - for stdin
+
+options:
+  -h, --help            show this help message and exit
+  --surface {review,reply,pr,comment,chat,doc-comment,report}
+  --items               the input is a JSON array of {label, text} (or
+                        strings)
+  --json                print the hits as one JSON array
+```
+
 ## `gen_eval_rules.py`
 
 No `--help` (the tool has no argument parser); the usage is the module docstring:

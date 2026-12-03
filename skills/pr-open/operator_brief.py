@@ -13,7 +13,7 @@ The four lines, in this order, each `- <Label>: <text>` (the bullet is optional)
 A line holds at most 20 words after its label (a `code span` counts as one word). When nothing applies, the
 line says `Nothing.` and may add a short reason; it is never empty, `n/a` or left out.
 
-`check` never blocks: warnings go to stderr, one per line, and the exit code is 0 unless the body could not be
+`check` never blocks on its own (`pr_body_check.py` turns any warning into its exit 3 before ready): warnings go to stderr, one per line, and the exit code is 0 unless the body could not be
 read (2). `extract` prints the four lines as `- <Label>: <text>`; exit 1 when the body has no such section
 (a PR that predates the rule), 0 otherwise.
 """

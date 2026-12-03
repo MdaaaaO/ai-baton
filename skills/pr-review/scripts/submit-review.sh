@@ -23,8 +23,9 @@
 #          "shadow": the main session posts the COMMENT exactly as "off" would, with --triage; the script
 #          evaluates the same gate beside it and, once the COMMENT is posted, ledgers shadow_approve_clean
 #          (would approve) or shadow_approve_refused (+ reason). An APPROVE request under shadow is refused.
-# lint:    body + inline comments are refused when they leak local paths (.context/, scratchpad, /tmp, ai-baton-kit/ (formerly claude-kit/), /run/user/, home dirs) or a
-#          bare Jira key that is not a link — the workspace rules for every external surface.
+# lint:    body, inline comments and the config footer go through context-db/bin/outbound_lint.py --surface review before
+#          any gh read: a local path, a secret shape, an attribution line or a bare tracker key that is not a link is
+#          refused (exit 2), each hit printed with its rule, its item (body, comments[i], config footer) and line.
 set -uo pipefail
 KIT="$(cd "$(dirname "$0")/../../.." && pwd)"
 # shellcheck source=../../_lib/portable.sh
@@ -72,42 +73,22 @@ bodywarn=$(jq -r '"\\b(ci|tests?|pipelines?|lint(ing)?|e2e|workflows?|required c
   | [ (if (.comments|length) > 0 and (.body|length) > 300 then "a body of \(.body|length) characters beside \(.comments|length) inline comment(s) (limit about 300)" else empty end),
   (if (.body | (any(match("not\\s+checked[^\n]{0,80}(\n[^\n]{0,80})?"; "gi").string; test($ci; "i")) or test($ci + "[^\n]{0,80}not\\s+checked"; "i"))) then "\"Not checked\" next to a CI phrase (ci, tests, pipeline, lint, e2e, workflow, required checks, the build is red/pending/failing) — pending or red CI is never a \"Not checked\" item" else empty end) ] | join("; ")' "$req")
 if [ -n "$bodywarn" ] && [ "$autoc" = 1 ]; then echo "error: --auto-comment refuses the request: $bodywarn — review-writing.md § Body" >&2; exit 2; fi
-# 1b. external-surface lint — local paths and bare Jira keys never leave the workspace
-leaks=$(jq -r '[.body, .comments[].body] | map(select(test("(^|[^A-Za-z0-9_])\\.context/|scratchpad|/tmp/|\\.cache/tmp|(claude|ai-baton)-kit(-[0-9]+)?/|/run/user/|/Users/[a-z]|/home/[a-z]|(^|[^A-Za-z0-9_])\\.claude/"))) | length' "$req")
-[ "$leaks" = 0 ] || { echo "error: $leaks body/comment(s) mention a local workspace path (.context/, scratchpad, /tmp, ai-baton-kit/ (formerly claude-kit/), home dir) — link the PR/ticket or inline the evidence instead" >&2; exit 2; }
-# bare tracker keys: this lint needs a real env store (tracker.kind + key_regex). Exactly three cases:
-#   - `kit_profile.py source` itself fails (nonzero exit)     → fatal, the store is broken.
-#   - it says "none" (no store at all)                        → nothing is configured anywhere; `get` would
-#     document that with a stderr warning + exit 1 ("kit defaults apply") — that is NOT an error, so check
-#     `source` first and skip the lint entirely rather than read the warning as a failure.
-#   - it says "env" (a real store exists)                     → a GitHub `#123` auto-links, so the lint still
-#     does not apply when `tracker.kind` is github; every other kind gates on `tracker.key_regex` being
-#     configured (the field the lint actually uses — a Linear-style key is bare-shaped too). Here a `get`
-#     lookup's exit 1 means "absent" ONLY when it wrote nothing to stderr (an ordinary missing key); exit 1
-#     WITH stderr (the Python-floor guard, an uncaught traceback) or any exit above 1 is a real failure and
-#     must stop here, never post with bare keys (WORKSPACE.md § Verification).
-kget(){ # kget <dotted.key> -> value on stdout; rc 0 ok, 1 genuinely absent (empty stdout), 2 lookup failed (message on stderr)
-  local v rc kerr; kerr=$(mktemp)
-  v=$(python3 "$KIT/context-db/bin/kit_profile.py" get "$1" 2>"$kerr"); rc=$?
-  if [ $rc -eq 0 ]; then rm -f "$kerr"; printf '%s' "$v"; return 0; fi
-  if [ $rc -eq 1 ] && [ ! -s "$kerr" ]; then rm -f "$kerr"; return 1; fi
-  echo "error: $1 unreadable: $(cat "$kerr")" >&2; rm -f "$kerr"; return 2
-}
-err=$(mktemp)
-SRC=$(python3 "$KIT/context-db/bin/kit_profile.py" source 2>"$err"); rc=$?
-[ $rc -ne 0 ] && { echo "error: kit_profile.py source failed: $(cat "$err")" >&2; rm -f "$err"; exit 2; }
-rm -f "$err"
-if [ "$SRC" = env ]; then
-  TRK_KIND=$(kget tracker.kind); rc=$?; [ $rc -eq 2 ] && exit 2
-  if [ "$TRK_KIND" != github ]; then
-    TRK_RE=$(kget tracker.key_regex); rc=$?; [ $rc -eq 2 ] && exit 2
-    if [ -n "$TRK_RE" ]; then
-      TRK_URL=$(kget tracker.url_template); rc=$?; [ $rc -eq 2 ] && exit 2
-      bare=$(jq -r --arg re "$TRK_RE" '[.body, .comments[].body] | map(gsub("\\[[^\\]]*\\]\\([^)]*\\)";"") | gsub("https?://[^ )>]+";"") | select(test($re))) | length' "$req")
-      [ "$bare" = 0 ] || { echo "error: $bare body/comment(s) carry a bare tracker key — every key must be a link: [KEY](${TRK_URL:-<tracker.url_template>})" >&2; exit 2; }
-    fi
-  fi
+# 1b. outbound lint (context-db/bin/outbound_lint.py, the one lint every posting path calls) — before any gh read:
+# local paths, secret shapes, attribution lines and bare tracker keys (tracker.kind / key_regex / url_template; a
+# GitHub tracker is exempt) in the body and each inline comment, and the config footer once, before it is appended.
+items=$(jq -c --arg f "$FOOTER" '[{label: "body", text: .body}] + [.comments | to_entries[] | {label: "comments[\(.key)]", text: .value.body}]
+  + (if $f == "" then [] else [{label: "config footer", text: $f}] end)' "$req")
+lerr=$(mktemp)
+lout=$(printf '%s' "$items" | python3 "$KIT/context-db/bin/outbound_lint.py" - --surface review --items 2>"$lerr"); lrc=$?
+# every hit is a block on this surface: only exit 0 with an empty stderr passes. Exit 2 with hit lines and an empty
+# stderr is a refusal; anything else (stderr text, exit 3, Python's own exit 2 with no hit line) did not check.
+if [ $lrc -eq 0 ] && [ ! -s "$lerr" ]; then :
+elif [ $lrc -eq 2 ] && [ -n "$lout" ] && [ ! -s "$lerr" ]; then
+  { echo "error: the outbound lint refused the request (one line per hit: class, rule, item, line, matched text; a secret by its kind only) — link the PR/ticket or inline the evidence instead, and drop any secret or attribution line:"
+    printf '%s\n' "$lout"; } >&2; rm -f "$lerr"; exit 2
+else echo "error: the outbound lint did not check the request (exit $lrc): $(cat "$lerr")" >&2; rm -f "$lerr"; exit 2
 fi
+rm -f "$lerr"
 if [ "$auto" = 1 ]; then
   [ "$(jq -r .event "$req")" = "APPROVE" ] || { echo "error: --auto is only for APPROVE" >&2; exit 2; }
   # the trivial-PR approve is a scope line only (review-writing.md § Body; agents/auto-runner.md): no inline comment,

@@ -5,7 +5,7 @@
 - Optional feedback starts with `nit:` or `suggestion:`. Questions end with a question mark and say what answer would close them.
 - Suggest code with a ```suggestion block only when the replacement is exact and ≤10 lines.
 - Write to the change, not the author. No "you forgot"; "this misses …".
-- Never include local `.context/` paths, session names, or SSM values. Link the tracker key (`[KEY-123](<tracker.url_template>)`) or the PR/commit instead.
+- Never include local `.context/` paths, session names, or SSM values. Link the tracker key (`[KEY-123](<tracker.url_template>)`) or the PR/commit instead. `submit-review.sh` and `reply-threads.sh` run `context-db/bin/outbound_lint.py` before any `gh` read: a local path, a secret shape, an attribution line (body, comment or config footer) or a bare tracker key is refused (exit 2), each hit named by rule, item (`comments[i]`, `replies[i]`) and line. The path list is the one every caller shares, so it now also refuses `~/`, `.worktrees/` and an absolute home dir under any prefix (`/home/` in any case, `/Users/`, a WSL `/mnt/c/users/` mount, `C:/Users/`, a `file://` or `ssh://` URL), a suggestion block included: write `$HOME/…` or a repo-relative path instead. A repo path that only names a `users` or `home` segment (`app/users/views.py`, `docs/home/x`) passes, and so does a home path wholly inside an http(s) URL (`https://host/home/x`).
 
 ## Body
 The body repeats nothing the inline comments and GitHub already show. The rule, in order:

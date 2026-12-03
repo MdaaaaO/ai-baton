@@ -62,6 +62,7 @@ TOOLS = (
     "ctx_lint.py",
     "transcripts.py",
     "leak_shapes.py",
+    "outbound_lint.py",
     "gen_eval_rules.py",
     "swarm.py",
     "lease.py",
