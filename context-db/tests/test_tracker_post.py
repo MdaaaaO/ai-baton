@@ -86,6 +86,155 @@ class Base(unittest.TestCase):
         return rc, out.getvalue(), err.getvalue()
 
 
+TICK_STUB = r'''#!/usr/bin/env python3
+import json, os, sys
+p = os.environ["STUB_STATE"]
+s = json.load(open(p))
+a = sys.argv[1:]
+s.setdefault("calls", []).append(a)
+if a[:2] == ["pr", "view"]:
+    print(json.dumps({"body": s["pr_body"], "state": s.get("pr_state", "MERGED"),
+                      "mergedAt": s.get("merged_at", "2026-12-02T10:00:00Z")}))
+elif a[:2] == ["issue", "view"]:
+    s["views"] = s.get("views", 0) + (a[2] == "50")
+    if s.get("race") and a[2] == "50" and s["views"] == 2:
+        s["bodies"]["50"] += "- [ ] #99 raced in\\n"
+    print(json.dumps({"body": s["bodies"][a[2]], "state": s.get("child_state", "CLOSED")}))
+elif a[:2] == ["issue", "edit"]:
+    s["bodies"][a[2]] = open(a[a.index("--body-file") + 1]).read()
+json.dump(s, open(p, "w"))
+'''
+
+
+class Tick(Base):
+    def setUp(self):
+        super().setUp()
+        (Path(self.tmp.name) / "gh").write_text(TICK_STUB)
+
+    def tick_state(self, pr_body, parent, child="Parent: #50\n"):
+        self.state.write_text(json.dumps({"pr_body": pr_body, "bodies": {"12": child, "50": parent}}))
+
+    def bodies(self):
+        return json.loads(self.state.read_text())["bodies"]
+
+    def run_tick(self):
+        return self.run_main("tick", "--repo", REPO, "--pr", "7")
+
+    def test_a_tick_for_12_changes_only_the_12_line(self):
+        parent = "- [ ] #123 other\n- [ ] #12 this\n- [ ] #1234 more\n"
+        self.tick_state("Closes #12\n", parent)
+        rc, out, _ = self.run_tick()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.bodies()["50"], "- [ ] #123 other\n- [x] #12 this\n- [ ] #1234 more\n")
+        self.assertNotIn("LAST CHILD", out)
+
+    def test_the_child_comes_from_the_pr_closes_line_and_none_is_refused(self):
+        self.tick_state("Fixes the thing\n", "- [ ] #12 this\n")
+        rc, _, err = self.run_tick()
+        self.assertEqual(rc, 5)
+        self.assertIn("Closes", err)
+        self.assertEqual(self.bodies()["50"], "- [ ] #12 this\n")
+        self.assertFalse([c for c in self.calls() if c[:2] == ["issue", "edit"]])
+
+    def test_the_last_open_box_prints_last_child_and_closes_nothing(self):
+        self.tick_state("Closes #12\n", "- [x] #11 done\n- [ ] #12 this\n")
+        rc, out, _ = self.run_tick()
+        self.assertEqual(rc, 0)
+        self.assertIn("LAST CHILD", out)
+        self.assertFalse([c for c in self.calls() if "close" in c[:2] or c[:2] == ["issue", "close"]])
+
+    def test_the_parent_line_may_sit_mid_line_after_links(self):
+        self.tick_state("Closes #12\n", "- [ ] #12 this\n", "**Links** \u2014 Parent: #50 \u00b7 Related: #9\n")
+        rc, out, _ = self.run_tick()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.bodies()["50"], "- [x] #12 this\n")
+
+    def run_no_pr(self, *extra):
+        return self.run_main("tick", "--repo", REPO, "--no-pr", *extra)
+
+    def test_no_pr_ticks_the_box_of_a_closed_child(self):
+        self.tick_state("", "- [ ] #11 a\n- [ ] #12 this\n")
+        rc, out, err = self.run_no_pr("--child", "12")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.bodies()["50"], "- [ ] #11 a\n- [x] #12 this\n")
+        self.assertFalse([c for c in self.calls() if c[:2] == ["pr", "view"]])
+
+    def test_no_pr_on_the_last_box_prints_last_child(self):
+        self.tick_state("", "- [x] #11 a\n- [ ] #12 this\n")
+        self.assertIn("LAST CHILD", self.run_no_pr("--child", "12")[1])
+
+    def test_no_pr_refuses_an_open_child(self):
+        self.tick_state("", "- [ ] #12 this\n")
+        s = json.loads(self.state.read_text())
+        s["child_state"] = "OPEN"
+        self.state.write_text(json.dumps(s))
+        rc, _, err = self.run_no_pr("--child", "12")
+        self.assertEqual(rc, 5)
+        self.assertIn("not closed", err)
+        self.assertFalse([c for c in self.calls() if c[:2] == ["issue", "edit"]])
+
+    def test_pr_and_no_pr_exclude_each_other_and_one_is_required(self):
+        self.tick_state("Closes #12\n", "- [ ] #12 this\n")
+        self.assertEqual(self.run_main("tick", "--repo", REPO, "--pr", "7", "--no-pr", "--child", "12")[0], 2)
+        self.assertEqual(self.run_main("tick", "--repo", REPO)[0], 2)
+        self.assertEqual(self.run_no_pr()[0], 2)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_lower_case_parent_reference_is_read(self):
+        self.tick_state("Closes #12\n", "- [ ] #12 this\n", "parent: #50\n")
+        self.assertEqual(self.run_tick()[0], 0)
+
+    def test_two_differing_parents_are_refused(self):
+        self.tick_state("Closes #12\n", "- [ ] #12 this\n", "Parent: #50\nsee also Parent: #51\n")
+        self.assertEqual(self.run_tick()[0], 5)
+
+    def test_an_escaped_box_is_ticked_and_an_escaped_open_sibling_blocks_last_child(self):
+        self.tick_state("Closes #12\n", "- [ ] #11 a\n* \\[ \\] #12 this\n* \\[ \\] #13 b\n")
+        rc, out, _ = self.run_tick()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("* \\[x\\] #12 this", self.bodies()["50"])
+        self.assertNotIn("LAST CHILD", out)
+        self.tick_state("Closes #12\n", "* \\[ \\] #12 this\n* \\[ \\] #13 b\n")
+        self.assertNotIn("LAST CHILD", self.run_tick()[1])
+
+    def test_every_closing_keyword_form_names_the_child(self):
+        for body in ("fixes #12", "Resolved: #12", "text, CLOSED #12 here", f"closes {REPO}#12",
+                     f"Fix https://github.com/{REPO}/issues/12"):
+            self.tick_state(body + "\n", "- [ ] #12 this\n")
+            rc, out, err = self.run_tick()
+            self.assertEqual(rc, 0, (body, err))
+
+    def test_a_fenced_quoted_or_foreign_reference_is_no_child(self):
+        for body in ("```\nCloses #12\n```", "> Closes #12", "Closes other/repo#12", "Related #12"):
+            self.tick_state(body + "\n", "- [ ] #12 this\n")
+            self.assertEqual(self.run_tick()[0], 5, body)
+
+    def test_an_unmerged_pr_is_refused(self):
+        self.tick_state("Closes #12\n", "- [ ] #12 this\n")
+        s = json.loads(self.state.read_text())
+        s.update(pr_state="OPEN", merged_at=None)
+        self.state.write_text(json.dumps(s))
+        rc, _, err = self.run_tick()
+        self.assertEqual(rc, 5)
+        self.assertIn("not merged", err)
+        self.assertFalse([c for c in self.calls() if c[:2] == ["issue", "edit"]])
+
+    def test_a_parent_changed_since_the_read_is_not_overwritten(self):
+        self.tick_state("Closes #12\n", "- [ ] #12 this\n")
+        s = json.loads(self.state.read_text())
+        s["race"] = True
+        self.state.write_text(json.dumps(s))
+        rc, _, err = self.run_tick()
+        self.assertEqual(rc, 7)
+        self.assertIn("changed since", err)
+        self.assertFalse([c for c in self.calls() if c[:2] == ["issue", "edit"]])
+
+    def test_no_matching_open_line_is_refused(self):
+        self.tick_state("Closes #12\n", "- [ ] #123 other\n")
+        rc, _, _ = self.run_tick()
+        self.assertEqual(rc, 5)
+
+
 class CheckContract(Base):
     def run_check(self, ev, pt, ln=None):
         ln = ln or checker(0, "LENGTH: ok")
