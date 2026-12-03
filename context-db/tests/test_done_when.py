@@ -396,6 +396,45 @@ class Close(unittest.TestCase):
         self.assertEqual(p.returncode, 3)
         self.assertIn("no evidence: DW-3", p.stdout)
 
+    def _run_key(self, ticket: str, comment: str, *extra: str):
+        with tempfile.TemporaryDirectory() as td:
+            t, c = Path(td) / "t.md", Path(td) / "c.md"
+            t.write_text(ticket)
+            c.write_text(comment)
+            return run("close", "--ticket", str(t), "--comment", str(c), *extra)
+
+    def test_a_fenced_line_does_not_count(self):
+        p = self._run("DW-1, DW-3 · delivered in #5\n```\nDW-2 · delivered in #5\n```\n")
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("CLOSE: missing DW-2", p.stdout)
+
+    def test_a_bare_word_is_no_evidence(self):
+        p = self._run("DW-1, DW-2 · delivered in #5\nDW-3 · TBD\n")
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("no evidence: DW-3 · TBD", p.stdout)
+
+    def test_a_not_delivered_line_needs_a_reason(self):
+        p = self._run("DW-1, DW-2 · delivered in #5\nDW-3 · not delivered \u2014\n")
+        self.assertEqual(p.returncode, 3)
+
+    def test_a_line_qualified_with_another_key_does_not_satisfy_this_ticket(self):
+        comment = "DW-1 (#650) · delivered in #5\nDW-1 (#654) · delivered in #6\nDW-2, DW-3 · delivered in #6\n"
+        p = self._run_key(TICKET, "DW-1 (#650) · delivered in #5\nDW-2, DW-3 · delivered in #6\n", "--key", "#654")
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("CLOSE: missing DW-1", p.stdout)
+        p = self._run_key(TICKET, comment, "--key", "#654")
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "CLOSE: ok"))
+
+    def test_a_checkbox_prefix_is_read(self):
+        p = self._run("- [x] DW-1, DW-2 \u00b7 delivered in #5\n* \\[ \\] DW-3 \u00b7 not delivered \u2014 later\n")
+        self.assertEqual(p.returncode, 0, p.stdout)
+
+    def test_dw_1_does_not_stand_for_dw_10_and_prose_is_not_a_line(self):
+        ticket = TICKET + "\n- [ ] DW-10 ten \u00b7 check: obs\n"
+        p = self._run_key(ticket, "see DW-10 above\nDW-1, DW-2, DW-3 \u00b7 delivered in #5\n")
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("CLOSE: missing DW-10", p.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

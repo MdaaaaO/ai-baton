@@ -15,10 +15,13 @@ skip a repeat, read an edit back.
         and prints the URL. `--for close` lets a closed ticket through, to post the outcome comment on a ticket a
         merged PR already closed; the duplicate skip still stops a second identical comment.
   tick --repo <o/r> --pr <n> [--child <c>]
-        reads `Closes #<c>` from the PR's body (several: name one with --child; none: exit 5) and `Parent: #<p>`
-        from the child's body, ticks the parent's `- [ ] #<c>` line (word boundary: #12 never matches #123),
-        refuses when no open line matches (exit 5), reads the body back (exit 7 on a difference) and prints
-        `LAST CHILD` when no open box is left. It never closes the parent.
+        reads `Closes #<c>` (any GitHub closing keyword; `#n`, `<o/r>#n` or an issues URL of the same repo; not in a
+        fence or a quote) from a MERGED PR's body (not merged, several, none: exit 5; --child picks one) and
+        `Parent: #<p>` anywhere in the child's body (none, or two that differ: exit 5), ticks the parent's
+        `- [ ] #<c>` line (word boundary: #12 never matches #123; an escaped `\\[ \\]` box counts), refuses when
+        no open line matches (exit 5), exits 7 when the parent changed since it was read or the read-back
+        differs, and prints `LAST CHILD` (judged on the read-back body) when no open box is left. It never
+        closes the parent.
   edit <key> --repo <o/r> [--add-label L …] [--add-assignee A …] [--title T] [--body-file F]
         writes, reads back, exits 7 on a difference.
 
@@ -212,25 +215,60 @@ def cmd_edit(a) -> int:
     return 0
 
 
-def _pr_children(body: str) -> list[str]:
+def _prose_lines(text: str) -> list[str]:
+    """The lines outside code fences and `>` quotes: a `Closes #13` in either is an example, not a link."""
+    out: list[str] = []
+    fence = ""
+    for line in text.splitlines():
+        t = line.strip()
+        m = re.match(r"^(`{3,}|~{3,})", t)
+        if fence:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and t == m.group(1):
+                fence = ""
+            continue
+        if m:
+            fence = m.group(1)
+            continue
+        if t.startswith(">"):
+            continue
+        out.append(line)
+    return out
+
+
+def _pr_children(body: str, repo: str) -> list[str]:
+    ref = rf"(?:https://github\.com/{re.escape(repo)}/issues/|{re.escape(repo)}#|#)(\d+)\b"
+    pat = re.compile(rf"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+{ref}", re.I)
     seen: list[str] = []
-    for n in re.findall(r"(?im)^\s*closes\s+#(\d+)\b", body):
-        if n not in seen:
-            seen.append(n)
+    for line in _prose_lines(body):
+        for n in pat.findall(line):
+            if n not in seen:
+                seen.append(n)
+    return seen
+
+
+def _parents(body: str) -> list[str]:
+    seen: list[str] = []
+    for line in _prose_lines(body):
+        for n in re.findall(r"\bParent:\s*#(\d+)\b", line):
+            if n not in seen:
+                seen.append(n)
     return seen
 
 
 def cmd_tick(a) -> int:
-    p = _gh(["pr", "view", a.pr, "-R", a.repo, "--json", "body"])
+    p = _gh(["pr", "view", a.pr, "-R", a.repo, "--json", "body,state,mergedAt"])
     if p.returncode != 0:
         print(f"tracker_post: cannot read PR {a.pr}: {p.stderr.strip()}", file=sys.stderr)
         return 6
     try:
-        pr_body = str(json.loads(p.stdout).get("body") or "")
+        pr = json.loads(p.stdout)
     except ValueError:
         print("tracker_post: unreadable gh output", file=sys.stderr)
         return 6
-    kids = _pr_children(pr_body)
+    if not (pr.get("mergedAt") or str(pr.get("state", "")).upper() == "MERGED"):
+        print(f"REFUSED: PR {a.pr} is not merged", file=sys.stderr)
+        return 5
+    kids = _pr_children(str(pr.get("body") or ""), a.repo)
     if a.child:
         kids = [k for k in kids if k == a.child.lstrip("#")]
     if not kids:
@@ -244,23 +282,33 @@ def cmd_tick(a) -> int:
     d = _view(child, a.repo, "body")
     if d is None:
         return 6
-    m = re.search(r"(?im)^\s*parent:\s*#(\d+)\b", str(d.get("body") or ""))
-    if not m:
-        print(f"REFUSED: #{child} has no `Parent: #<n>` line", file=sys.stderr)
+    parents = _parents(str(d.get("body") or ""))
+    if not parents:
+        print(f"REFUSED: #{child} has no `Parent: #<n>` reference", file=sys.stderr)
         return 5
-    parent = m.group(1)
+    if len(parents) > 1:
+        print(f"REFUSED: #{child} names several parents: {', '.join('#' + x for x in parents)}", file=sys.stderr)
+        return 5
+    parent = parents[0]
     d = _view(parent, a.repo, "body")
     if d is None:
         return 6
     text = str(d.get("body") or "")
-    box = re.compile(rf"^(\s*[-*]\s*)\[ \](\s+#{child}\b(?!\d))", re.M)
+    cref = rf"\s+#{child}\b(?!\d)"
+    box = re.compile(rf"^(\s*[-*]\s*)(\\?\[) (\\?\])({cref})", re.M)
     if not box.search(text):
-        if re.search(rf"^\s*[-*]\s*\[[xX]\]\s+#{child}\b(?!\d)", text, re.M):
+        if re.search(rf"^\s*[-*]\s*\\?\[[xX]\\?\]{cref}", text, re.M):
             print(f"ALREADY TICKED #{child} on #{parent}")
             return 0
         print(f"REFUSED: #{parent} has no `- [ ] #{child}` line", file=sys.stderr)
         return 5
-    new = box.sub(r"\1[x]\2", text)
+    new = box.sub(r"\1\2x\3\4", text)
+    d2 = _view(parent, a.repo, "body")  # a lost race: the write below is the whole body
+    if d2 is None:
+        return 6
+    if str(d2.get("body") or "") != text:
+        print(f"tracker_post: #{parent} changed since it was read; nothing written, run tick again", file=sys.stderr)
+        return 7
     with tempfile.TemporaryDirectory() as td:
         f = Path(td) / "parent.md"
         f.write_text(new, encoding="utf-8")
@@ -269,7 +317,10 @@ def cmd_tick(a) -> int:
     if rc:
         return rc
     print(f"ticked #{child} on #{parent}")
-    if not re.search(r"^\s*[-*]\s*\[ \]\s+#\d+\b", new, re.M):
+    back = _view(parent, a.repo, "body")
+    if back is None:
+        return 6
+    if not re.search(r"^\s*[-*]\s*\\?\[ \\?\]\s+#\d+\b", str(back.get("body") or ""), re.M):
         print(f"LAST CHILD: no open box is left on #{parent}; run ticket-close on it (it is not closed here)")
     return 0
 
@@ -293,7 +344,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--body-file", required=True)
     p.add_argument("--title-has", default="")
     p.add_argument("--for", dest="purpose", choices=("comment", "close"), default="comment")
-    t = sub.add_parser("tick", formatter_class=fmt, description="tick --repo <o/r> --pr <n>: ticks the parent's `- [ ] #<child>` line, the child from the PR body's `Closes #<n>`, the parent from the child's `Parent: #<n>`. Exit 5 when there is no Closes line, no Parent line or no open matching box; exit 7 on a read-back difference; prints LAST CHILD when no open box is left and never closes the parent.")
+    t = sub.add_parser("tick", formatter_class=fmt, description="tick --repo <o/r> --pr <n>: ticks the parent's `- [ ] #<child>` line, the child from the PR body's `Closes #<n>`, the parent from the child's `Parent: #<n>`. Exit 5 when the PR is not merged, has no Closes reference, the child has no (or two differing) Parent reference or no open matching box; exit 7 on a read-back difference; prints LAST CHILD when no open box is left and never closes the parent.")
     t.add_argument("--repo", required=True)
     t.add_argument("--pr", required=True)
     t.add_argument("--child", default="", help="the child's number when the PR closes several")

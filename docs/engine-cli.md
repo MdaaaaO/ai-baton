@@ -344,10 +344,13 @@ skip a repeat, read an edit back.
         and prints the URL. `--for close` lets a closed ticket through, to post the outcome comment on a ticket a
         merged PR already closed; the duplicate skip still stops a second identical comment.
   tick --repo <o/r> --pr <n> [--child <c>]
-        reads `Closes #<c>` from the PR's body (several: name one with --child; none: exit 5) and `Parent: #<p>`
-        from the child's body, ticks the parent's `- [ ] #<c>` line (word boundary: #12 never matches #123),
-        refuses when no open line matches (exit 5), reads the body back (exit 7 on a difference) and prints
-        `LAST CHILD` when no open box is left. It never closes the parent.
+        reads `Closes #<c>` (any GitHub closing keyword; `#n`, `<o/r>#n` or an issues URL of the same repo; not in a
+        fence or a quote) from a MERGED PR's body (not merged, several, none: exit 5; --child picks one) and
+        `Parent: #<p>` anywhere in the child's body (none, or two that differ: exit 5), ticks the parent's
+        `- [ ] #<c>` line (word boundary: #12 never matches #123; an escaped `\[ \]` box counts), refuses when
+        no open line matches (exit 5), exits 7 when the parent changed since it was read or the read-back
+        differs, and prints `LAST CHILD` (judged on the read-back body) when no open box is left. It never
+        closes the parent.
   edit <key> --repo <o/r> [--add-label L …] [--add-assignee A …] [--title T] [--body-file F]
         writes, reads back, exits 7 on a difference.
 
@@ -1056,7 +1059,7 @@ Usage:
   done_when.py parse <ticket-file | ->
       One line per criterion: `DW-<n>`, `command` or `manual`, the check (a command is printed without its
       backticks), the criterion — tab-separated. Reads every `## Done when` section in the text (pass the body,
-      then the comments, oldest first, as `sizing.py` does). A command check that diffs against a branch ref or `HEAD`
+      then the comments, oldest first). A command check that diffs against a branch ref or `HEAD`
       instead of a pinned commit is named on stderr (`DW-<n> diffs against <ref>`); the exit code is unchanged.
   done_when.py coverage --ticket <ticket-file | -> --body <pr-body-file | -> [--key <key>]
       Prints exactly `DONE WHEN: covered` or `DONE WHEN: gap DW-<n>[, DW-<n>…]`. An id is covered when
@@ -1077,11 +1080,13 @@ Usage:
       ticket's text as a shell command, so the file is the issue BODY only — never comments, which anyone can
       post — and a file holding more than one `## Done when` section is refused (exit 2). A timeout kills the
       check's whole process group.
-  done_when.py close --ticket <ticket-file | -> --comment <file | ->
+  done_when.py close --ticket <ticket-file | -> --comment <file | -> [--key <key>]
       Checks a close comment against the ticket's ids. Under `**Delivered**` (the whole comment when it has no
       such line) every `DW-<n>` of the ticket is named by a line `DW-<n>[, DW-<m>…] [(<key>)] · <evidence>` —
-      one id, several ids, or an id with its key — where the evidence is a pointer (`delivered in <PR>`) or
-      `not delivered — <why>`. Prints `CLOSE: ok`, or exit 3 with `CLOSE: missing DW-<n>…` and one line per
+      one id, several ids, or an id with its key, with an optional `- [x]` box — where the evidence is
+      `not delivered — <why>` or a pointer evidence_check.py accepts (`delivered in #<n>`, a URL, a commit, a
+      `cmd` → `output`); a bare word after ` · ` is no evidence. Fenced lines are skipped. With `--key` a line
+      qualified with another ticket's key is ignored, as `coverage --key` does. Prints `CLOSE: ok`, or exit 3 with `CLOSE: missing DW-<n>…` and one line per
       `DW-<n>` line that carries no evidence after its ` · `.
 
 Exit codes: 0 ok (`coverage`: covered); 1 the ticket has no `DW-<n>` criteria (it predates the ids, including a

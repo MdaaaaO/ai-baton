@@ -15,7 +15,7 @@ Usage:
   done_when.py parse <ticket-file | ->
       One line per criterion: `DW-<n>`, `command` or `manual`, the check (a command is printed without its
       backticks), the criterion — tab-separated. Reads every `## Done when` section in the text (pass the body,
-      then the comments, oldest first, as `sizing.py` does). A command check that diffs against a branch ref or `HEAD`
+      then the comments, oldest first). A command check that diffs against a branch ref or `HEAD`
       instead of a pinned commit is named on stderr (`DW-<n> diffs against <ref>`); the exit code is unchanged.
   done_when.py coverage --ticket <ticket-file | -> --body <pr-body-file | -> [--key <key>]
       Prints exactly `DONE WHEN: covered` or `DONE WHEN: gap DW-<n>[, DW-<n>…]`. An id is covered when
@@ -36,11 +36,13 @@ Usage:
       ticket's text as a shell command, so the file is the issue BODY only — never comments, which anyone can
       post — and a file holding more than one `## Done when` section is refused (exit 2). A timeout kills the
       check's whole process group.
-  done_when.py close --ticket <ticket-file | -> --comment <file | ->
+  done_when.py close --ticket <ticket-file | -> --comment <file | -> [--key <key>]
       Checks a close comment against the ticket's ids. Under `**Delivered**` (the whole comment when it has no
       such line) every `DW-<n>` of the ticket is named by a line `DW-<n>[, DW-<m>…] [(<key>)] · <evidence>` —
-      one id, several ids, or an id with its key — where the evidence is a pointer (`delivered in <PR>`) or
-      `not delivered — <why>`. Prints `CLOSE: ok`, or exit 3 with `CLOSE: missing DW-<n>…` and one line per
+      one id, several ids, or an id with its key, with an optional `- [x]` box — where the evidence is
+      `not delivered — <why>` or a pointer evidence_check.py accepts (`delivered in #<n>`, a URL, a commit, a
+      `cmd` → `output`); a bare word after ` · ` is no evidence. Fenced lines are skipped. With `--key` a line
+      qualified with another ticket's key is ignored, as `coverage --key` does. Prints `CLOSE: ok`, or exit 3 with `CLOSE: missing DW-<n>…` and one line per
       `DW-<n>` line that carries no evidence after its ` · `.
 
 Exit codes: 0 ok (`coverage`: covered); 1 the ticket has no `DW-<n>` criteria (it predates the ids, including a
@@ -221,12 +223,33 @@ def coverage(crits: list[Criterion], body: str, key: str | None = None
 
 # ── close ────────────────────────────────────────────────────────────────────────────────────
 DELIVERED_RE = re.compile(r"^\s*\*\*Delivered\*\*")
-DW_LINE_RE = re.compile(r"^(?:[-*]\s+)?DW-\d+\b")
+DW_LINE_RE = re.compile(rf"^(?:[-*]\s+)?(?:{BOX}\s+)?DW-\d+\b")
+LEAD_RE = re.compile(rf"^(?:[-*]\s+)?(?:{BOX}\s+)?")
+NOT_DELIVERED_RE = re.compile(r"^not delivered\s+[—–-]\s+\S")
 
 
-def close_check(crits: list[Criterion], comment: str) -> tuple[list[str], list[str], list[str]]:
-    """(ids no line names, DW lines with no evidence, ids named that the ticket never defined)."""
-    lines = comment.splitlines()
+def _unfenced(text: str) -> list[str]:
+    out: list[str] = []
+    fence = 0
+    for line in text.splitlines():
+        stripped = line.strip()
+        if fence:
+            if re.fullmatch(rf"`{{{fence},}}", stripped):
+                fence = 0
+            continue
+        m = FENCE_RE.match(stripped)
+        if m:
+            fence = len(m.group(1))
+            continue
+        out.append(line)
+    return out
+
+
+def close_check(crits: list[Criterion], comment: str, key: str | None = None
+                ) -> tuple[list[str], list[str], list[str]]:
+    """(ids no line names, DW lines with no evidence, ids named that the ticket never defined). Fenced lines
+    are skipped; with `key`, a line qualified with another ticket's key is not this ticket's."""
+    lines = _unfenced(comment)
     for i, line in enumerate(lines):
         if DELIVERED_RE.match(line):
             lines = lines[i + 1:]
@@ -237,8 +260,11 @@ def close_check(crits: list[Criterion], comment: str) -> tuple[list[str], list[s
         t = line.strip()
         if not DW_LINE_RE.match(t):
             continue
+        t = LEAD_RE.sub("", t, count=1)
         m = IDS_LINE_RE.match(t)
-        if m is None:
+        if m is not None and key is not None and m.group("key") not in (None, key):
+            continue
+        if m is None or not (NOT_DELIVERED_RE.match(m.group("tail")) or ec.has_evidence(t)):
             bad.append(t[:80])
             continue
         named.update(ID_RE.findall(m.group("ids")))
@@ -302,6 +328,8 @@ def _main(argv: list[str]) -> int:
     p_close = sub.add_parser("close", help="check a close comment names every id with evidence")
     p_close.add_argument("--ticket", required=True, help="the ticket text, or - for stdin")
     p_close.add_argument("--comment", required=True, help="the close comment file, or - for stdin")
+    p_close.add_argument("--key", help="this ticket's key as the comment writes it: a line qualified with "
+                         "another key is ignored")
     p_probe = sub.add_parser("probe", help="run each command check and report passing/failing")
     p_probe.add_argument("--ticket", required=True,
                          help="the issue BODY only (never comments — they are anyone's text), or - for stdin")
@@ -325,7 +353,7 @@ def _main(argv: list[str]) -> int:
             print(probe(c, a.repo_dir, a.timeout))
         return 0
     if a.cmd == "close":
-        missing, bad, unknown = close_check(crits, fsutil.read_arg(a.comment))
+        missing, bad, unknown = close_check(crits, fsutil.read_arg(a.comment), a.key)
         for i in unknown:
             print(f"done_when: {i} is named but the ticket defines no such criterion", file=sys.stderr)
         for line in bad:
