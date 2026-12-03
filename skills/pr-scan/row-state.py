@@ -11,7 +11,8 @@ Precedence (first match wins), per row:
   2. kind == done, our APPROVE stands on this head        -> watching (you approved)
   3. kind == done, our REQUEST_CHANGES stands on it       -> watching (you requested changes)
   4. kind == done otherwise (a review the kit posted)     -> handled this tick
-  5. a `held` ledger entry on this exact head             -> needs_you (STOP)
+  5. a `held` ledger entry on this exact head             -> needs_you (STOP), or (body refused)
+      when every such entry carries `reason: body_refused` (the unattended COMMENT body was refused twice)
   5b. a `clean_pending` ledger entry on this head, nothing posted on it -> new (approve pending checks): the
       approve_on_clean gate refused only because required checks were still running; the next tick runs
       the gate again on the same head (sheet.json is bound to it), no new runner
@@ -95,7 +96,11 @@ def derive_state(row, ledger_rows):
         )
         label = f"handled (review #{review_id})" if review_id is not None else "handled"
         return "handled", SECTION_HANDLED, label
-    if any(e.get("status") == "held" for e in cur):
+    held = [e for e in cur if e.get("status") == "held"]
+    if held:
+        # a hold whose only cause is a refused review body (`reason: body_refused`, runner.md § 2) is no STOP finding
+        if all(e.get("reason") == "body_refused" for e in held):
+            return "needs_you", SECTION_NEEDS_YOU, "needs you (body refused)"
         return "needs_you", SECTION_NEEDS_YOU, "needs you (STOP)"
     if any(e.get("status") == "clean_pending" for e in cur) and not posted_cur:
         return "clean_pending", SECTION_NEW, "approve pending checks (retry gate)"

@@ -26,6 +26,7 @@ HEADS = {
     601: "a" * 40, 602: "b" * 40, 603: "c" * 40, 604: "d" * 40,
     605: "e" * 40, 606: "f" * 40, 607: "1" * 40, 608: "2" * 40,
     609: "3" * 40, 610: "4" * 40, 611: "5" * 40, 612: "6" * 40, 613: "7" * 40,
+    614: "8" * 40, 615: "c" * 39 + "d",
 }
 OLD_HEAD_607 = "0" * 40  # the head our prior review on #607 was posted against
 OLD_HEAD_608 = "9" * 40  # ditto for #608
@@ -49,10 +50,15 @@ QUEUE = [
     row(610, kind="follow_up", mine={"state": "CHANGES_REQUESTED", "review_id": 100010}),  # verdict + a reply
     row(611, kind="done", mine={"state": "COMMENTED", "review_id": 110011}),  # held, then reviewed on that head
     row(612, eligible=True),                     # approve_on_clean gate refused: checks still running (#776)
+    row(614),                                   # held on this head only because the body was refused
+    row(615),                                   # held for a STOP and for a refused body
     row(613, kind="done", mine={"state": "APPROVED", "review_id": 130013}),  # clean_pending, then the retry approved
 ]
 
 LEDGER = [
+    {"repo": REPO, "pr": 614, "head": HEADS[614], "status": "held", "reason": "body_refused", "ts": "2026-09-01T00:00:00Z"},
+    {"repo": REPO, "pr": 615, "head": HEADS[615], "status": "held", "reason": "body_refused", "ts": "2026-09-01T00:00:00Z"},
+    {"repo": REPO, "pr": 615, "head": HEADS[615], "status": "held", "ts": "2026-09-01T00:01:00Z"},
     {"repo": REPO, "pr": 602, "head": HEADS[602], "status": "held", "ts": "2026-09-01T00:00:00Z"},
     {"repo": REPO, "pr": 604, "head": HEADS[604], "status": "reviewed", "event": "REQUEST_CHANGES",
      "review_id": 400004, "ts": "2026-09-01T00:00:00Z"},
@@ -91,6 +97,8 @@ EXPECTED = {
     611: ("handled", "Handled this tick"),    # the review resolved the hold
     612: ("clean_pending", "New — not started"),  # the next tick runs the gate again on this head
     613: ("watching", "Watching"),            # the retry approved: clean_pending is history
+    614: ("needs_you", "Needs you"),
+    615: ("needs_you", "Needs you"),
 }
 
 
@@ -130,6 +138,12 @@ class RowStateSections(unittest.TestCase):
         self.assertEqual(by_pr[604]["state_label"], "watching (you requested changes)")
         self.assertEqual(by_pr[605]["state_label"], "watching (you approved)")
         self.assertEqual(by_pr[610]["state_label"], "needs you (author replied)")
+
+    def test_held_label_tells_a_refused_body_from_a_stop(self):
+        by_pr = {r["pr"]: r for r in self.run_row_state()}
+        self.assertEqual(by_pr[602]["state_label"], "needs you (STOP)")
+        self.assertEqual(by_pr[614]["state_label"], "needs you (body refused)")
+        self.assertEqual(by_pr[615]["state_label"], "needs you (STOP)")  # a STOP hold beside the refused body wins
 
     def test_clean_pending_row_says_it_retries_the_gate(self):
         by_pr = {r["pr"]: r for r in self.run_row_state()}
