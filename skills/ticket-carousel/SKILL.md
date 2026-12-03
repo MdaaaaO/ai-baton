@@ -2,10 +2,10 @@
 name: ticket-carousel
 description: "Turns candidates (a list, free text, or a repo/URL to mine) into tickets one at a time: draft, dedup, then ticket-open. Invoke when asked to turn a landscape read, retro or idea list into tickets."
 metadata:
-  version: "6"
+  version: "7"
   updated: "2026-12-02"
   reviewed: "2026-11-04"
-  facts: "tracker.kind"
+  facts: "tracker.kind,tracker.mcp_tools.edit"
 user-invocable: true
 ---
 
@@ -88,8 +88,9 @@ Once every card has an answer:
    link or add the line to.
 2. Each **Merge into #n** that adds scope edits the body of `#n` first: a dated checkbox line, `- [ ] <what the
    candidate added> (YYYY-MM-DD)`, under a `**Deltas (YYYY-MM-DD)**` block after the Plan, through
-   `python3 $BATON/context-db/bin/tracker_post.py edit <n> --repo <repo> --body-file <file>` (`ticket-update`,
-   "A delta that adds scope goes into the body"). The body is what the pickup probe and the verifier read. Then it posts exactly one
+   `python3 $BATON/context-db/bin/tracker_post.py edit <n> --repo <repo> --body-file <file>` (Jira: `tracker.mcp_tools.edit`, the
+   description field; `tracker_post.py edit` serves github only; `ticket-update`, "A delta that adds scope goes into
+   the body"). The body is the durable home that a pickup reads first. Then it posts exactly one
    comment on `#n`, in `ticket-update`'s DELTA grammar (a `**Win**` or `**Next**` line naming the change) —
    never a new issue.
 3. Each **Skip** creates nothing; keep the user's stated reason, if one was given, for the summary.
