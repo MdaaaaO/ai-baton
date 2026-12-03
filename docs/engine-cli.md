@@ -326,7 +326,7 @@ options:
 ## `tracker_post.py`
 
 ```text
-usage: tracker_post.py [-h] {check,guard,post,edit} ...
+usage: tracker_post.py [-h] {check,guard,post,tick,edit} ...
 
 tracker_post.py — the one checked path for a tracker write (#795): check the text, read the ticket first,
 skip a repeat, read an edit back.
@@ -343,6 +343,11 @@ skip a repeat, read an edit back.
         guard + check, then `SKIP duplicate <url>` when the login's last comment has the same body, else posts
         and prints the URL. `--for close` lets a closed ticket through, to post the outcome comment on a ticket a
         merged PR already closed; the duplicate skip still stops a second identical comment.
+  tick --repo <o/r> --pr <n> [--child <c>]
+        reads `Closes #<c>` from the PR's body (several: name one with --child; none: exit 5) and `Parent: #<p>`
+        from the child's body, ticks the parent's `- [ ] #<c>` line (word boundary: #12 never matches #123),
+        refuses when no open line matches (exit 5), reads the body back (exit 7 on a difference) and prints
+        `LAST CHILD` when no open box is left. It never closes the parent.
   edit <key> --repo <o/r> [--add-label L …] [--add-assignee A …] [--title T] [--body-file F]
         writes, reads back, exits 7 on a difference.
 
@@ -353,10 +358,10 @@ Exit codes, every command:
   claim, title mismatch) · 6 a gh read or write failed · 7 edit read-back differs (the write may have applied:
   read the ticket before retrying).
 
-guard, post and edit serve `tracker.kind` github; on another kind they exit 4 with `not applicable: <kind>`.
+guard, post, edit and tick serve `tracker.kind` github; on another kind they exit 4 with `not applicable: <kind>`.
 
 positional arguments:
-  {check,guard,post,edit}
+  {check,guard,post,tick,edit}
 
 options:
   -h, --help            show this help message and exit
@@ -1033,7 +1038,7 @@ options:
 ## `done_when.py`
 
 ```text
-usage: done_when.py [-h] {parse,coverage,probe} ...
+usage: done_when.py [-h] {parse,coverage,close,probe} ...
 
 done_when.py — a ticket's `## Done when` block as stable, checkable criteria, and which of them a PR body covers.
 
@@ -1072,16 +1077,23 @@ Usage:
       ticket's text as a shell command, so the file is the issue BODY only — never comments, which anyone can
       post — and a file holding more than one `## Done when` section is refused (exit 2). A timeout kills the
       check's whole process group.
+  done_when.py close --ticket <ticket-file | -> --comment <file | ->
+      Checks a close comment against the ticket's ids. Under `**Delivered**` (the whole comment when it has no
+      such line) every `DW-<n>` of the ticket is named by a line `DW-<n>[, DW-<m>…] [(<key>)] · <evidence>` —
+      one id, several ids, or an id with its key — where the evidence is a pointer (`delivered in <PR>`) or
+      `not delivered — <why>`. Prints `CLOSE: ok`, or exit 3 with `CLOSE: missing DW-<n>…` and one line per
+      `DW-<n>` line that carries no evidence after its ` · `.
 
 Exit codes: 0 ok (`coverage`: covered); 1 the ticket has no `DW-<n>` criteria (it predates the ids, including a
 `## Done when` block of plain checkboxes); 2 bad usage, an unreadable file, or a block that uses ids but is
 malformed (a `DW-<n>` line with no `· check:`, a plain checkbox beside id lines, a repeated id), or `probe` on a
-file with more than one `## Done when` section; 3 (`coverage` only) a gap. Stdlib only.
+file with more than one `## Done when` section; 3 (`coverage` only) a gap, or (`close`) an id the comment skips or a line with no evidence. Stdlib only.
 
 positional arguments:
-  {parse,coverage,probe}
+  {parse,coverage,close,probe}
     parse               list the ticket's criteria
     coverage            which criteria a PR body covers
+    close               check a close comment names every id with evidence
     probe               run each command check and report passing/failing
 
 options:
