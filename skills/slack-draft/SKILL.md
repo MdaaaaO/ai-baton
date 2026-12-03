@@ -46,8 +46,8 @@ the draft text as a prose question. The session only ever creates the draft; sen
 Record it through the ledger, then in the context doc's Session log (and the session file's pending list):
 `python3 $BATON/context-db/bin/drafts.py add --channel <id> [--thread <thread_ts>] --draft-id <id> --gist "<one line>"
 [--to <who> --about <ref>] [--key <epic key>] [--session <name>]` — the channel id, the `thread_ts` if any, the `draft_id`
-and a one-line gist of what it says. A second `add` for the same channel and thread prints `exists <first id>` and writes
-nothing. The gist is what §3 diffs against once it goes out. When §3 finds the outcome, `drafts.py close <draft_id>
+and a one-line gist of what it says. A second `add` for the same channel and thread prints `exists <first id>`, and an `add` of a `draft_id` that is already
+open prints `id <id> is already open in channel …`: both exit 0 and write nothing, and go in the Session log only. The gist is what §3 diffs against once it goes out. When §3 finds the outcome, `drafts.py close <draft_id>
 --outcome sent|sent-edited|gone`. When the create returned `attached_draft_exists`,
 or a new `draft_id` for a conversation that already had one, record that result too, in the Session log only (`add` refuses a
 second open draft for the conversation and keeps the first): those lines are the evidence that settles the slot rule.

@@ -272,8 +272,12 @@ class Chat(Case):
         (self.dir / "drafts.ndjson").write_text(
             '{"event": "open", "draft_id": "OLD1", "channel": "C1", "thread_ts": "1.2", "gist": "digest", "at": "2026-11-01T00:00:00Z"}\n',
             encoding="utf-8")
+        old = self.dir / "drafts.ndjson"
+        before = old.read_bytes()
         got = self.out("chat", KEY)
         self.assertIn("draft=OLD1 channel=C1 thread=1.2 at=2026-11-01T00:00:00Z", got)
+        self.assertEqual(old.read_bytes(), before, "chat is read-only: the old file is not renamed")
+        self.assertFalse((self.root / "state" / "drafts.ndjson").exists(), "chat writes no ledger")
 
     def test_draft_gone_needs_the_users_word(self):
         """DW-3: a chat read cannot show an unsent draft gone, so `normalize` refuses it without src=user."""

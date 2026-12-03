@@ -32,7 +32,7 @@ Usage:
                                            the two writers; both go through `context-db/bin/drafts.py` (the ledger `state/drafts.ndjson`), with the key. The main session runs them,
                                            the fork never does
 
-The read marks move with `mark` (to what the sweep read); the ACK stays with `swarm_msg.py ack`. Exit codes: 0 ok; 2 bad usage. Stdlib only.
+The read marks move with `mark` (to what the sweep read); the ACK stays with `swarm_msg.py ack`. Exit codes: 0 ok; 2 bad usage, or a draft ledger that cannot be read or written. Stdlib only.
 """
 from __future__ import annotations
 import argparse
@@ -208,7 +208,7 @@ def cmd_chat(a) -> int:
     if profile.get("systems.slack") is not True:
         print(CHAT_OFF)
         return 0
-    ds = drafts.open_drafts(a.key)
+    ds = drafts.open_drafts(a.key, migrate=False, merge_old=True)  # read-only: the fork never writes
     for d in ds:
         print(f'DRAFT-OPEN draft={d["draft_id"]} channel={d["channel"]} thread={d.get("thread") or "-"} at={d["created"]} "{one_line(d["gist"])}"')
     if not ds:

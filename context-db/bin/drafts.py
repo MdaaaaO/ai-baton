@@ -15,11 +15,15 @@ Usage:
   drafts.py close <draft-id> --outcome sent|sent-edited|gone [--key <key>]
       Records the outcome; `no change` when the draft is not open (or belongs to another key).
 
+`add` also refuses a draft id that is already open: it prints `id <id> is already open in channel <c> thread <t>`, exit 0,
+and writes nothing; like `exists`, it goes in the Session log only.
+
 Old swarm ledgers (`state/swarm/<key>/drafts.ndjson`, `thread_ts` / `at` fields) are imported into the ledger once, by the
-first `add`, `open` or `asked` that finds one (the old file is renamed `drafts.ndjson.imported`). A line that is not a record is
+first `add`, `close`, `open` or `asked` that finds one (the old file is renamed `drafts.ndjson.imported`, with a time suffix when
+that name is taken). `inbox.py chat`, the read-only fork's path, never imports: it reads a remaining old file in beside the ledger. A line that is not a record is
 skipped with a warning on stderr; to drop it, delete that line from the ledger file.
 
-Exit codes: 0 ok (also `none`, `NO-DRAFTS`, `no change`, `exists`); 2 bad usage, an empty --to/--about, or a ledger file that cannot be read or written. Stdlib only.
+Exit codes: 0 ok (also `none`, `NO-DRAFTS`, `no change`, `exists`); 2 bad usage, an empty --to/--about, or a ledger or old file that cannot be read (also not UTF-8) or written. Stdlib only.
 """
 from __future__ import annotations
 import argparse
@@ -57,7 +61,7 @@ def read_records() -> list[dict]:
     out = []
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError as e:
+    except (OSError, ValueError) as e:  # ValueError: UnicodeDecodeError, a file that is not UTF-8
         raise DraftsError(f"{path} is not readable: {e}") from e
     for n, raw in enumerate(text.split("\n"), 1):
         if not raw.strip():
@@ -74,41 +78,66 @@ def read_records() -> list[dict]:
     return out
 
 
-def import_old() -> None:
-    """One-time import of `state/swarm/<key>/drafts.ndjson` (the old per-key file: `thread_ts`, `at`) into the ledger."""
+def old_files() -> list:
     base = profile.context_root() / "state" / "swarm"
-    if not base.is_dir():
-        return
-    for old in sorted(base.glob("*/drafts.ndjson")):
-        key = old.parent.name
+    return sorted(base.glob("*/drafts.ndjson")) if base.is_dir() else []
+
+
+def old_records(old) -> list[dict]:
+    """The records of one old per-key file (`thread_ts`, `at`), in the ledger's shape; a bad line is skipped."""
+    try:
+        text = old.read_text(encoding="utf-8")
+    except (OSError, ValueError) as e:
+        raise DraftsError(f"{old} is not readable: {e}") from e
+    out = []
+    for raw in text.split("\n"):
+        try:
+            r = json.loads(raw) if raw.strip() else None
+        except ValueError:
+            r = None
+        if not isinstance(r, dict) or not r.get("draft_id"):
+            continue
+        if r.get("event") == "open":
+            out.append({"event": "open", "draft_id": r["draft_id"], "channel": r.get("channel", ""),
+                        "thread": r.get("thread_ts") or "", "gist": r.get("gist", ""), "to": "", "about": "",
+                        "key": old.parent.name, "session": "", "created": r.get("at", ""), "outcome": None})
+        elif r.get("event") == "close":
+            out.append({"event": "close", "draft_id": r["draft_id"], "outcome": r.get("outcome"), "at": r.get("at", "")})
+    return out
+
+
+def import_old() -> None:
+    """One-time import of the old per-key files into the ledger; the old file is then renamed `drafts.ndjson.imported`
+    (a timestamp is added to that name when one exists). Writes: only the main session's commands call it."""
+    for old in old_files():
         with fsutil.locked(str(ledger_path())):
             if not old.is_file():
                 continue
-            recs = []
-            for raw in old.read_text(encoding="utf-8").split("\n"):
-                try:
-                    r = json.loads(raw) if raw.strip() else None
-                except ValueError:
-                    r = None
-                if isinstance(r, dict):
-                    recs.append(r)
             known = {r.get("draft_id") for r in read_records() if r.get("event") == "open"}
-            for r in recs:
-                if r.get("event") == "open" and r.get("draft_id") and r["draft_id"] not in known:
-                    _append({"event": "open", "draft_id": r["draft_id"], "channel": r.get("channel", ""),
-                             "thread": r.get("thread_ts") or "", "gist": r.get("gist", ""), "to": "", "about": "",
-                             "key": key, "session": "", "created": r.get("at", ""), "outcome": None})
-                elif r.get("event") == "close" and r.get("draft_id"):
-                    _append({"event": "close", "draft_id": r["draft_id"], "outcome": r.get("outcome"), "at": r.get("at", "")})
-            old.rename(old.with_name("drafts.ndjson.imported"))
+            for r in old_records(old):
+                if r["event"] == "open" and r["draft_id"] in known:
+                    continue
+                _append(r)
+            target = old.with_name("drafts.ndjson.imported")
+            if target.exists():
+                target = old.with_name(f"drafts.ndjson.imported.{swarm.now_iso().replace(':', '')}")
+            old.rename(target)
 
 
-def drafts(migrate: bool = True) -> list[dict]:
-    """Every draft, in creation order, with `outcome` None while it is open."""
+def drafts(migrate: bool = True, merge_old: bool = False) -> list[dict]:
+    """Every draft, in creation order, with `outcome` None while it is open. `migrate` imports the old per-key files
+    first (a write); `merge_old` only reads them in beside the ledger, writing nothing (the read-only `chat` path)."""
     if migrate:
         import_old()
+    recs = read_records()
+    if merge_old and not migrate:
+        known = {r.get("draft_id") for r in recs if r.get("event") == "open"}
+        for old in old_files():
+            extra = old_records(old)
+            ids = {r["draft_id"] for r in extra if r["event"] == "open"} - known
+            recs += [r for r in extra if r["draft_id"] in ids]
     by_id: dict[str, dict] = {}
-    for r in read_records():
+    for r in recs:
         if r.get("event") == "open" and r.get("draft_id"):
             by_id[r["draft_id"]] = {**r, "outcome": None}
         elif r.get("event") == "close" and r.get("draft_id") in by_id:
@@ -116,8 +145,8 @@ def drafts(migrate: bool = True) -> list[dict]:
     return list(by_id.values())
 
 
-def open_drafts(key: str | None = None, migrate: bool = True) -> list[dict]:
-    return [d for d in drafts(migrate) if d["outcome"] is None and (key is None or d.get("key") == key)]
+def open_drafts(key: str | None = None, migrate: bool = True, merge_old: bool = False) -> list[dict]:
+    return [d for d in drafts(migrate, merge_old) if d["outcome"] is None and (key is None or d.get("key") == key)]
 
 
 def line(d: dict) -> str:
@@ -129,8 +158,17 @@ def line(d: dict) -> str:
 
 def _append(rec: dict) -> None:
     path = ledger_path()
+    lead = ""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            if f.tell():
+                f.seek(-1, os.SEEK_END)
+                lead = "" if f.read(1) == b"\n" else "\n"  # a torn last line: the new record starts on its own line
+    except FileNotFoundError:
+        pass
     with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        f.write(lead + json.dumps(rec, ensure_ascii=False) + "\n")
 
 
 def add(channel: str, thread: str | None, draft_id: str, gist: str, to: str = "", about: str = "",

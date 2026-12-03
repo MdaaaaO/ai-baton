@@ -98,6 +98,38 @@ class Ledger(Case):
         self.assertIn("skipped", p.stderr)
         self.assertIn("draft=D1", p.stdout)
 
+    def test_a_torn_last_line_does_not_swallow_the_next_record(self):
+        d = Path(self.env["CONTEXT_ROOT"]) / "state"
+        d.mkdir()
+        (d / "drafts.ndjson").write_bytes(b"not json")
+        self.assertIn("recorded", self.add("D1", "C1"))
+        self.assertIn("draft=D1", self.run_cli("open").stdout)
+        self.assertIn("exists D1", self.add("D2", "C1"))
+
+    def test_a_non_utf8_ledger_is_exit_2_not_a_traceback(self):
+        d = Path(self.env["CONTEXT_ROOT"]) / "state"
+        d.mkdir()
+        (d / "drafts.ndjson").write_bytes(b"\xff\xfe\n")
+        p = self.run_cli("open")
+        self.assertEqual(p.returncode, 2)
+        self.assertNotIn("Traceback", p.stderr)
+        old = Path(self.env["CONTEXT_ROOT"]) / "state" / "swarm" / "k1"
+        old.mkdir(parents=True)
+        (d / "drafts.ndjson").unlink()
+        (old / "drafts.ndjson").write_bytes(b"\xff\xfe\n")
+        p = self.run_cli("open")
+        self.assertEqual(p.returncode, 2)
+        self.assertNotIn("Traceback", p.stderr)
+
+    def test_an_existing_imported_backup_is_kept(self):
+        old = Path(self.env["CONTEXT_ROOT"]) / "state" / "swarm" / "k1"
+        old.mkdir(parents=True)
+        (old / "drafts.ndjson.imported").write_text("first backup\n", encoding="utf-8")
+        (old / "drafts.ndjson").write_text('{"event":"open","draft_id":"O1","channel":"C9","gist":"g","at":"t"}\n', encoding="utf-8")
+        self.out("open")
+        self.assertEqual((old / "drafts.ndjson.imported").read_text(encoding="utf-8"), "first backup\n")
+        self.assertEqual(len(list(old.glob("drafts.ndjson.imported.*"))), 1)
+
     def test_an_old_swarm_ledger_is_imported_once(self):
         old = Path(self.env["CONTEXT_ROOT"]) / "state" / "swarm" / "k1"
         old.mkdir(parents=True)
