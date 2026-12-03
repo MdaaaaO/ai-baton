@@ -2,8 +2,8 @@
 name: pr-event-brief
 description: "Forked triage of one pr-watch event: reads reviews, threads, checks and mergeability; returns a ≤10-line brief with one ACTION. Invoke when a pr-watch Monitor emits an actionable event line."
 metadata:
-  version: "18"
-  updated: "2026-11-04"
+  version: "19"
+  updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "github.review_bot"
 argument-hint: <owner/repo> <pr_number> "<event line>"
@@ -55,9 +55,9 @@ re-request or merge anything — the main session does that.
    ```
    gh api graphql -f query='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewDecision reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved comments(first:1){nodes{databaseId author{__typename login} body}} last:comments(last:1){nodes{author{login} createdAt}}}}}}}' -F o=<owner> -F r=<repo> -F n=$pr
    ```
-   Thread count, and for up to 5 unresolved ones `<databaseId> by <login>: <≤12 words>`; `last` is the thread's
-   newest comment — ours, when its `author.login` is own (step 4's resolution), with the `createdAt` the WAIT
-   rule compares against the opener's `submitted_at`. When step 2 landed
+   Thread count, and for up to 5 unresolved ones `<databaseId> by <login>: <≤12 words>`, followed by `(ours last)`
+   when the `last` comment's `author.login` is own (step 4's resolution); `last` is the thread's
+   newest comment, with the `createdAt` the WAIT rule compares against the opener's `submitted_at`. When step 2 landed
    on "Bot configured and resolved" (a login to compare against), capture the author of each unresolved
    thread to check if any are bot-authored: a thread is bot-authored when its `author.login` matches that
    login either exactly or after adding/stripping a trailing `[bot]` (REST logins for an App bot are
@@ -68,7 +68,8 @@ re-request or merge anything — the main session does that.
    here on a GraphQL cursor rather than a REST offset): if `pageInfo.hasNextPage` comes back true, the
    count is a floor, not a total — say `≥N threads (more exist, unread)` rather than reporting it as
    complete.
-4. `repos/$repo/issues/$pr/comments` — human comments newer than the event, if any (`$WORKSPACE_GITHUB_LOGIN`
+4. `repos/$repo/issues/$pr/comments` — top-level comments by a person (not own, not a bot) that have no answer: no
+   later comment by own login. These are the `COMMENTS:` line. Also human comments newer than the event, if any (`$WORKSPACE_GITHUB_LOGIN`
    = own, skip; if it is unset in this fork's shell — it is a `settings.local.json` value the watcher's
    shell has, not necessarily exported here — resolve it via `gh api user --jq .login` instead of assuming
    it is exported).
@@ -91,10 +92,11 @@ re-request or merge anything — the main session does that.
 PR $pr $repo · head <sha7> · <mergeable_state> · checks <green | N not green: names>
 EVENT: <the event line, trimmed>
 BOT: <n/a | 🟢/🟡/🔴 "<clause>" on <sha7> | none on this head | stale (on <sha7>) | run without Assessment | unverified (event says: …)>
-THREADS: <k unresolved> — <id by login: gist> ; …
+THREADS: <k unresolved> — <id by login: gist [(ours last)]> ; …
+COMMENTS: <id by login: gist ; …> | none   (a person's top-level comments with no answer)
 HUMANS: <login STATE, …> | none
 DIAGRAMS: <OK | DRIFT | NO MARKER>
-ACTION: <REPLY+RESOLVE | FIX+PUSH | RE-REQUEST-BOT | UPDATE-BRANCH | MERGE | WAIT(<who/what>) | INVESTIGATE-CHECK | REDRAW>
+ACTION: <REPLY+RESOLVE | FIX+PUSH | RE-REQUEST-BOT | UPDATE-BRANCH | REPLY | MERGE | WAIT(<who/what>) | INVESTIGATE-CHECK | REDRAW>
 WHY: <one sentence, the single decisive fact>
 ```
 
@@ -112,7 +114,9 @@ The main session performs `ACTION` directly only when standing go already covers
 Pick one ACTION: `RE-REQUEST-BOT` when a bot is configured, the head has no Assessment, **and** no
 unresolved thread is bot-authored (when a bot-authored thread is open, this rule does not fire — the
 existing FIX+PUSH / REPLY+RESOLVE rules below decide instead, exactly as they would for a human thread);
-`REPLY+RESOLVE` when unresolved threads are the only gate; `UPDATE-BRANCH` when `mergeable_state` is `behind`; `MERGE`
+`REPLY+RESOLVE` when unresolved threads are the only gate, never for a thread marked `(ours last)` whose opener has not
+approved since (the `WAIT` rule below decides it: that thread is `WAIT(<opener>)`, a second reply is not the action);
+`REPLY` when `COMMENTS:` lists an unanswered top-level comment and no gate above is the more urgent one; `UPDATE-BRANCH` when `mergeable_state` is `behind`; `MERGE`
 when `reviewDecision` APPROVED + zero unresolved threads + `clean`, **and** (bot configured: 🟢 on the
 head) or (`BOT: n/a`: no bot condition at all); `WAIT(<login>)` when a
 named human must act — not when that human already approved after our reply (their APPROVED `submitted_at`

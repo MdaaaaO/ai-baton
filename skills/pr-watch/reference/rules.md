@@ -22,6 +22,14 @@
 - Do not watch PRs another session owns — one watcher per PR *across sessions*. Within your own session
   that is still one **process** for several PRs (the multi-PR form), not one Monitor each.
 
+## Replies
+
+`reply.sh <o/r> <pr> <thread-id> <file> [--resolve] [--again]` posts a reply on your own PR and enforces these three rules.
+
+1. **In the thread, short.** Reply in the review thread, never as a new top-level comment. A fix is exactly `Fixed in <sha7>.`; anything else is an answer of two sentences at most (60 words; the script refuses more). Never restate the diff (no diff fence).
+2. **Never twice in a row.** When the thread's last comment is ours, do not reply again until someone answers; `reply.sh` refuses it unless `--again`. The brief marks such a thread `(ours last)`.
+3. **The footer closes it.** The script appends the session footer as the last line and runs `public-text-check` (the rule above) on the final text before posting; it prints the reply's URL. `--resolve` only where the resolve rule above allows it.
+
 Source of truth for the scripts: this directory — whichever session improves them copies the change back here (no master session since 2026-09-12).
 
 ## pr-merge.sh phases
