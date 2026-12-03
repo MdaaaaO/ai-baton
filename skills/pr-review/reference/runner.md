@@ -138,7 +138,7 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
 2. **Decide from the sheet.** Read `$CTX/triage.json` (exactly as in the interactive path) for a STOP
    finding (`scope.md` § Classify):
    - **No STOP** → build `$CTX/request.json` with `event: "COMMENT"` (body per `review-writing.md` § Body:
-     empty when every finding is anchored, else one decision line or the unanchored findings only — no overview, no numbered findings, no FF pointers), preview with `submit-review.sh preview`, then submit
+     the one-line scope line "Checked: <what>, <axis>." with no finding at all (an empty COMMENT is refused), empty when every finding is anchored, else one decision line or the unanchored findings only — no overview, no numbered findings, no FF pointers), preview with `submit-review.sh preview`, then submit
      with `submit-review.sh submit … --auto-comment --confirm <digest>` — no `AskUserQuestion`, that is
      the "no hand-off" this path exists for. The script re-runs its own gate at submit time (event must
      be `COMMENT`, `auto_comment.mode` must be `live`, the live PR author must not be the login unless
@@ -163,7 +163,7 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
      this head (via `ledger-append.sh`, the same append path `shadow_comment` uses — see its exit codes
      above) so the next tick does not spawn a runner on the same head again, then the row stays an ordinary queue row
      for the next interactive `pr-review` walk. `comment` — post the COMMENT review
-     anyway, the STOP finding included in the body as a flagged item (still never APPROVE/REQUEST_CHANGES
+     anyway, the STOP finding inline plus one decision line "Blocking: <X>." as the body (rule 2, `review-writing.md` § Body; still never APPROVE/REQUEST_CHANGES
      — the event is always `COMMENT` on this path, whatever `on_stop` says). `request_changes` is
      accepted as a config value but **not implemented**: no standing owner decision authorises an
      unattended REQUEST_CHANGES post (`scope.md` "APPROVE is never inferred"), so the runner always falls

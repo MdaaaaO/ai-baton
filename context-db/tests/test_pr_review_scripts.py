@@ -495,8 +495,8 @@ exec "{real}" "$@"
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
 class BodyRule(unittest.TestCase):
     """#777: review-writing.md § Body, enforced by submit-review.sh — the `--auto` approve is a scope line only
-    (exit 2 on an inline comment, a long body or "auto"/"bot" wording) and `preview` warns on a body over 150
-    characters beside inline comments."""
+    (exit 2 on an inline comment, a long body or attribution wording), `preview` warns on a body over about 300
+    characters beside inline comments or "Not checked" next to a CI word, and every path refuses "Checked and fine"."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="kit-bodyrule-test."))
@@ -546,29 +546,70 @@ class BodyRule(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("300 characters", r.stderr)
 
-    def test_auto_refuses_auto_and_bot_wording(self):
-        for word in ("auto-approved by the bot", "Checked by a Bot."):
+    def test_auto_refuses_attribution_wording(self):
+        for word in ("auto-approved by the bot", "Checked by a Bot.", "Automated check: docs only."):
             r = self.run_submit({"event": "APPROVE", "body": word, "comments": []}, "--auto")
             self.assertEqual(r.returncode, 2, word + r.stdout + r.stderr)
-            self.assertIn("wording", r.stderr)
+            self.assertIn("attribution wording", r.stderr)
 
-    def test_auto_does_not_refuse_a_three_line_scope_body_on_shape(self):
-        r = self.run_submit({"event": "APPROVE", "body": "Checked: docs only,\nlinks resolve.", "comments": []}, "--auto")
-        self.assertNotIn("--auto refuses the request", r.stderr)
+    def test_auto_keeps_a_scope_line_that_names_an_auto_or_bot_path(self):
+        for body in ("Checked: auto-changelog 2.4.0 to 2.4.1, patch bump, lockfile consistent.",
+                     "Checked: docs/bot/README.md typo fix only."):
+            r = self.run_submit({"event": "APPROVE", "body": body, "comments": []}, "--auto")
+            self.assertNotIn("--auto refuses the request", r.stderr, body)
 
-    def test_preview_warns_on_a_long_body_beside_inline_comments(self):
+    def test_auto_edges_three_lines_and_300_characters_pass_the_shape_check(self):
+        for body in ("a\nb\nc", "x" * 300):
+            r = self.run_submit({"event": "APPROVE", "body": body, "comments": []}, "--auto")
+            self.assertNotIn("--auto refuses the request", r.stderr, repr(body[:10]))
+
+    def test_auto_edges_four_lines_and_301_characters_exit_2(self):
+        for body, part in (("a\nb\nc\nd", "over 3 lines"), ("x" * 301, "300 characters")):
+            r = self.run_submit({"event": "APPROVE", "body": body, "comments": []}, "--auto")
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn(part, r.stderr)
+
+    def test_preview_warns_on_a_body_over_300_characters_beside_inline_comments(self):
         comments = [{"path": "a.txt", "line": 1, "body": "why?"}]
-        r = self.run_submit({"event": "COMMENT", "body": "x" * 151, "comments": comments})
+        r = self.run_submit({"event": "COMMENT", "body": "x" * 301, "comments": comments})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("warning: body is 151 characters", r.stderr)
+        self.assertIn("warning: a body of 301 characters", r.stderr)
         self.assertIn("review-writing.md", r.stderr)
+        r = self.run_submit({"event": "COMMENT", "body": "x" * 300, "comments": comments})
+        self.assertNotIn("warning:", r.stderr)
+
+    def test_preview_warns_on_not_checked_next_to_a_ci_word(self):
+        comments = [{"path": "a.txt", "line": 1, "body": "why?"}]
+        for body in ("Not checked: CI is still pending.", "The build is red. Not checked."):
+            r = self.run_submit({"event": "COMMENT", "body": body, "comments": comments})
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('"Not checked" next to a CI word', r.stderr)
+        r = self.run_submit({"event": "COMMENT", "body": "Not checked: grants on prod.", "comments": comments})
+        self.assertNotIn("warning:", r.stderr)
 
     def test_preview_is_quiet_for_an_empty_body_and_for_a_body_without_comments(self):
         r = self.run_submit({"event": "COMMENT", "body": "", "comments": [{"path": "a.txt", "line": 1, "body": "why?"}]})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertNotIn("warning: body", r.stderr)
+        self.assertNotIn("warning:", r.stderr)
         r = self.run_submit({"event": "COMMENT", "body": "x" * 400, "comments": []})
-        self.assertNotIn("warning: body", r.stderr)
+        self.assertNotIn("warning:", r.stderr)
+
+    def test_a_plain_preview_refuses_checked_and_fine_in_the_body_only(self):
+        r = self.run_submit({"event": "COMMENT", "body": "Checked and fine: the schema.",
+                             "comments": [{"path": "a.txt", "line": 1, "body": "why?"}]})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("review-writing.md", r.stderr)
+        r = self.run_submit({"event": "COMMENT", "body": "",
+                             "comments": [{"path": "a.txt", "line": 1, "body": 'the old text said "Checked and fine" here; why?'}]})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_plain_submit_refuses_checked_and_fine(self):
+        req = self.tmp / "req2.json"
+        req.write_text(json.dumps({"event": "COMMENT", "body": "checked AND fine", "comments": [{"path": "a.txt", "line": 1, "body": "q?"}]}))
+        r = subprocess.run(["bash", str(SUBMIT), "submit", "--repo", REPO, "--pr", PR, "--head", HEAD, "--request", str(req),
+                            "--confirm", "0" * 64], env=self.env(), capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("review-writing.md", r.stderr)
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")

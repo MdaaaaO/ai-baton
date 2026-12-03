@@ -2,7 +2,7 @@
 name: review-runner
 description: "Opus worker for pr-review steps 1-4 plus the modelling-PR checks: writes $CTX/triage.json, returns only the overview block. Use when pr-review spawns a per-PR runner; never posts. Trivial-PR --auto goes to auto-runner."
 metadata:
-  version: "23"
+  version: "24"
   updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "tracker.mcp_tools.search"
@@ -54,7 +54,7 @@ lookup (step 2) is tracker enrichment, not a repo read.
    threads: no new findings unless the user asked; the walk is about replies).
    `threads_complete: false` → GraphQL thread state was unavailable: review, and say in `NOTE:` "threads
    incomplete — no replies or resolves". Check `humans`, `bot_assessment`, `checks.not_green`: a PR a human
-   already approved with green checks gets a lighter touch (nits → body, or drop) — say so in `NOTE:`.
+   already approved with green checks gets a lighter touch (drop nits per the NIT floor, `review-writing.md` § Body) — say so in `NOTE:`.
    Also `python3 $BATON/skills/pr-open/diagram-plan.py --pr <owner/repo> <pr> --json` (its own `gh` reads,
    same budget as this script's — not a new live-read exception) for the questions this PR's facets raise;
    keep the plan for step 6's Explainability check and `WBD:` line.
@@ -86,7 +86,7 @@ lookup (step 2) is tracker enrichment, not a repo read.
    Severity: **STOP** wrong output / data loss / security / contract break for a known consumer, needs
    re-runnable evidence · **WARN** likely defect or missing verification, phrased as a question when
    circumstantial · **NIT** style/naming, posted with `nit:`. Proportionality: ≤ 3 inline comments on a
-   20-line PR (merge the rest into the body); out-of-diff bugs are fast-follows `FF1…`, not blockers; one
+   20-line PR (merge the rest into fewer inline comments, `scope.md` § Proportionality); out-of-diff bugs are fast-follows `FF1…`, not blockers; one
    instance per pattern; no finding without evidence.
    **`--deep`** (only when the prompt says so): first run the security-surface gate —
    `python3 $BATON/skills/pr-review/scripts/security-surface.py $CTX` (no model call; reads `bundle.json`

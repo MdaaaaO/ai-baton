@@ -25,8 +25,8 @@ substitute. Order: STOP → WARN → NIT, file order within a severity. PR and t
 (`tracker.url_template`); numbers in the table, not prose. The runner has already written the sheet to
 `$CTX/triage.json` (`[{n, sev, class, path, line, side, finding, evidence, comment, decision:null}]`) — print the
 overview from that file, never from the diff. The loop survives a compaction only if the decisions land in that
-file after every batch. A PR a human already approved with green checks gets a lighter touch (nits → body, or
-skip; ask the user).
+file after every batch. A PR a human already approved with green checks gets a lighter touch (drop nits per the NIT floor;
+in the body only on an interactive APPROVE under thread resolution, `review-writing.md` § Body rule 10).
 
 **5b. The loop** — `AskUserQuestion`, 4 findings per call, sheet order:
 - `header`: `"#<n> <sev>"` (≤ 12 chars; a revision becomes `"#<n> v2 <sev>"`).

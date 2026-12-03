@@ -9,17 +9,18 @@
 
 ## Body
 The body repeats nothing the inline comments and GitHub already show. The rule, in order:
-1. **Empty** when every finding is anchored and the event is COMMENT. `submit-review.sh` adds the invisible snapshot marker and allows an empty body when inline comments exist. The one exception: the one-line COMMENT that a permanent gate refusal posts (`runner.md` § 2a).
+1. **Empty** when every finding is anchored and the event is COMMENT. `submit-review.sh` adds the invisible snapshot marker and allows an empty body when inline comments exist. With no finding at all the body is the one-line scope line ("Checked: <what>, <axis>."), because `submit-review.sh` refuses an empty COMMENT with no inline comment. The same line is the one-line COMMENT that a permanent gate refusal posts (`runner.md` § 2a).
 2. **One line** only when it carries a decision the inline comments do not ("Blocking: X."). On APPROVE, the scope line ("Checked: <what>, <axis>."), never a blanket "LGTM".
 3. **Findings in the body** only when they have no anchor.
 4. **"Not checked"** only for a risk the author must own. Never pending or red CI.
 5. **Fast follows** only with a ticket link or a `suggestion:` inline; else keep them in `ff.json`.
-6. **Never post "Checked and fine"** (or a verdict paragraph, an overview, numbered findings of anchored items). The trail of what was verified stays in the ledger and the KB. `submit-review.sh --auto-comment` and `--auto` refuse it.
+6. **Never post "Checked and fine"** (or a verdict paragraph, an overview, numbered findings of anchored items). The trail of what was verified stays in the ledger and the KB. Every `submit-review.sh` path (preview and submit, any flag) refuses a body that says it.
 7. **Inline comments**: soft cap of about 350 characters.
 8. **No repeats of a bot.** Do not post a point that the configured review bot (`github.review_bot`) or another bot already raised on the same head.
 9. **NIT floor.** Post a NIT only when it is cheap to fix and misleading as it stands (a wrong message, a stale doc line). Drop style and intended-behavior NITs.
+10. **NIT under thread resolution** (interactive APPROVE only). When the base ruleset has `required_review_thread_resolution: true`, put the NIT in the body, not inline: an inline comment opens a thread, and that thread blocks the merge the APPROVE gives. The unattended path never does this: its clean gate refuses any finding and any inline comment.
 
-`submit-review.sh preview` warns when a body over 150 characters rides with inline comments. Under `--auto` (the trivial-PR approve) it refuses an inline comment, a body over 3 lines or 300 characters, and "auto"/"bot" wording.
+`submit-review.sh preview` warns on a body over about 300 characters beside inline comments and on "Not checked" next to a CI word (ci, check, test, build, pipeline); under `--auto-comment` both are refusals (exit 2). Under `--auto` (the trivial-PR approve) it refuses an inline comment, a body over 3 lines or 300 characters, and attribution wording (auto-approved, automated, by a bot).
 
 The snapshot marker (an HTML comment, invisible when rendered) is appended by `submit-review.sh`; do not add it yourself. **No footer, no AI-attribution line of any kind** — owner decision (2026-09-19): it only wastes the reader’s attention and the author’s bot tokens. The review reads as the user’s own.
 
