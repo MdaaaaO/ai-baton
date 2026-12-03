@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pr-scan.sh [--days N] [--limit N] [--repo owner/name]... [--quiet]
+# pr-scan.sh [--days N] [--limit N] [--repo owner/name]... [--quiet] [--brief [--mark]]
 # pr-scan.sh --mark-only --run <dir>
 # --limit N caps how many candidates get enriched (the 3 per-candidate gh calls below), not how many
 # rows are shown or counted new — `max_rows` in config.json trims the table itself.
@@ -18,6 +18,16 @@
 # (`skills/pr-scan/SKILL.md` § Answer carries the trailer's exact shape). A run dir marks at most once: a
 # `.marked` stamp beside `queue.json` makes a second `--mark-only --run` on the same run a safe no-op, not a
 # double append.
+#
+# `--brief` renders the brief itself (`brief.py`: the five sections of `SKILL.md` § Answer, or the single word
+# `NO-OP` when new=0 and pending_auto=0) on stdout instead of the table; the summary line then goes to stderr. It
+# writes `brief.md` and `printed.json` (the rows the tables printed, `[]` on NO-OP) into the run dir. `--brief
+# --mark` then marks exactly those printed rows itself and drops the MARK trailer: that is the unattended
+# Monitor path (`pr-scan-monitor.sh`), where no model reads the run before it is marked. `--mark-only --run`
+# marks a run's `printed.json` when the run has one, else the shown rows of its `queue.json`.
+# Exits: 0 clean; 1 a gh call failed after its retry (errors=); 2 usage/config; 3 another sweep holds the lock
+# (`--brief` still prints NO-OP); 4 the ledger is not valid JSONL; 5 (--mark-only) no finished run;
+# 6 (--brief) brief.py could not render; 7 (--brief --mark) the brief printed but the mark failed.
 #
 # kind: new = never reviewed by us; re_review = we reviewed an older head; follow_up = same head we reviewed,
 # but a thread WE opened has a reply we have not answered (last comment not ours). Our own open-but-unanswered
@@ -61,16 +71,48 @@ ROW_STATE=$(dirname "$0")/row-state.py
 eval "$(python3 "$KIT/context-db/bin/kit_profile.py" gh-env)"  # github.sandbox_token_prefix, if any
 REPOS=()
 while IFS= read -r _repo; do REPOS+=("$_repo"); done < <(jq -r '.sweep_repos[]' "$CFG")  # a loop, not a bash-4-only array builtin — macOS ships bash 3.2
-MARK_ONLY=0; QUIET=0; MARK_RUN=""; REPO_OVERRIDE=()
+MARK_ONLY=0; QUIET=0; MARK_RUN=""; REPO_OVERRIDE=(); BRIEF=0; MARK=0
 while [ $# -gt 0 ]; do case $1 in
   --days) DAYS=$2; shift 2;; --limit) CAP=$2; shift 2;; --repo) REPO_OVERRIDE+=("$2"); shift 2;;
   --mark-only) MARK_ONLY=1; shift;; --run) MARK_RUN=$2; shift 2;; --quiet) QUIET=1; shift;;
-  *) echo "usage: pr-scan.sh [--days N] [--limit N] [--repo o/r]... [--quiet] | pr-scan.sh --mark-only --run <dir>" >&2; exit 2;; esac; done
+  --brief) BRIEF=1; QUIET=1; shift;; --mark) MARK=1; shift;;
+  *) echo "usage: pr-scan.sh [--days N] [--limit N] [--repo o/r]... [--quiet] [--brief [--mark]] | pr-scan.sh --mark-only --run <dir>" >&2; exit 2;; esac; done
 [ ${#REPO_OVERRIDE[@]} -gt 0 ] && REPOS=("${REPO_OVERRIDE[@]}")
+[ "$MARK" = 1 ] && [ "$BRIEF" = 0 ] && { echo "pr-scan: --mark only goes with --brief (it marks the rows the brief printed)" >&2; exit 2; }
+[ "$BRIEF" = 1 ] && [ "$MARK_ONLY" = 1 ] && { echo "pr-scan: --brief sweeps; --mark-only never does — pick one" >&2; exit 2; }
+
+# mark_run <dir> — append `surfaced` ledger rows for the run's unsurfaced printed rows: `printed.json` when the
+# run has one (a `--brief` run: exactly the rows its tables printed), else the shown rows `.[:max_rows]` of
+# `queue.json`. No gh call. A run dir marks at most once (`.marked`, claim_owner = the exclusive create with_lock
+# uses): a second call — a re-armed loop tick firing twice, a retry after success — is a no-op, not a double
+# append. Returns 0 marked / nothing to mark / already marked, 5 unreadable rows, else ledger-append.sh's code.
+mark_run(){
+  local dir=$1 file=$1/queue.json pick='.[:$m][]' rows ts rc
+  [ -f "$dir/printed.json" ] && { file=$dir/printed.json; pick='.[]'; }
+  if ! claim_owner "$dir/.marked"; then
+    [ "$QUIET" = 1 ] || echo "pr-scan --mark-only: $dir already marked"
+    return 0
+  fi
+  ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  rows=$(jq -c --arg ts "$ts" --argjson m "$MAXROWS" "$pick"' | select(.surfaced|not) | {repo, pr, head, status:"surfaced", ts:$ts, src, kind, auto:(.auto.eligible // false)}' "$file") \
+    || { echo "pr-scan --mark-only: could not render the surfaced rows from $dir" >&2; rm -f "$dir/.marked"; return 5; }
+  if [ -z "$rows" ]; then
+    [ "$QUIET" = 1 ] || echo "pr-scan --mark-only: nothing new to mark"
+    return 0
+  fi
+  printf '%s\n' "$rows" | bash "$LEDGER_APPEND" "$LEDGER"; rc=$?
+  if [ "$rc" != 0 ]; then
+    rm -f "$dir/.marked"   # the append failed — a retry must be allowed to try again, not read as "already marked"
+    echo "pr-scan --mark-only: ledger-append.sh failed (rc=$rc) — see its stderr above" >&2
+  else
+    [ "$QUIET" = 1 ] || echo "pr-scan --mark-only: marked $(wc -l <<<"$rows" | tr -d ' ') row(s)"
+  fi
+  return "$rc"
+}
 
 if [ "$MARK_ONLY" = 1 ]; then
   # the main session's step (never the forked, read-only sweep — skills/pr-scan/SKILL.md § Steps/Answer):
-  # mark the NAMED run's shown-but-unsurfaced rows, from its queue.json alone — no gh call. --run is
+  # mark the NAMED run's printed (else shown) but unsurfaced rows, from its own files alone — no gh call. --run is
   # required (no `latest` fallback): a sweep started after the brief was shown but before this runs must
   # never mark rows the user never saw.
   [ -n "$MARK_RUN" ] || { echo "pr-scan --mark-only: --run <dir> is required (the exact run dir the brief came from, not 'latest')" >&2; exit 2; }
@@ -82,28 +124,7 @@ if [ "$MARK_ONLY" = 1 ]; then
   esac
   Q=$DIR/queue.json
   [ -f "$Q" ] || { echo "pr-scan --mark-only: $Q missing — the sweep that wrote $DIR did not finish" >&2; exit 5; }
-  # claim_owner is the same exclusive-create primitive with_lock uses for its lock dir: the first
-  # --mark-only call on this run dir wins, a second (a re-armed loop tick firing twice, a retry after
-  # success) is a no-op instead of a double append.
-  if ! claim_owner "$DIR/.marked"; then
-    [ "$QUIET" = 1 ] || echo "pr-scan --mark-only: $DIR already marked"
-    exit 0
-  fi
-  ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  rows=$(jq -c --arg ts "$ts" --argjson m "$MAXROWS" '.[:$m][] | select(.surfaced|not) | {repo, pr, head, status:"surfaced", ts:$ts, src, kind, auto:(.auto.eligible // false)}' "$Q") \
-    || { echo "pr-scan --mark-only: could not render the surfaced rows from $Q" >&2; rm -f "$DIR/.marked"; exit 5; }
-  if [ -z "$rows" ]; then
-    [ "$QUIET" = 1 ] || echo "pr-scan --mark-only: nothing new to mark"
-    exit 0
-  fi
-  printf '%s\n' "$rows" | bash "$LEDGER_APPEND" "$LEDGER"; rc=$?
-  if [ "$rc" != 0 ]; then
-    rm -f "$DIR/.marked"   # the append failed — a retry must be allowed to try again, not read as "already marked"
-    echo "pr-scan --mark-only: ledger-append.sh failed (rc=$rc) — see its stderr above" >&2
-  else
-    [ "$QUIET" = 1 ] || echo "pr-scan --mark-only: marked $(wc -l <<<"$rows" | tr -d ' ') row(s)"
-  fi
-  exit $rc
+  mark_run "$DIR"; exit $?
 fi
 
 # login, owner and bots are facts, not tuning (#48): one reader (`kit_profile.py review-facts`), never config.json —
@@ -115,7 +136,7 @@ ME=$(jq -r .login <<<"$FACTS"); OWNER=$(jq -r .owner <<<"$FACTS"); BOTS=$(jq -c 
 # one scan at a time, taken before the retention sweep and the `latest` repoint: a second sweep would repeat the
 # gh calls and race the first for `latest` (the ledger is written only by --mark-only, under ledger-append.sh's
 # own lock); with_lock falls back to an atomic mkdir where this host has no flock (macOS without coreutils)
-with_lock "$ROOT/.scan.lock" || { echo "error: another pr-scan holds $ROOT/.scan.lock — not starting a second sweep" >&2; exit 3; }
+with_lock "$ROOT/.scan.lock" || { echo "error: another pr-scan holds $ROOT/.scan.lock — not starting a second sweep" >&2; [ "$BRIEF" = 1 ] && echo NO-OP; exit 3; }
 find "$BASE_OUT" -mindepth 1 -maxdepth 1 -type d -name 'run.*' -mtime +7 -exec rm -rf {} + 2>/dev/null
 OUT=$(mktemp -d "$BASE_OUT/run.$(date -u +%Y%m%dT%H%M%SZ).XXXX"); ln -sfn "$OUT" "$BASE_OUT/latest"
 ERR=$OUT/errors.txt; : > "$ERR"; : > "$ERR.raw"
@@ -354,6 +375,21 @@ if [ "$QUIET" = 0 ]; then
     | awk -F'\t' '{printf "%-4s %-28s %-10s %-4s %-18s %-9s %-7s %-14s %-24s %s\n",$1,$2,$3,$4,$5,$6,$7,$8,$9,$10}'
   echo "-- * = not surfaced before on this head; ! = over deep threshold ($DEEP lines); A = trivial-PR auto-approve eligible (mode=$AUTO_MODE); C = unattended auto-COMMENT eligible (mode=$AUTOC_MODE); ? = review state unavailable (see errors); LINES/F = added+deleted / files; HUMANS = last state per human reviewer; STATE = brief section (SKILL.md § Answer)"
 fi
-echo "summary: union=$total candidates=$cand shown=$shown new=$newc auto=$autoc auto_mode=$AUTO_MODE auto_comment=$autocmt auto_comment_mode=$AUTOC_MODE pending_auto=$pendauto dropped(bots=$dropped_bot draft=$dropped_draft stale>${DAYS}d=$dropped_stale done=$dropped_done skipped=$dropped_skip approved=$dropped_approved cap=$dropped_cap failed=$dropped_fail) degraded=$degraded errors=$FAILS retries=$RETRIES out=$OUT"
+SUMMARY="summary: union=$total candidates=$cand shown=$shown new=$newc auto=$autoc auto_mode=$AUTO_MODE auto_comment=$autocmt auto_comment_mode=$AUTOC_MODE pending_auto=$pendauto dropped(bots=$dropped_bot draft=$dropped_draft stale>${DAYS}d=$dropped_stale done=$dropped_done skipped=$dropped_skip approved=$dropped_approved cap=$dropped_cap failed=$dropped_fail) degraded=$degraded errors=$FAILS retries=$RETRIES out=$OUT"
+printf '%s\n' "$SUMMARY" > "$OUT/summary.txt"
+if [ "$BRIEF" = 1 ]; then
+  # stdout carries the brief alone (or NO-OP); the summary line goes to stderr, where the Monitor reads out= from it
+  echo "$SUMMARY" >&2
+  # github.display_names: `get` exits 1 when unset, 2 on a usage error — either way the brief prints logins
+  NAMES=$(python3 "$KIT/context-db/bin/kit_profile.py" get github.display_names 2>/dev/null) || NAMES='{}'
+  trailer=(); [ "$MARK" = 1 ] && trailer=(--no-trailer)
+  python3 "$(dirname "$0")/brief.py" --run "$OUT" --max-rows "$MAXROWS" --names "$NAMES" ${trailer[@]+"${trailer[@]}"}; brc=$?
+  [ "$brc" = 0 ] || { echo "pr-scan --brief: brief.py failed (rc=$brc) — the run is in $OUT" >&2; exit 6; }
+  if [ "$MARK" = 1 ]; then
+    mark_run "$OUT" || { echo "pr-scan --brief --mark: the brief printed but its rows were not marked — run: bash $0 --mark-only --run '$OUT'" >&2; exit 7; }
+  fi
+else
+  echo "$SUMMARY"
+fi
 # the sweep itself never writes the ledger — run `pr-scan.sh --mark-only` as a separate step (see header)
 [ "$FAILS" -eq 0 ]

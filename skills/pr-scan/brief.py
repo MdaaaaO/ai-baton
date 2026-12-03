@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""brief.py --run <dir> --max-rows N [--names JSON] [--now 'YYYY-MM-DD HH:MM'] [--no-trailer]
+
+Renders the pr-scan brief from one finished run dir, so no model turns it into markdown. Reads
+`<dir>/queue.json` (rows with `.section` / `.state_label` from row-state.py), `<dir>/summary.txt` (the
+sweep's `summary:` line) and `<dir>/errors.txt`; prints the brief, or the single word `NO-OP` when the
+summary says `new=0` and `pending_auto=0`. The layout is `reference/answer-format.md` § Template; its column
+rules are the functions below.
+
+Writes two files beside `queue.json`:
+  brief.md      what was printed (the Monitor's wake line points at it)
+  printed.json  the rows the tables printed, `[]` on NO-OP: the only rows `--mark` / `--mark-only` record
+
+`--no-trailer` drops the `MARK` line (pr-scan.sh `--brief --mark` has marked the run itself). `--now`
+pins the header time (tests); default is the current UTC time. `--names` is the profile's
+`github.display_names` map (login -> first name). No `gh` call, no ledger write.
+Exit 0 = rendered; 2 = an input is missing or unreadable (one line on stderr).
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import json
+import re
+import sys
+from pathlib import Path
+
+SECTIONS = ("Needs you", "New — not started", "Handled this tick", "Follow-up — manual", "Watching")
+PRIO_WORDS = {1: "direct", 2: "follow-up", 3: "team", 4: "sweep", 5: "other", 6: "reviewed"}
+# the summary's dropped(...) keys, in header order, and the word each prints as
+DROPPED = (("bots", "bots"), ("draft", "draft"), ("stale", "stale"), ("done", "done"),
+           ("skipped", "skipped"), ("approved", "approved"), ("cap", "over cap"), ("failed", "failed"))
+BOT = {"green": "🟢", "yellow": "🟡", "red": "🔴"}
+DASH = "–"
+TITLE_MAX = 45
+TABLE_HEAD = ("| # | PR | Prio | Why now | Size | Humans · Thr · Bot | Author · Title | State |\n"
+              "|--:|----|------|---------|-----:|:--:|----|----|")
+MARK = "MARK — run: bash $BATON/skills/pr-scan/pr-scan.sh --mark-only --run '{out}'"
+
+
+def parse_summary(line: str) -> dict:
+    """`summary: union=3 … dropped(bots=1 … stale>14d=2 …) … out=/x` -> {key: value}; `stale>14d` -> `stale`."""
+    out = {}
+    for key, val in re.findall(r"([A-Za-z_]+)(?:>\w+)?=([^\s)]*)", line):
+        out[key] = val
+    return out
+
+
+def num(summary: dict, key: str) -> int:
+    try:
+        return int(summary.get(key, "0"))
+    except ValueError:
+        return 0
+
+
+def cell(text: str) -> str:
+    """A table cell never wraps or breaks the table: newlines become spaces, `|` is escaped."""
+    return " ".join(str(text).split()).replace("|", "\\|")
+
+
+def short_repo(row: dict) -> str:
+    return str(row.get("repo", "")).split("/")[-1]
+
+
+def link(row: dict) -> str:
+    return f"[{short_repo(row)}#{row.get('pr')}]({row.get('url', '')})"
+
+
+def mmdd(iso) -> str:
+    return iso[5:10] if isinstance(iso, str) and len(iso) >= 10 else "?"
+
+
+def prio_cell(row: dict) -> str:
+    p = row.get("prio")
+    s = f"{p} · {PRIO_WORDS.get(p, '?')}"
+    if row.get("deep"):
+        s += " ‼ deep"
+    if (row.get("auto") or {}).get("eligible"):
+        s += " ✓ auto"
+    return s
+
+
+def why_now(row: dict) -> str:
+    """One clause of fact the other columns do not carry (answer-format.md § Why now)."""
+    p = row.get("prio")
+    if p == 6:
+        return "your review on this head"
+    if p == 1:
+        return f"direct request, updated {mmdd(row.get('updated'))}"
+    if p == 2:
+        if row.get("kind") == "follow_up":
+            n = (row.get("threads") or {}).get("mine") or 0
+            return f"author replied in {n} thread{'' if n == 1 else 's'}"
+        return "new head since your review"
+    if p == 3:
+        teams = [t for t in (row.get("requested") or []) if isinstance(t, str) and t.startswith("@")]
+        return f"via {teams[0]}" if teams else "team request"
+    return f"updated {mmdd(row.get('updated'))}"
+
+
+def humans_cell(row: dict) -> str:
+    if "reviews" in (row.get("degraded") or []):
+        h = "?"
+    else:
+        h = ",".join(str(x.get("state", ""))[:3] for x in (row.get("humans") or [])) or DASH
+    t = (row.get("threads") or {}).get("open")
+    t = "?" if t is None else str(t)
+    return f"{h} · {t} · {BOT.get(row.get('bot'), DASH)}"
+
+
+def author_cell(row: dict, names: dict) -> str:
+    login = str(row.get("author", ""))
+    title = " ".join(str(row.get("title", "")).split())
+    if len(title) > TITLE_MAX:
+        title = title[:TITLE_MAX] + "…"
+    return f"{names.get(login) or login} · {title}"
+
+
+def row_line(i: int, row: dict, names: dict) -> str:
+    cells = [str(i), link(row), prio_cell(row), why_now(row), f"{row.get('lines')}/{row.get('files')}",
+             humans_cell(row), author_cell(row, names), row.get("state_label") or "?"]
+    return "| " + " | ".join(cell(c) for c in cells) + " |"
+
+
+def header(summary: dict, now: str) -> str:
+    parts = [f"**PR QUEUE** · {now} UTC", f"{num(summary, 'candidates')} candidates", f"{num(summary, 'new')} new"]
+    dropped = [f"{num(summary, k)} {w}" for k, w in DROPPED if num(summary, k)]
+    if dropped:
+        parts.append("dropped: " + " · ".join(dropped))
+    parts.append(f"errors {num(summary, 'errors')}")
+    return " · ".join(parts)
+
+
+def auto_line(shown: list, summary: dict) -> str:
+    items = []
+    for r in shown:
+        a = r.get("auto") or {}
+        if not a.get("eligible"):
+            continue
+        s = f"{link(r)} {a.get('class') or '?'}"
+        if a.get("packages"):
+            s += " (" + ", ".join(str(p) for p in a["packages"]) + ")"
+        items.append(s)
+    return f"**Auto** ({summary.get('auto_mode', 'off')}) · " + (", ".join(items) or "none")
+
+
+def auto_comment_line(shown: list, summary: dict) -> str:
+    items = [link(r) for r in shown if (r.get("auto_comment") or {}).get("eligible")]
+    return f"**AUTO-COMMENT** ({summary.get('auto_comment_mode', 'off')}) · " + (", ".join(items) or "none")
+
+
+def render(queue: list, summary: dict, errors: list, names: dict, max_rows: int, now: str,
+           out_dir: str, trailer: bool) -> tuple[str, list]:
+    """Returns (text, printed rows). NO-OP prints no row."""
+    if num(summary, "new") == 0 and num(summary, "pending_auto") == 0:
+        return "NO-OP", []
+    shown = queue[:max_rows]
+    by_section = {s: [] for s in SECTIONS}
+    for r in shown:
+        # a row with no section (row-state.py failed: errors > 0 says so) is listed under New, State `?`
+        by_section.get(r.get("section"), by_section[SECTIONS[1]]).append(r)
+    printed = [r for s in SECTIONS for r in by_section[s]]
+    out = [header(summary, now), ""]
+    i = 0
+    for s in SECTIONS:
+        out.append(f"**{s}**")
+        if by_section[s]:
+            out.append(TABLE_HEAD)
+            for r in by_section[s]:
+                i += 1
+                out.append(row_line(i, r, names))
+        else:
+            out.append("none")
+        out.append("")
+    out.append(auto_line(shown, summary))
+    out.append(auto_comment_line(shown, summary))
+    if errors:
+        more = f" (+{len(errors) - 3} more in errors.txt)" if len(errors) > 3 else ""
+        out.append(f"**Errors** · {'; '.join(' '.join(e.split()) for e in errors[:3])}{more}")
+    out.append(f"**Next** · `/pr-review <org>/<repo> <pr>` for the row you pick · errors {num(summary, 'errors')}")
+    if trailer:
+        out.append(MARK.format(out=out_dir))
+    return "\n".join(out), printed
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--run", required=True, help="the finished run dir (queue.json, summary.txt, errors.txt)")
+    ap.add_argument("--max-rows", type=int, required=True)
+    ap.add_argument("--names", default="{}", help="github.display_names as JSON (login -> first name)")
+    ap.add_argument("--now", default=None, help="header time 'YYYY-MM-DD HH:MM' (UTC); default: now")
+    ap.add_argument("--no-trailer", action="store_true", help="omit the MARK line (the run is marked already)")
+    a = ap.parse_args(argv)
+    run = Path(a.run)
+    try:
+        queue = json.loads((run / "queue.json").read_text())
+        summary = parse_summary((run / "summary.txt").read_text())
+    except (OSError, ValueError) as e:
+        print(f"brief.py: cannot read the run in {run}: {e}", file=sys.stderr)
+        return 2
+    if not isinstance(queue, list):
+        print(f"brief.py: {run / 'queue.json'} is not a JSON array", file=sys.stderr)
+        return 2
+    try:
+        errors = [ln.strip() for ln in (run / "errors.txt").read_text().splitlines() if ln.strip()]
+    except OSError:
+        errors = []
+    try:
+        names = json.loads(a.names or "{}")
+    except ValueError:
+        names = {}
+    if not isinstance(names, dict):
+        names = {}
+    now = a.now or _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%d %H:%M")
+    text, printed = render(queue, summary, errors, names, a.max_rows, now, str(run), not a.no_trailer)
+    try:
+        (run / "brief.md").write_text(text + "\n")
+        (run / "printed.json").write_text(json.dumps(printed))
+    except OSError as e:
+        print(f"brief.py: cannot write the brief into {run}: {e}", file=sys.stderr)
+        return 2
+    print(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
