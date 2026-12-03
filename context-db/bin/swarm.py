@@ -484,10 +484,24 @@ def wave_ended_at(led: dict, last_at: datetime | None) -> str | None:
     return None
 
 
+def current_facts(led: dict, now: datetime) -> dict | None:
+    """The digest's facts for this ledger (`digest.py facts`: the lines of each section without what moves with the clock),
+    or None when the digest script is not in this install."""
+    import importlib.util
+    path = Path(__file__).resolve().parents[2] / "skills" / "swarm-status" / "scripts" / "digest.py"
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("swarm_digest_script", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.facts(led, now)
+
+
 def digest_state(led: dict, now: datetime, wave_end: bool = False) -> dict:
-    """The one rule behind `digest.py due` and the tick: `{"due": bool, "why": first|wave-end|window|None, "next": iso|None}`.
+    """The one rule behind `digest.py due` and the tick: `{"due": bool, "why": first|wave-end|window|unchanged|None, "next": iso|None}`.
     Due when no digest was posted, at a wave end (the caller says so with `wave_end`, and the tick finds one itself) and
-    once `swarm.digest_hours` have passed since the last."""
+    once `swarm.digest_hours` have passed since the last, unless the ledger gives the facts the last digest stored: then
+    not due, `why` is `unchanged`."""
     last = last_digest(led["key"])
     if last is None:
         return {"due": True, "why": "first", "next": None}
@@ -496,12 +510,20 @@ def digest_state(led: dict, now: datetime, wave_end: bool = False) -> dict:
         return {"due": True, "why": "wave-end", "next": None}
     nxt = last_at + timedelta(hours=digest_hours())
     if now >= nxt:
+        try:
+            same = isinstance(last.get("facts"), dict) and last["facts"] == current_facts(led, now)
+        except Exception as e:  # a facts failure never breaks the tick: the digest is due and renders in full
+            print(f"digest: facts unavailable ({type(e).__name__}); treating the digest as due", file=sys.stderr)
+            same = False
+        if same:
+            return {"due": False, "why": "unchanged", "next": None}
         return {"due": True, "why": "window", "next": None}
     return {"due": False, "why": None, "next": nxt.astimezone(timezone.utc).strftime(LEDGER_TIME)}
 
 
-def tick_report(led: dict, now: datetime | None = None) -> dict:
-    """The orchestrator's input at a tick. Reads the ledger and the STOP files; writes nothing."""
+def tick_report(led: dict, now: datetime | None = None, digest: bool = True) -> dict:
+    """The orchestrator's input at a tick. Reads the ledger and the STOP files; writes nothing. `digest=False` leaves out the
+    digest's own answer: the digest's facts are built from this report, so they must not ask for it."""
     moment = now or datetime.now(timezone.utc)
     rows = led["tickets"]
     limit = config("swarm.stall_minutes")
@@ -544,7 +566,7 @@ def tick_report(led: dict, now: datetime | None = None) -> dict:
             "rebriefs_open": [{"ticket": t, "worker": r["worker"]["name"], "since": r["rebrief_open"]}
                               for t, r in rows.items() if r.get("rebrief_open")],
             "failed": [{"ticket": t, "status": r["status"], **r["fail"]} for t, r in rows.items() if r.get("fail")],
-            "budget": budget_state(led), "digest": digest_state(led, moment),
+            "budget": budget_state(led), "digest": digest_state(led, moment) if digest else None,
             "watches_due": [w for w in led["watches"] if not w.get("closed") and parse_time(w["due"]) <= moment],
             "decisions_open": [d for d in led["decisions"] if not d.get("closed")],
             "grants_expired": [g for g in led["grants"] if g.get("expires") and parse_time(g["expires"]) <= moment],
@@ -559,6 +581,33 @@ def cell(value) -> str:
 
 def ticket_ref(ticket: str) -> str:
     return f"#{ticket}" if ticket.isdigit() else ticket
+
+
+def _github_tracker() -> bool:
+    return (profile.get("tracker.kind") or "github") == "github"
+
+
+def key_link(led: dict, ticket: str, chat: bool = False) -> str:
+    """A key as the tracker text wants it: `[ref](url)` from `tracker.url_template` (`{key}`, `{repo}`). On GitHub a number
+    stays bare in tracker text, since GitHub links `#n`; the chat form (`chat=True`) always links. No url to build: bare."""
+    ref = ticket_ref(ticket)
+    if _github_tracker() and ticket.isdigit() and not chat:
+        return ref
+    template = profile.get("tracker.url_template")
+    if not (isinstance(template, str) and template.strip()):
+        template = "https://github.com/{repo}/issues/{key}" if ticket.isdigit() and led.get("repo") else None
+    if template is None:
+        return ref
+    return f"[{ref}]({template.replace('{key}', ticket).replace('{repo}', str(led.get('repo') or ''))})"
+
+
+def pr_link(led: dict, row: dict, chat: bool = False) -> str:
+    """`PR #n` as the tracker text wants it: bare on GitHub, a link to the PR in chat and where the tracker is not GitHub."""
+    text = f"PR #{row['pr']}"
+    repo = row.get("repo") or led.get("repo")
+    if (_github_tracker() and not chat) or not repo:
+        return text
+    return f"[{text}](https://github.com/{repo}/pull/{row['pr']})"
 
 
 def render_table(led: dict) -> str:
@@ -1254,7 +1303,8 @@ def print_tick(rep: dict) -> None:
     for line in rep.get("budget_sweep", {}).get("lines", []):
         print(line)
     d = rep["digest"]
-    print(f"digest due ({d['why']})" if d["due"] else f"digest not-due next={d['next']}")
+    print(f"digest due ({d['why']})" if d["due"] else "digest not-due unchanged" if d["why"] == "unchanged"
+          else f"digest not-due next={d['next']}")
     for w in rep["watches_due"]:
         print(f"watch-due {w['id']} due={w['due']} owner={w['owner']} what={w['what']}")
     for d in rep["decisions_open"]:

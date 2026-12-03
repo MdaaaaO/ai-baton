@@ -65,9 +65,9 @@ which every swarm skill and agent cites instead of restating it.
   returns, integrates and verifies the PRs, writes the digest.
 - **swarm-inbox** — a forked sweep for the tick: every swarm channel (outboxes, the orchestrator's inbox, tracker
   comments, PR events, due watches, chat where enabled) as one `ITEM` line each, or `NO-OP`. It never writes.
-- **swarm-status** — the swarm digest once per `swarm.digest_hours` and at each wave end: shipped, blocked, decisions,
-  spend, stalls, next and the operator lines, on the epic, in the context doc, as a chat draft where enabled, and in
-  mission-control's swarm panel.
+- **swarm-status** — the swarm digest at each wave end and, past `swarm.digest_hours`, when the ledger changed: the changed
+  sections of shipped, blocked, decisions, spend, stalls, next and the operator lines, on the epic; one line in the context
+  doc; a short chat form where enabled; and in mission-control's swarm panel.
 
 ## Capability tier — needs a system
 

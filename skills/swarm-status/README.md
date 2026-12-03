@@ -1,7 +1,8 @@
 # swarm-status
 
-The swarm's digest: one dated post per `swarm.digest_hours` (default 4) and at each wave end, rendered from the epic's
-ledger by `scripts/digest.py`, so the same ledger and clock give the same text.
+The swarm's digest: one dated post at a wave end and, once `swarm.digest_hours` (default 4) have passed, when the ledger changed
+since the last digest (`not due: unchanged` otherwise). It is rendered from the epic's ledger and the last posted digest by
+`scripts/digest.py`: only new or changed lines print, Blocked and Decisions open in full, so the same three give the same text.
 
 | Section | Reads |
 |---|---|
@@ -15,8 +16,8 @@ ledger by `scripts/digest.py`, so the same ledger and clock give the same text.
 It closes with the four operator lines (`docs/operator-brief.md`). The headline ends with `<!-- swarm-digest -->` so
 `swarm-inbox` never reads the digest back as a human comment.
 
-**Commands:** `digest.py render <key> [--now] [--json]`, `due <key> [--wave-end]`, `posted <key>` (text on stdin, writes
-`state/swarm/<key>/digest.json`, which the mission-control swarm panel shows).
+**Commands:** `digest.py render <key> [--now] [--json|--chat]`, `due <key> [--wave-end]`, `posted <key>` (text on stdin, writes
+`state/swarm/<key>/digest.json` with the digest's facts, which `due` and `render` compare and the mission-control swarm panel shows).
 
 **Posts to:** the tracking issue (`ticket-update`), the epic's context doc, and chat via `slack-draft` where
 `systems.slack` is true.
