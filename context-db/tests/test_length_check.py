@@ -107,6 +107,18 @@ class PerSurfaceDefaults(unittest.TestCase):
         self.assertEqual(lc.render(1000, 1000), "LENGTH: ok")
         self.assertEqual(lc.render(1001, 1000), "LENGTH: over (1001 words, budget 1000)")
 
+    def test_handoff_40_lines_under_word_budget_prints_over(self):
+        text = "\n".join(f"line {i} of the prompt" for i in range(40))
+        self.assertLess(lc.word_count(text), lc.DEFAULT_BUDGETS["handoff"])
+        self.assertEqual(lc.render(lc.word_count(text), 600, lc.line_count(text), lc.HANDOFF_MAX_LINES),
+                         "LENGTH: over (40 lines, max 25)")
+
+    def test_handoff_25_lines_is_ok_and_other_surfaces_ignore_lines(self):
+        text = "\n".join(f"line {i}" for i in range(25))
+        self.assertEqual(lc.render(lc.word_count(text), 600, lc.line_count(text), lc.HANDOFF_MAX_LINES), "LENGTH: ok")
+        long = "\n".join(f"line {i}" for i in range(40))
+        self.assertEqual(lc.render(lc.word_count(long), 1000, 0, 0), "LENGTH: ok")
+
     def test_handoff_budget_is_600(self):
         self.assertEqual(lc.DEFAULT_BUDGETS["handoff"], 600)
         self.assertEqual(lc.render(600, 600), "LENGTH: ok")

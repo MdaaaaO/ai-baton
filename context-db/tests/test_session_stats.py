@@ -46,6 +46,11 @@ def tool(name: str, **inp):
     return {"type": "tool_use", "name": name, "input": inp}
 
 
+def result_record(tool_use_id: str, is_error: bool, text: str = "") -> dict:
+    return {"type": "user", "timestamp": "2026-09-28T09:00:02Z", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": tool_use_id, "is_error": is_error, "content": text}]}}
+
+
 LINES = [
     {"type": "user", "timestamp": "2026-09-26T10:00:00Z", "message": {"content": "start the work"}},
     assistant("r1", "2026-09-26T10:00:05Z", [tool("Bash", command="gh pr create --title x"), tool("Read", file_path="a")]),
@@ -611,6 +616,40 @@ class Activity(unittest.TestCase):
     def _path(self, name: str) -> Path:
         return self.proj / f"{name}.jsonl"
 
+    def _bash_run(self, name: str, cmd: str, is_error: bool) -> list[str]:
+        lines = [
+            {"type": "user", "timestamp": "2026-09-28T09:00:00Z", "message": {"content": "go"}},
+            assistant("a1", "2026-09-28T09:00:01Z", [{**tool("Bash", command=cmd), "id": "tu-1"}]),
+            result_record("tu-1", is_error, "Exit code 1" if is_error else "ok"),
+        ]
+        path = write_transcript(self.proj, name, lines)
+        return ss.fmt_activity(ss.collect_activity(str(path)))
+
+    def test_failed_pr_merge_gives_no_merged_line(self):
+        out = "\n".join(self._bash_run("merge-fail", "pr-merge.sh owner/repo 42", True))
+        self.assertNotIn("merged #42", out)
+        self.assertIn("merge failed #42", out)
+
+    def test_successful_pr_merge_gives_a_merged_line(self):
+        out = "\n".join(self._bash_run("merge-ok", "pr-merge.sh owner/repo 42", False))
+        self.assertIn("- merged #42", out)
+
+    def test_failed_pr_create_is_not_listed_as_created(self):
+        out = "\n".join(self._bash_run("create-fail", "gh pr create --title x", True))
+        self.assertNotIn("- created", out)
+        self.assertIn("create failed", out)
+
+    def test_tracker_post_calls_count_as_ticket_comments_and_edits(self):
+        for cmd, kind in (("python3 $BATON/context-db/bin/tracker_post.py post 12 --repo o/r --body-file b.md", "comment"),
+                          ("python3 $BATON/context-db/bin/tracker_post.py edit 12 --repo o/r --title t", "transition"),
+                          ("gh issue comment 12 --body x", "comment"),
+                          ("gh issue edit 12 --add-label x", "transition")):
+            self.assertIn(kind, ss.ticket_writes(cmd), cmd)
+        self.assertIn("commented #12", [l for _, l in ss.ticket_events("python3 x/tracker_post.py post 12 --repo o/r")])
+        self.assertIn("edited #12", [l for _, l in ss.ticket_events("python3 x/tracker_post.py edit 12 --repo o/r --title t")])
+        self.assertEqual(ss.ticket_writes("python3 x/tracker_post.py check f.md --repo o/r"), set())
+        self.assertEqual(ss.ticket_writes("echo tracker_post.py post 12"), set())
+
     def test_collect_activity_groups_files_commits_prs_tickets_and_compactions(self):
         lines = [
             {"type": "user", "timestamp": "2026-09-28T09:00:00Z", "message": {"content": "go"}},
@@ -619,9 +658,10 @@ class Activity(unittest.TestCase):
                 tool("Edit", file_path=str(self.repo_b / "two.py"), old_string="x", new_string="y"),
                 tool("Bash", command="git commit -m 'wip'"),
                 tool("Bash", command=f"git push -u origin feat/53-x --token {self.secret}"),
-                tool("Bash", command=f"gh pr create --title x --body {self.secret}"),
+                {**tool("Bash", command=f"gh pr create --title x --body {self.secret}"), "id": "tu-create"},
                 tool("Bash", command=f"gh issue comment 9 --body {self.secret}"),
             ]),
+            result_record("tu-create", False),
             {"type": "assistant", "isCompactSummary": True, "timestamp": "2026-09-28T10:15:00Z", "message": {}},
         ]
         path = write_transcript(self.proj, "sess-act", lines)

@@ -296,6 +296,9 @@ PR_COMMENT_RE = re.compile(r"(?<![\w-])gh\s+pr\s+comment\s+(\d+)")
 # state change is a `close` / `reopen`, or an `edit` that moves a label or the milestone (the GitHub adapter's
 # transitions); a backslash-newline continuation stays inside one command.
 _GH = r"(?:^\s*|[;&|(\n]\s*)(?:\w+=\S*\s+)*gh\s+"
+# `tracker_post.py post|edit <n>` (the checked tracker write, #795): the same segment anchor, an optional `python3`
+_TP = r"(?:^\s*|[;&|(\n]\s*)(?:\w+=\S*\s+)*(?:python3?\s+(?:-\w+\s+)*)?\S*tracker_post\.py\s+"
+TRACKER_POST_RE = re.compile(_TP + r"(?:post|edit)\b")
 _REF = r"(?:\s+(?:-R|--repo)[\s=]+\S+)*"
 _ARGS = r"(?:[^;|&\n]|\\\n)*?"
 # (counter kind, activity label, regex with an optional `n` group for the issue number)
@@ -304,6 +307,8 @@ TICKET_SHAPES = tuple((kind, label, re.compile(rx)) for kind, label, rx in (
     ("comment", "commented", _GH + r"issue\s+comment" + _REF + r"\s+(?P<n>\d+)"),
     ("transition", "closed", _GH + r"issue\s+close" + _REF + r"\s+(?P<n>\d+)"),
     ("transition", "reopened", _GH + r"issue\s+reopen" + _REF + r"\s+(?P<n>\d+)"),
+    ("comment", "commented", _TP + r"post" + _REF + r"\s+#?(?P<n>\d+)"),
+    ("transition", "edited", _TP + r"edit" + _REF + r"\s+#?(?P<n>\d+)"),
     ("transition", "edited", _GH + r"issue\s+edit" + _REF + r"(?:\s+(?P<n>\d+))?" + _ARGS
      + r"--(?:add-label|remove-label|milestone|remove-milestone)\b"),
 ))
@@ -392,7 +397,18 @@ def collect_activity(path: str) -> list[dict]:
     drafts = 0
     compactions: list[str] = []
 
-    for o in transcripts.records(path):
+    records = list(transcripts.records(path))
+    # tool_use_id -> is_error, from the tool_result blocks of the user records that follow each call
+    results: dict[str, bool] = {}
+    for o in records:
+        if o.get("type") != "user":
+            continue
+        c = (o.get("message") or {}).get("content")
+        for b in c if isinstance(c, list) else []:
+            if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id"):
+                results[b["tool_use_id"]] = bool(b.get("is_error"))
+
+    for o in records:
         if o.get("isCompactSummary"):
             ts = o.get("timestamp")
             compactions.append(profile.local_str(ts, LOCAL_TZ) if ts else "?")
@@ -422,11 +438,13 @@ def collect_activity(path: str) -> list[dict]:
                     commits.append("commit")
                 elif GIT_PUSH_RE.search(cmd):
                     commits.append("push")
+                # a create or a merge counts only when its result is there and no error; a failed one is listed as failed
+                ok = results.get(b.get("id")) is False
                 if PR_CREATE_RE.search(cmd) or PR_CREATE_API_RE.search(cmd):
-                    prs.append("created")
+                    prs.append("created" if ok else "create failed")
                 m = PR_MERGE_RE.search(cmd)
                 if m:
-                    prs.append(f"merged #{m.group(1)}")
+                    prs.append(f"merged #{m.group(1)}" if ok else f"merge failed #{m.group(1)}")
                 m = PR_COMMENT_RE.search(cmd)
                 if m:
                     prs.append(f"commented #{m.group(1)}")
@@ -620,6 +638,8 @@ def collect(path: str) -> dict:
                     tk_comments += "comment" in tw
                     tk_transitions += "transition" in tw
                     gw = GH_WRITE_RE.search(cmd)
+                    if not gw and TRACKER_POST_RE.search(cmd):
+                        gh_writes += 1
                     if gw:
                         gh_writes += 1
                         if gw.group("pr_verb") == "create":
