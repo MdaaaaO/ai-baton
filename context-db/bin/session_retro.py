@@ -33,12 +33,13 @@ import argparse
 import json
 import os
 import re
-import shlex
 import sys
 import tempfile
 from pathlib import Path
 
-import outbound_lint  # same dir — the one outbound lint's shape lists
+import outbound_lint  # same dir — the one outbound lint's shape lists and its command parser
+from outbound_lint import (GIT_COMMIT_VALUES, _gh, _opts, _unheredoc, read_body, scan, split_heredocs,
+                           value_flags)
 import commit_style  # same dir — the title / subject check pr-open uses
 import transcripts  # same dir — the shared transcript reader
 
@@ -63,8 +64,6 @@ PYTEST_RUN_RE = re.compile(r"(?:^|[;&|]\s*)(?:\S*/)?(?:python3?\s+-m\s+)?pytest\
 STORE_WRITES = {"kb.py": ("set", "rm", "config-set", "init", "migrate"), "session.py": ("register", "touch", "end")}
 MAKE_WRITES = ("session-register", "session-touch", "session-end")
 REGISTRY_SKILLS = ("session-register", "session-handoff")
-HEREDOC_WRITE_RE = re.compile(r"cat\s*>\s*(\S+)\s*<<-?\s*['\"]?(\w+)['\"]?\n(.*?)\n\2\b", re.S)
-SEP = {"&&", "||", ";", "|", "&", "(", ")", ";;"}
 
 
 def _clip(s: str, n: int) -> str:
@@ -104,48 +103,6 @@ def _key(name: str, inp: dict) -> str:
     return _clip(json.dumps(inp, ensure_ascii=False, sort_keys=True), KEY_MAX)
 
 
-def _tokens(cmd: str) -> list[str]:
-    try:
-        lx = shlex.shlex(cmd, posix=True, punctuation_chars=True)
-        lx.whitespace_split = True
-        return list(lx)
-    except ValueError:  # unbalanced quotes: no argument-level check for this command
-        return []
-
-
-def _segments(tokens: list[str]) -> list[list[str]]:
-    out, cur = [], []
-    for t in tokens:
-        if t in SEP:
-            if cur:
-                out.append(cur)
-            cur = []
-        else:
-            cur.append(t)
-    if cur:
-        out.append(cur)
-    return out
-
-
-def _opts(args: list[str]) -> dict[str, list[str]]:
-    """`--flag value`, `--flag=value` and `-f value` → {flag: [values]}; a flag followed by another flag is boolean."""
-    o: dict[str, list[str]] = {}
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a.startswith("-") and len(a) > 1:
-            if "=" in a and a.startswith("--"):
-                k, v = a.split("=", 1)
-                o.setdefault(k, []).append(v)
-            elif i + 1 < len(args) and not args[i + 1].startswith("-"):
-                o.setdefault(a, []).append(args[i + 1])
-                i += 1
-            else:
-                o.setdefault(a, []).append("")
-        i += 1
-    return o
-
-
 def _in_temp_dir(path: str) -> bool:
     """True when `path` sits under `/tmp`, `$TMPDIR` (macOS sets this to `/var/folders/…/T/`, never `/tmp`
     itself — both must be checked, not one as a fallback for the other), `$KIT_SCRATCH`, the kit scratch root
@@ -169,24 +126,6 @@ def _in_temp_dir(path: str) -> bool:
         if rp == rbase or rp.startswith(rbase + os.sep):
             return True
     return bool(TEMP_DIR_RE.search(p))
-
-
-def _unheredoc(v: str) -> str:
-    """`$(cat <<'EOF'\\n…\\nEOF\\n)` (the usual commit / body idiom) → the text between the markers."""
-    m = re.match(r"\s*\$\(\s*cat\s*<<-?\s*['\"]?(\w+)['\"]?\n(.*?)\n\s*\1\s*\n?\s*\)\s*$", v, re.S)
-    return m.group(2) if m else v
-
-
-def _gh(seg: list[str]) -> tuple[str, str, list[str]] | None:
-    """(`pr`|`issue`|`api`, verb, rest) when the segment runs `gh`."""
-    for i, t in enumerate(seg):
-        if os.path.basename(t) == "gh" and i + 1 < len(seg):
-            if seg[i + 1] == "api":
-                return "api", "", seg[i + 2:]
-            if seg[i + 1] in ("pr", "issue") and i + 2 < len(seg):
-                return seg[i + 1], seg[i + 2], seg[i + 3:]
-            return None
-    return None
 
 
 def _store_call(seg: list[str]) -> tuple[str, str] | None:
@@ -287,8 +226,7 @@ class Retro:
                 elif name == "Write" and inp.get("file_path"):
                     self.writes[inp["file_path"]] = inp.get("content") or ""
                 elif name == "Bash":
-                    for path, _tag, body in HEREDOC_WRITE_RE.findall(inp.get("command", "")):
-                        self.writes[path.strip("'\"")] = body
+                    self.writes.update(split_heredocs(inp.get("command", ""))[1])
 
     def _result(self, b: dict) -> None:
         call = self.calls.get(b.get("tool_use_id") or "")
@@ -331,13 +269,7 @@ class Retro:
                     return _unheredoc(o[k][-1])
             for k in files:
                 if o.get(k):
-                    p = o[k][-1]
-                    if p in self.writes:
-                        return self.writes[p]
-                    try:
-                        return Path(p).read_text(encoding="utf-8", errors="replace")
-                    except OSError:
-                        return None
+                    return read_body(o[k][-1], self.writes)
             return None
 
         def style(cwd: str) -> str:
@@ -364,7 +296,7 @@ class Retro:
                 continue
             cmd = inp.get("command", "")
             cwd = c["cwd"]
-            segs = _segments(_tokens(cmd))
+            segs = scan(cmd).words()
             for si, seg in enumerate(segs):
                 if seg[0] == "cd" and len(seg) > 1:  # later segments of this command run there
                     cwd = os.path.normpath(os.path.join(cwd, os.path.expanduser(seg[1])))
@@ -387,7 +319,7 @@ class Retro:
                 if is_merge:
                     merges.append(c)
                 if seg and seg[0] == "git" and "commit" in seg:
-                    pre, o = seg[1: seg.index("commit")], _opts(seg[seg.index("commit") + 1:])
+                    pre, o = seg[1: seg.index("commit")], _opts(seg[seg.index("commit") + 1:], GIT_COMMIT_VALUES)
                     m = o.get("--message") or next((v for k, v in o.items() if re.fullmatch(r"-[a-zA-Z]*m", k)), None)
                     msg = _unheredoc(m[0]) if m else (body_of(o, inline=(), files=("-F", "--file")) or "")
                     subject = msg.strip().splitlines()[0] if msg.strip() else ""
@@ -407,7 +339,7 @@ class Retro:
                 if g is None:
                     continue
                 kind, verb, rest = g
-                o = _opts(rest)
+                o = _opts(rest, value_flags(kind, verb))
                 if kind == "api":
                     fields = [v for k in ("-f", "-F", "--field", "--raw-field") for v in o.get(k, [])]
                     if any(re.search(r"/(?:issues|pulls)/\d+/labels/?$", p) for p in rest if not p.startswith("-")):

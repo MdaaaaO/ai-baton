@@ -17,6 +17,21 @@ Rules, one list each, so every posting path and every after-the-fact finder read
 Classes: `secret` and `attribution` are `block` on every surface; `local-path` and `tracker-key` are `block` on
 `review` and `reply` and `warn` elsewhere; the chat rules are `warn`.
 
+Posts from a tool call (the PreToolUse hook, `ctx_adapter.py hook pre-tool-use`, and `session_retro.py`):
+  `extract(tool_name, tool_input, cwd)` returns the post a call makes — `gh pr|issue create|comment|edit|review`,
+  `gh pr|issue close|reopen --comment`, `gh pr merge` (its subject and body), `gh release create|edit --notes`,
+  `gh api` fields whose key ends in body/title/message, a `graphql` query and `--input`, `git commit -m|-F|--trailer`,
+  a GitHub MCP write, a chat send or draft (a Slack MCP tool told by its name) — or None. `scan()` reads the command
+  whole (continuations, heredocs, stdin, `$(cat <<'EOF' …)`, wrappers, `bash -c`). A text it cannot read is None in
+  the post's texts: "not checked", never clean — a value holding `$X`/`$(…)`/a backtick, stdin from a program, a
+  missing body file or one the command writes first, a command the candidate test (`POST_CANDIDATE_RE`, the one
+  list of posting forms) matches whose quotes do not parse or whose post form sits on no command word
+  (`ssh h gh pr comment …`; `_unexplained`). Only a call that is positively no post is None: a read, a post form that
+  types no text, a mention.
+  `check_post(post)` is the hook's verdict: `secret` and `attribution` deny (a commit message is checked for those
+  two only); a chat send that is not a draft is denied unless the env store's `outbound.chat_send` is `allow`;
+  every other hit, a missing session footer on a new PR and a text it could not read are warnings.
+
 Usage:
   outbound_lint.py <file | -> --surface review|reply|pr|comment|chat|doc-comment|report [--items] [--json]
       One line per hit on stdout: `<class> <rule> [<item>] line <n>: <matched text>` (a secret prints its kind).
@@ -32,7 +47,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shlex
 import sys
 import warnings
 from pathlib import Path
@@ -176,6 +193,753 @@ def lint_text(text: str, surface: str, tracker: tuple[re.Pattern, str] | None = 
                 for m in rx.finditer(bare):
                     add(rule, "warn", n, m.group(0))
     return hits
+
+
+# ── posts from a tool call ──────────────────────────────────────────────────────────────────────────────────
+# The command helpers the retro used first (`_tokens`, `_segments`, `_opts`, `_gh`, `_unheredoc`): one parser for
+# the hook that lints a post before it leaves and the retro that finds it afterwards. `scan()` is the whole read
+# of one command: `$(cat <<TAG … TAG)` bodies and heredocs cut out first (so a quote inside them cannot end a
+# word), line continuations joined, then shell words with the separator before each segment kept.
+SEP = {"&&", "||", ";", "|", "&", "(", ")", ";;", "\n"}
+_PUNCT = "();<>|&\n"
+# a heredoc at the top level of a command: `<<[-]['"]TAG['"]` … a line holding only TAG. Group 1 is the quote,
+# 2 the tag, 3 the rest of the opening line, 4 the body (with its last newline).
+HEREDOC_RE = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n(.*?)^[ \t]*\2[ \t]*$", re.S | re.M)
+# `$(cat <<'TAG'\n…\nTAG\n)`: the commit and body idiom, cut out before shlex (a `"` in the body is no word end)
+SUBST_RE = re.compile(r"\$\(\s*cat\s*<<-?[ \t]*(['\"]?)(\w+)\1[ \t]*\n(.*?)\n[ \t]*\2[ \t]*\n?\s*\)", re.S)
+_MARK = "{}{}"  # a placeholder for a cut body: private-use code points no command holds
+MARK_RE = re.compile("([HS])(\\d+)")
+# a shell expansion the text still holds: `$NAME`, `${…}`, `$(…)`, `$1`, a backtick — its real text is unknown
+EXPAND_RE = re.compile(r"(?<!\\)(?:\$(?:[A-Za-z_{(]|[0-9@*#?$!])|`)")  # `\$`, `` \` `` are literal
+_WRITE_BEFORE_RE = re.compile(r"(?:^|[\s;&|(])(?:cat\s*>>?\s*(\S+)|tee\s+(?:-a\s+)?([^\s<>|;&-]\S*))\s*$")
+_WRITE_AFTER_RE = re.compile(r"^\s*>>?\s*(\S+)")
+FOOTER_RE = re.compile(r"session `[^`\n]+`")  # the self-identifier `kit_profile.py footer` prints
+BODY_MAX = 1 << 20  # a body file past 1 MiB is not read: not checked
+DENY_RULES = ("secret", "attribution")
+CHAT_SEND_VALUES = ("deny", "allow")
+# The fast path's candidate test (ctx_adapter.py `_post_candidate` holds the same pattern, kept import-free; a test
+# holds the two equal). Run on the command with its line continuations joined. A call it matches either is a
+# post `extract` reads, or is positively no post, or is "not checked" — never a silent pass.
+POST_CANDIDATE_RE = re.compile(
+    r"(?<![\w.-])gh\s+(?:api\b[^\n]*?(?:\s-[fFX]|\s--(?:field|raw-field|input|method)\b|\bgraphql\b)"
+    r"|(?:pr|issue)\s+(?:[^\n;&|]*\s)?(?:create|comment|edit|review|merge|close|reopen)\b"
+    r"|release\s+(?:create|edit)\b)"
+    r"|(?<![\w.-])git\b[^\n]*?\bcommit\b")
+# an MCP tool that writes: its last name part holds one of these words (`get_issue`, `search_*`, `list_*` do not)
+MCP_WRITE_RE = re.compile(r"(?:^|_)(?:create|add|update|submit|send|post|reply|push|merge|schedule|comment|edit|"
+                          r"write|draft|review)(?:_|$)")
+# the words that run the next word as the command: `timeout 60 git commit`, `env X=1 gh …`, `if gh …; then`
+WRAPPERS = {"env", "command", "builtin", "nice", "ionice", "sudo", "exec", "time", "nohup", "timeout", "xargs",
+            "stdbuf", "caffeinate", "chronic", "do", "then", "else", "elif", "if", "while", "until", "!", "{"}
+_WRAP_OPTS = {"nice": {"-n"}, "sudo": {"-u", "-g", "-h", "-p", "-C"}, "timeout": {"-s", "-k", "--signal", "--kill-after"},
+              "env": {"-u", "-C", "--unset", "--chdir"}, "ionice": {"-c", "-n", "-p"}, "time": {"-f", "-o"},
+              "xargs": {"-I", "-n", "-P", "-L", "-d", "-a", "-E", "-s", "--max-args", "--max-procs", "--replace",
+                        "--delimiter", "--arg-file"}}
+SHELLS = {"bash", "sh", "zsh", "dash"}
+# flags that always take the next word as their value, whatever it starts with (`--body "- a list"`)
+GIT_COMMIT_VALUES = frozenset({"-m", "--message", "-F", "--file", "-C", "--reuse-message", "-c", "--reedit-message",
+                               "-t", "--template", "--trailer", "--author", "--date", "--cleanup", "--fixup",
+                               "--squash", "--pathspec-from-file"})
+_GH_TEXT_VALUES = frozenset({"-t", "--title", "-b", "--body", "-F", "--body-file", "-R", "--repo"})
+
+
+def value_flags(kind: str, verb: str) -> frozenset:
+    """The flags of `gh <kind> <verb>` that take a value; a short one may hold it attached (`-bTEXT`)."""
+    if kind == "api":
+        return frozenset({"-f", "-F", "--field", "--raw-field", "--input", "-H", "--header", "-X", "--method", "-q",
+                          "--jq", "-t", "--template", "-p", "--preview", "--hostname", "--cache"})
+    if kind == "release":
+        return frozenset({"-n", "--notes", "-F", "--notes-file", "-t", "--title", "--target", "-R", "--repo",
+                          "--discussion-category", "--notes-start-tag"})
+    if verb == "merge":
+        return frozenset({"-t", "--subject", "-b", "--body", "-F", "--body-file", "-A", "--author-email",
+                          "--match-head-commit", "-R", "--repo"})
+    if verb in ("close", "reopen"):
+        return frozenset({"-c", "--comment", "-r", "--reason", "-R", "--repo"})
+    if verb in ("create", "edit"):
+        return _GH_TEXT_VALUES | {"-B", "--base", "-H", "--head", "-l", "--label", "-a", "--assignee", "-m",
+                                  "--milestone", "-p", "--project", "-T", "--template", "--add-label",
+                                  "--remove-label", "--add-assignee", "--add-reviewer"} | (
+            {"-r", "--reviewer"} if kind == "pr" else set())
+    return _GH_TEXT_VALUES
+
+
+def join_continuations(cmd: str) -> str:
+    """`cmd` with every backslash-newline outside single quotes removed, as the shell reads it."""
+    out, i, n, sq, dq = [], 0, len(cmd), False, False
+    while i < n:
+        c = cmd[i]
+        if sq:
+            out.append(c)
+            sq = c != "'"
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            if cmd[i + 1] == "\n":
+                i += 2
+                continue
+            out.append(cmd[i:i + 2])
+            i += 2
+            continue
+        if c == "'" and not dq:
+            sq = True
+        elif c == '"':
+            dq = not dq
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+_OPS_RE = re.compile(r";;&?|;&|&&|\|\||\|&|[();|&\n]")  # the control operators a merged punctuation token holds
+
+
+def _split_ops(t: str) -> list[str]:
+    """A token made only of `( ) ; | &` and newlines → its operators, longest first: shlex glues adjacent
+    punctuation into one token (`);`, `));`, `&&(`, `)|`), and each part separates on its own. `|&` is a pipe,
+    `;&` and `;;&` end a `case` arm like `;;`. Any other token is returned whole."""
+    if not t or not set(t) <= set("();|&\n") or t in SEP:
+        return [t]
+    return [{"|&": "|", ";&": ";;", ";;&": ";;"}.get(op, op) for op in _OPS_RE.findall(t)]
+
+
+def _raw_tokens(cmd: str) -> list[str]:
+    """Shell words; a newline outside quotes is a separator token (`\\n`), and a glued punctuation token is split
+    into its operators (`_split_ops`). Raises ValueError on unbalanced quotes."""
+    lx = shlex.shlex(join_continuations(cmd), posix=True, punctuation_chars=_PUNCT)
+    lx.whitespace = " \t\r"
+    lx.whitespace_split = True
+    return [op for t in lx for op in _split_ops(t)]
+
+
+def _tokens(cmd: str) -> list[str]:
+    """Shell words (see `_raw_tokens`); [] on unbalanced quotes: no argument-level check for this command."""
+    try:
+        return _raw_tokens(cmd)
+    except ValueError:
+        return []
+
+
+def _is_sep(t: str) -> bool:
+    """A control operator; `_raw_tokens` has already split a glued one (`);`) into its parts."""
+    return t in SEP
+
+
+def _segments_sep(tokens: list[str]) -> list[tuple[list[str], str]]:
+    """[(segment, the separator before it)]; the first segment's is ``."""
+    out, cur, sep = [], [], ""
+    for t in tokens:
+        if _is_sep(t):
+            if cur:
+                out.append((cur, sep))
+                cur = []
+                sep = t
+            else:
+                sep = t if t != "\n" or not sep else sep  # `a &&\n b`: the `&&` counts
+        else:
+            cur.append(t)
+    if cur:
+        out.append((cur, sep))
+    return out
+
+
+def _segments(tokens: list[str]) -> list[list[str]]:
+    return [s for s, _ in _segments_sep(tokens)]
+
+
+def _opts(args: list[str], values: frozenset | set = frozenset()) -> dict[str, list[str]]:
+    """`--flag value`, `--flag=value` and `-f value` → {flag: [values]}. A flag in `values` always takes the next
+    word (`-m "- a list"`), and a short one takes an attached value (`-mTEXT`, `-am TEXT`); any other flag takes the
+    next word unless it starts with `-`, so a flag followed by another flag is boolean."""
+    o: dict[str, list[str]] = {}
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a.startswith("-") and len(a) > 1:
+            if "=" in a and a.startswith("--"):
+                k, v = a.split("=", 1)
+                o.setdefault(k, []).append(v)
+            elif a in values:
+                o.setdefault(a, []).append(args[i + 1] if i + 1 < len(args) else "")
+                i += 1
+            elif values and not a.startswith("--") and len(a) > 2:  # `-bTEXT`, `-am TEXT`: getopt's short cluster
+                for j in range(1, len(a)):
+                    f = "-" + a[j]
+                    if f in values:
+                        if a[j + 1:]:
+                            o.setdefault(f, []).append(a[j + 1:])
+                        else:
+                            o.setdefault(f, []).append(args[i + 1] if i + 1 < len(args) else "")
+                            i += 1
+                        break
+                    o.setdefault(f, []).append("")
+            elif i + 1 < len(args) and not args[i + 1].startswith("-"):
+                o.setdefault(a, []).append(args[i + 1])
+                i += 1
+            else:
+                o.setdefault(a, []).append("")
+        i += 1
+    return o
+
+
+def _unheredoc(v: str) -> str:
+    """`$(cat <<'EOF'\\n…\\nEOF\\n)` (the usual commit / body idiom) → the text between the markers."""
+    m = re.match(r"\s*\$\(\s*cat\s*<<-?\s*['\"]?(\w+)['\"]?\n(.*?)\n\s*\1\s*\n?\s*\)\s*$", v, re.S)
+    return m.group(2) if m else v
+
+
+def _command_at(seg: list[str]) -> int | None:
+    """The index of the word a segment runs, past `VAR=value` prefixes and wrapper words with their options."""
+    i = 0
+    while i < len(seg):
+        t = seg[i]
+        if re.match(r"^[A-Za-z_]\w*=", t):
+            i += 1
+            continue
+        b = os.path.basename(t)
+        if b in WRAPPERS:
+            i += 1
+            opts = _WRAP_OPTS.get(b, set())
+            while i < len(seg) and seg[i].startswith("-") and len(seg[i]) > 1:
+                i += 2 if seg[i] in opts else 1
+            if b == "timeout" and i < len(seg):
+                i += 1  # the duration
+            continue
+        return i
+    return None
+
+
+def _gh(seg: list[str], strict: bool = False) -> tuple[str, str, list[str]] | None:
+    """(`pr`|`issue`|`api`|`release`, verb, rest) when the segment runs `gh`. `strict` (the hook): only `gh` as the
+    command word, so `echo gh pr comment …` is no post; the retro looks anywhere, a finder that may over-find."""
+    if strict:
+        at = _command_at(seg)
+        starts = [at] if at is not None else []
+    else:
+        starts = [i for i, t in enumerate(seg) if os.path.basename(t) == "gh"][:1]
+    for i in starts:
+        if os.path.basename(seg[i]) != "gh" or i + 1 >= len(seg):
+            return None
+        if seg[i + 1] == "api":
+            return "api", "", seg[i + 2:]
+        if seg[i + 1] in ("pr", "issue", "release") and i + 2 < len(seg):
+            if seg[i + 1] == "release" and not strict:
+                return None  # the retro reads pr, issue and api only, as it did
+            return seg[i + 1], seg[i + 2], seg[i + 3:]
+        return None
+    return None
+
+
+def _git_commit(seg: list[str]) -> tuple[list[str], list[str]] | None:
+    """(git's own options, commit's arguments) when the segment runs `git [-C dir] [-c k=v] commit …`, wrappers
+    (`timeout 60`, `env X=1`) skipped."""
+    at = _command_at(seg)
+    if at is None or os.path.basename(seg[at]) != "git":
+        return None
+    toks = seg[at:]
+    i = 1
+    while i < len(toks) and toks[i].startswith("-"):
+        i += 2 if toks[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else 1
+    if i < len(toks) and toks[i] == "commit":
+        return toks[1:i], toks[i + 1:]
+    return None
+
+
+def split_heredocs(cmd: str, docs: list | None = None) -> tuple[str, dict[str, str]]:
+    """(the command with every top-level heredoc body cut out, {path: body} for each heredoc that writes a file —
+    `cat > f <<EOF`, `cat <<EOF > f`, `tee f <<EOF`). Each cut heredoc leaves `<< <mark>` in the command; with
+    `docs` given, its (body, quoted tag) is appended there, the mark's number its index — the stdin a `-F -`
+    reads. A heredoc inside `$(…)` on its own line stays in the command (see `scan` for the `$(cat <<…)` idiom)."""
+    writes: dict[str, str] = {}
+    out, pos = [], 0
+    for m in HEREDOC_RE.finditer(cmd):
+        if m.start() < pos:
+            continue
+        line_start = cmd.rfind("\n", 0, m.start()) + 1
+        before = cmd[line_start:m.start()]
+        if "$(" in before:
+            continue
+        body = m.group(4)[:-1] if m.group(4).endswith("\n") else m.group(4)
+        w = _WRITE_BEFORE_RE.search(before)
+        path = (w.group(1) or w.group(2)) if w else None
+        if not path:
+            a = _WRITE_AFTER_RE.match(m.group(3))
+            path = a.group(1) if a else None
+        if path:
+            writes[path.strip("'\"")] = body
+        if docs is not None:
+            docs.append((body, bool(m.group(1))))
+            out.append(cmd[pos:m.start()] + "<< " + _MARK.format("H", len(docs) - 1) + m.group(3))
+        else:
+            out.append(cmd[pos:m.start()] + f"<<{m.group(1)}{m.group(2)}{m.group(1)}{m.group(3)}")
+        pos = m.end()
+    out.append(cmd[pos:])
+    return "".join(out), writes
+
+
+def _resolve(path: str, cwd: str) -> str:
+    return os.path.normpath(os.path.join(cwd or os.getcwd(), os.path.expanduser(path)))
+
+
+def read_body(path: str, writes: dict[str, str], cwd: str = "") -> str | None:
+    """A body file's text: the heredoc in the same command that writes it first, then the file on disk; None when
+    it cannot be read (stdin `-`, missing, unreadable, too large) — "not checked", never clean. `extract` reads
+    stdin itself (`Scan.stdin`) before it calls this."""
+    if not path or path == "-":
+        return None
+    if path in writes:
+        return writes[path]
+    want = _resolve(path, cwd)
+    for p, body in writes.items():
+        if _resolve(p, cwd) == want:
+            return body
+    try:
+        if os.path.getsize(want) > BODY_MAX:
+            return None
+        with open(want, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def _is_redir(t: str) -> bool:
+    return bool(t) and set(t) <= set("<>&|") and ("<" in t or ">" in t)
+
+
+class Scan:
+    """One command read whole: `segments` [(args, separator before, redirections [(op, target)])], `writes` (a
+    heredoc that writes a file), `ok` False when the words do not parse (unbalanced quotes)."""
+
+    def __init__(self, cmd: str):
+        self.subs: list[tuple[str, bool]] = []
+        self.docs: list[tuple[str, bool]] = []
+
+        def cut(m: re.Match) -> str:
+            self.subs.append((m.group(3), bool(m.group(1))))
+            return _MARK.format("S", len(self.subs) - 1)
+
+        flat, self.writes = split_heredocs(SUBST_RE.sub(cut, cmd), self.docs)
+        self.writes = {p: self.expand(b) for p, b in self.writes.items()}
+        self.flat = join_continuations(flat)
+        try:
+            toks, self.ok = _raw_tokens(self.flat), True
+        except ValueError:
+            toks, self.ok = [], False
+        self.segments: list[tuple[list[str], str, list[tuple[str, str]]]] = []
+        self.full = _segments(toks)  # each segment's words, redirections kept: what the retro reads
+        for seg, sep in _segments_sep(toks):
+            args, redirs, i = [], [], 0
+            while i < len(seg):
+                if _is_redir(seg[i]):
+                    redirs.append((seg[i], seg[i + 1] if i + 1 < len(seg) else ""))
+                    i += 2
+                    continue
+                args.append(seg[i])
+                i += 1
+            if args:
+                self.segments.append((args, sep, redirs))
+
+    def expand(self, v: str) -> str:
+        """`v` with every cut body put back: the text it stands for."""
+        return MARK_RE.sub(lambda m: (self.subs if m.group(1) == "S" else self.docs)[int(m.group(2))][0], v)
+
+    def dynamic(self, v: str) -> bool:
+        """True when the text `v` stands for holds a shell expansion the hook cannot know (`$X`, `$(…)`, a backtick):
+        outside single quotes, or in a heredoc body with an unquoted tag."""
+        for m in MARK_RE.finditer(v):
+            body, quoted = (self.subs if m.group(1) == "S" else self.docs)[int(m.group(2))]
+            if not quoted and EXPAND_RE.search(body):
+                return True
+        bare = MARK_RE.sub("", v)
+        return bool(EXPAND_RE.search(bare)) and f"'{bare}'" not in self.flat
+
+    def words(self) -> list[list[str]]:
+        """Each segment's words, redirections kept, with every cut body put back (what the retro reads)."""
+        return [[self.expand(t) for t in seg] for seg in self.full]
+
+    def stdin(self, i: int, cwd: str) -> str | None:
+        """The text segment `i` reads on stdin: its heredoc, `<<< word`, `< file`, or a `cat`/`echo`/`printf` piped
+        into it; None when stdin comes from elsewhere (a program's output, the terminal)."""
+        args, sep, redirs = self.segments[i]
+        for op, target in redirs:
+            if op == "<<":
+                m = MARK_RE.fullmatch(target)
+                return self.docs[int(m.group(2))][0] + "\n" if m and m.group(1) == "H" else None
+            if op == "<<<":
+                return self.expand(target) + "\n"
+            if op == "<":
+                return read_body(target, self.writes, cwd)
+        if sep != "|" or i == 0:
+            return None
+        prev = self.segments[i - 1][0]
+        at = _command_at(prev)
+        if at is None:
+            return None
+        word, rest = os.path.basename(prev[at]), [self.expand(t) for t in prev[at + 1:]]
+        if word == "cat":
+            files = [t for t in rest if not t.startswith("-") or t == "-"]
+            if not files or files == ["-"]:
+                return self.stdin(i - 1, cwd)
+            parts = [read_body(f, self.writes, cwd) for f in files]
+            return None if any(p is None for p in parts) else "".join(parts)
+        if word == "echo":
+            while rest and re.fullmatch(r"-[neE]+", rest[0]):
+                rest = rest[1:]
+            return " ".join(rest) + "\n"
+        if word == "printf" and len(rest) == 1 and "%" not in rest[0]:
+            return rest[0]
+        return None
+
+    def generated(self, upto: int, cwd: str) -> set[str]:
+        """The paths segments before `upto` write (`>`, `>>`, `tee`, a `cp`/`mv` target), resolved."""
+        out: set[str] = set()
+        for args, _, redirs in self.segments[:upto]:
+            for op, target in redirs:
+                if ">" in op and target and not target.isdigit():
+                    out.add(_resolve(self.expand(target), cwd))
+            at = _command_at(args)
+            if at is None:
+                continue
+            word, rest = os.path.basename(args[at]), [t for t in args[at + 1:] if not t.startswith("-")]
+            if word == "tee":
+                out.update(_resolve(self.expand(t), cwd) for t in rest)
+            elif word in ("cp", "mv", "install") and rest:
+                out.add(_resolve(self.expand(rest[-1]), cwd))
+        return out
+
+
+def scan(cmd: str) -> Scan:
+    return Scan(cmd)
+
+
+def _post(surface: str, what: str, texts: list[tuple[str, str | None]], **extra) -> dict:
+    return {"surface": surface, "what": what, "texts": texts, "chat": extra.get("chat"),
+            "footer": bool(extra.get("footer"))}
+
+
+def _chat_kind(name: str) -> str | None:
+    """`send`, `draft` or None for an MCP tool, told by its name the way session_stats.py counts Slack calls."""
+    low = name.lower()
+    if not low.startswith("mcp__") or "slack" not in low:
+        return None
+    tail = low.rsplit("__", 1)[-1]
+    if "draft" in tail:
+        return "draft"
+    if re.search(r"(?:send|post|schedule)_?message|chat_?post|reply", tail):
+        return "send"
+    return None
+
+
+MCP_TEXT_KEYS = ("title", "body", "comment", "commit_title", "commit_message")
+MCP_UNREAD_KEYS = ("content", "files", "description", "text", "markdown", "markdown_text", "document_content")
+
+
+def _mcp_post(name: str, inp: dict) -> dict | None:
+    """A GitHub or Slack MCP tool that writes (`MCP_WRITE_RE` on its last name part); a read tool is no post. A
+    text field it does not lint (a file's content, a canvas) is "not checked"."""
+    low = name.lower()
+    tool = name.rsplit("__", 1)[-1]
+    if not (low.startswith("mcp__") and ("github" in low or "slack" in low) and MCP_WRITE_RE.search(tool.lower())):
+        return None
+    chat = _chat_kind(name)
+    if chat:
+        text = next((inp[k] for k in ("message", "text", "markdown_text", "content") if isinstance(inp.get(k), str)), "")
+        return _post("chat", tool, [("message", text)], chat=chat)
+    unread = [(f"{k} (file contents and canvases are not read)", None) for k in MCP_UNREAD_KEYS if inp.get(k)]
+    if "github" in low and "file" in tool.lower() and isinstance(inp.get("message"), str):  # create_or_update_file
+        return _post("commit", tool, [("commit message", inp["message"])] + unread)
+    texts = [(k, inp[k]) for k in MCP_TEXT_KEYS if isinstance(inp.get(k), str)]
+    if not texts and not unread:
+        return None
+    is_pr = bool(re.search(r"create_pull_request$", tool))
+    surface = "commit" if "merge" in tool.lower() else "pr" if is_pr else "comment"
+    return _post(surface, tool, texts + unread, footer=is_pr and isinstance(inp.get("body"), str))
+
+
+def extract(tool_name: str, tool_input: dict, cwd: str = "") -> dict | None:
+    """The post one tool call makes, or None: {surface, what, texts: [(label, text | None)], chat, footer}.
+    `surface` is `pr`, `comment`, `commit` or `chat`; a text of None could not be read (not checked); `chat` is
+    `send` or `draft` on a chat tool; `footer` asks for the session self-identifier (a new PR's body). A command
+    with several posts returns them merged: one verdict for the call. A command the candidate test matches that
+    does not parse is a post with nothing read: "not checked", never a silent pass."""
+    if not isinstance(tool_input, dict):
+        return None
+    if tool_name != "Bash":
+        return _mcp_post(str(tool_name or ""), tool_input)
+    cmd = tool_input.get("command")
+    if not isinstance(cmd, str) or not cmd.strip():
+        return None
+    return _merge(_bash_posts(cmd, cwd, 0))
+
+
+def _merge(posts: list[dict]) -> dict | None:
+    if not posts:
+        return None
+    if len(posts) == 1:
+        return posts[0]
+    rank = ("commit", "comment", "pr")
+    return _post(max((p["surface"] for p in posts), key=rank.index), " + ".join(p["what"] for p in posts),
+                 [(f"{p['what']} {lab}", t) for p in posts for lab, t in p["texts"]],
+                 footer=any(p["footer"] for p in posts))
+
+
+def _unparsed(why: str) -> dict:
+    return _post("comment", "a post command", [(f"command ({why})", None)])
+
+
+def _bash_posts(cmd: str, cwd: str, depth: int) -> list[dict]:
+    candidate = bool(POST_CANDIDATE_RE.search(join_continuations(cmd)))
+    if depth > 3:
+        return [_unparsed("nested too deep")] if candidate else []
+    sc = Scan(cmd)
+    if not sc.ok:
+        return [_unparsed("its quotes do not parse")] if candidate else []
+    posts: list[dict] = []
+    for i, (args, _, _) in enumerate(sc.segments):
+        if args[0] == "cd" and len(args) > 1:  # later segments of this command run there
+            cwd = _resolve(sc.expand(args[1]), cwd)
+            continue
+        at = _command_at(args)
+        if at is not None and os.path.basename(args[at]) in SHELLS and at + 1 < len(args):
+            c = next((k for k in range(at + 1, len(args)) if re.fullmatch(r"-[a-z]*c[a-z]*", args[k])), None)
+            if c is not None and c + 1 < len(args):  # `bash -c '…'`: the string is a command of its own
+                posts += _bash_posts(sc.expand(args[c + 1]), cwd, depth + 1)
+                continue
+        if at is not None and args[at] == "eval":
+            posts += _bash_posts(" ".join(sc.expand(t) for t in args[at + 1:]), cwd, depth + 1)
+            continue
+        p = _bash_post(sc, i, cwd)
+        if p:
+            posts.append(p)
+        if at is not None and os.path.basename(args[at]) in SHELLS and all(t.startswith("-") for t in args[at + 1:]):
+            text = sc.stdin(i, cwd)  # `bash <<'EOF' … EOF`, `echo '…' | sh`: the script is the stdin
+            if text and POST_CANDIDATE_RE.search(text):
+                posts += _bash_posts(text, cwd, depth + 1)
+                continue
+        for t in args:  # `"$(gh pr create …)"`, `` `git commit …` ``: a post inside a quoted command substitution
+            live = re.sub(r"\\[`$]", "", t)  # `\`` and `\$` are literal, and so is a single-quoted word
+            if ("$(" in live or "`" in live) and f"'{t}'" not in sc.flat and POST_CANDIDATE_RE.search(live):
+                inner = re.findall(r"\$\((.*)\)|`([^`]*)`", live, re.S)
+                posts += [q for a, b in inner for q in _bash_posts(a or b, cwd, depth + 1)]  # each level: the rule below
+    if candidate and not posts and _unexplained(sc):
+        return [_unparsed("a post form the parser did not place")]
+    return posts
+
+
+# The words after these command words are data, never a command: `echo gh pr comment …`, `grep "git commit" …`
+TEXT_COMMANDS = frozenset({"echo", "printf", "grep", "egrep", "fgrep", "rg", "ag", "ack", "sed", "awk", "jq", "cat",
+                           "head", "tail", "wc", "sort", "uniq", "less", "test", "[", "[[", ":", "true", "false"})
+
+
+def _unexplained(sc: Scan) -> bool:
+    """True when the candidate test (`POST_CANDIDATE_RE`, the one list of posting forms) still matches after every
+    place it may match without a post is blanked out: a `gh`/`git` command word (the segment was read: a post, a
+    read verb like `gh pr view`, `git log --grep commit`, or a post form that types no text like `git commit
+    --no-edit`), the arguments of a `TEXT_COMMANDS` word, and any one word that holds the whole match (a quoted
+    mention: `grep "gh pr comment"`). What is left is a post form the parser did not place on a command word (a
+    separator it lost, `ssh h gh pr comment …`, `find -exec git commit …`, an unquoted backtick): "not checked"."""
+    rest = []
+    for args, _, _ in sc.segments:
+        at = _command_at(args)
+        words = list(args)
+        if at is not None:
+            word = os.path.basename(words[at])
+            if word in ("gh", "git"):
+                words[at] = "_"
+            elif word in TEXT_COMMANDS:
+                words[at + 1:] = []
+        rest.append(" ".join("_" if POST_CANDIDATE_RE.search(w) else w for w in words))
+    return bool(POST_CANDIDATE_RE.search("\n".join(rest)))
+
+
+def _value(sc: Scan, label: str, v: str) -> list[tuple[str, str | None]]:
+    """The text a flag's value stands for, and a "not checked" entry beside it when it holds a shell expansion: the
+    literal text is still linted (a token typed beside `$X` still leaves)."""
+    text = _unheredoc(sc.expand(v))
+    bare = MARK_RE.sub("", v)
+    # in double quotes the shell drops the `\` of `\$` and `` \` ``; shlex keeps it
+    if f"'{bare}'" not in sc.flat and not MARK_RE.search(v):
+        text = re.sub(r"\\([$`])", r"\1", text)
+    if sc.dynamic(v):
+        return [(label, text), (f"{label} (holds an unexpanded `$…` or backtick)", None)]
+    return [(label, text)]
+
+
+def _body_file(sc: Scan, i: int, label: str, path: str, cwd: str) -> list[tuple[str, str | None]]:
+    """A body file's text: `-` (or `/dev/stdin`) is the segment's stdin, a heredoc that writes it wins, a file an
+    earlier segment of this command writes is not checked (the disk copy is stale), else the file on disk."""
+    path = sc.expand(path)
+    if path in ("-", "/dev/stdin"):
+        text = sc.stdin(i, cwd)
+        return [(label, text)] if text is not None else [(f"{label} (stdin from another program)", None)]
+    in_writes = path in sc.writes or any(_resolve(p, cwd) == _resolve(path, cwd) for p in sc.writes)
+    if not in_writes and _resolve(path, cwd) in sc.generated(i, cwd):
+        return [(f"{label} (a file this command writes first)", None)]
+    text = read_body(path, sc.writes, cwd)
+    if text is None:
+        return [(f"{label} (a missing or unreadable file)", None)]
+    if in_writes and any(sc.docs[k][0] == text and not sc.docs[k][1] and EXPAND_RE.search(text)
+                         for k in range(len(sc.docs))):
+        return [(label, text), (f"{label} (holds an unexpanded `$…` or backtick)", None)]
+    return [(label, text)]
+
+
+def _bash_post(sc: Scan, i: int, cwd: str) -> dict | None:
+    seg = sc.segments[i][0]
+    gc = _git_commit(seg)
+    if gc:
+        pre, args = gc
+        wd = _resolve(sc.expand(pre[pre.index("-C") + 1]), cwd) if "-C" in pre[:-1] else cwd
+        o = _opts(args, GIT_COMMIT_VALUES)
+        texts: list[tuple[str, str | None]] = []
+        msgs = o.get("--message", []) + o.get("-m", [])
+        if msgs:
+            parts = [_value(sc, "commit message", m) for m in msgs]
+            texts.append(("commit message", "\n\n".join(p[0][1] for p in parts)))
+            texts += [e for p in parts for e in p[1:]]
+        files = o.get("-F") or o.get("--file")
+        if files and not msgs:
+            texts += _body_file(sc, i, "commit message", files[-1], wd)
+        for tr in o.get("--trailer", []):  # `--trailer "K: v"` or `K=v` lands in the message as `K: v`
+            t = sc.expand(tr)
+            if re.match(r"^[\w-]+\s*=", t):
+                t = re.sub(r"^([\w-]+)\s*=\s*", r"\1: ", t)
+            texts.append(("commit trailer", t))
+            if sc.dynamic(tr):
+                texts.append(("commit trailer (holds an unexpanded `$…` or backtick)", None))
+        # no -m, -F or --trailer: the editor, `--no-edit`, `-C <commit>` — this call types no new text
+        return _post("commit", "git commit", texts) if texts else None
+    g = _gh(seg, strict=True)
+    if g is None:
+        return None
+    kind, verb, rest = g
+    o = _opts(rest, value_flags(kind, verb))
+    if kind == "api":
+        return _api_post(sc, i, rest, o, cwd)
+    if kind == "release":
+        if verb not in ("create", "edit"):
+            return None
+        texts = []
+        title = o.get("--title") or o.get("-t")
+        if title:
+            texts += _value(sc, "title", title[-1])
+        notes = o.get("--notes") or o.get("-n")
+        nfile = o.get("--notes-file") or o.get("-F")
+        if notes:
+            texts += _value(sc, "notes", notes[-1])
+        elif nfile:
+            texts += _body_file(sc, i, "notes", nfile[-1], cwd)
+        return _post("comment", f"gh release {verb}", texts) if texts else None
+    if verb == "merge" and kind == "pr":
+        texts = []
+        for k, flags in (("subject", ("--subject", "-t")), ("body", ("--body", "-b"))):
+            v = next((o[f][-1] for f in flags if o.get(f)), None)
+            if v is not None:
+                texts += _value(sc, f"merge {k}", v)
+        bf = o.get("--body-file") or o.get("-F")
+        if bf:
+            texts += _body_file(sc, i, "merge body", bf[-1], cwd)
+        return _post("commit", "gh pr merge", texts) if texts else None
+    if verb in ("close", "reopen"):
+        c = o.get("--comment") or o.get("-c")
+        return _post("comment", f"gh {kind} {verb}", _value(sc, "comment", c[-1])) if c and c[-1] else None
+    if verb not in ("create", "comment", "edit", "review"):
+        return None
+    texts = []
+    title = o.get("--title") or o.get("-t")
+    if title:
+        texts += _value(sc, "title", title[-1])
+    inline = o.get("--body") or o.get("-b")
+    files = o.get("--body-file") or o.get("-F")
+    if inline:
+        texts += _value(sc, "body", inline[-1])
+    elif files:
+        texts += _body_file(sc, i, "body", files[-1], cwd)
+    elif kind == "pr" and verb == "create" and any(k.startswith("--fill") or k == "-f" for k in o):
+        texts.append(("body (`--fill`: the commits' messages)", None))
+    if not texts:
+        return None
+    new_pr = kind == "pr" and verb == "create"
+    return _post("pr" if kind == "pr" and verb in ("create", "edit") else "comment", f"gh {kind} {verb}", texts,
+                 footer=new_pr and bool(inline or files))
+
+
+def _api_post(sc: Scan, i: int, rest: list[str], o: dict, cwd: str) -> dict | None:
+    """`gh api`: every `-f/-F` field whose key ends in body/title/message (`comments[][body]` too), the `query` of
+    `graphql`, and `--input <file|->` read like a body file."""
+    graphql = "graphql" in rest
+    texts: list[tuple[str, str | None]] = []
+    for flag in ("-f", "-F", "--field", "--raw-field"):
+        for v in o.get(flag, []):
+            k, _, val = v.partition("=")
+            leaf = (re.findall(r"[^\[\]]+", k) or [""])[-1].lower()
+            if leaf.endswith(("body", "title", "message")) or (graphql and leaf == "query"):
+                label = f"api {leaf}"
+                if val.startswith("@") and flag in ("-F", "--field"):
+                    texts += _body_file(sc, i, label, val[1:], cwd)
+                else:
+                    texts += _value(sc, label, val)
+    for path in o.get("--input", [])[-1:]:
+        texts += _body_file(sc, i, "api input", path, cwd)
+    return _post("comment", "gh api", texts) if texts else None
+
+
+def chat_send_setting() -> str:
+    """`outbound.chat_send` from the env store: `deny` (the default, also with no store) or `allow`. Any other value
+    raises ValueError naming it, as does a store that does not load, so the hook denies with that reason instead
+    of reading either as a setting."""
+    import kit_profile as profile
+    try:
+        val = profile.get("outbound.chat_send", "deny")
+    except SystemExit:  # kit_profile's one-line error for a broken store: the default holds, said aloud
+        raise ValueError("outbound.chat_send unreadable (the env store does not load)") from None
+    if val is None or val == "":
+        return "deny"
+    if val not in CHAT_SEND_VALUES:
+        raise ValueError(f"outbound.chat_send is {val!r}, not one of {', '.join(CHAT_SEND_VALUES)}")
+    return val
+
+
+def check_post(post: dict, tracker=None, chat_send: str | None = None) -> dict:
+    """The hook's verdict on one post: {deny: [lines], warn: [lines], unchecked: [labels]}. No line carries a token.
+    `tracker` and `chat_send` default to the env store's (`tracker_rule()`, `chat_send_setting()`); a store the
+    tracker rule cannot read turns into one warning, so the deny rules still run."""
+    deny: list[str] = []
+    warn: list[str] = []
+    unchecked: list[str] = []
+    what = post["what"]
+    if tracker is None and post["surface"] != "commit":
+        try:
+            tracker = tracker_rule()
+        except NotChecked as e:
+            warn.append(f"tracker-key not checked: {e}")
+    if post.get("chat") == "send":
+        try:
+            setting = chat_send if chat_send is not None else chat_send_setting()
+        except ValueError as e:
+            setting = "deny"
+            deny.append(f"chat-send: {e} — a direct send stays denied until it is `allow` or `deny`")
+        else:
+            if setting != "allow":
+                deny.append(f"chat-send: `{what}` sends a chat message; a session drafts it (the draft tool) and the "
+                            "user sends it — set `outbound.chat_send` to `allow` in the env store to let sends through")
+    lint_surface = {"commit": "comment"}.get(post["surface"], post["surface"])
+    for label, text in post["texts"]:
+        if text is None:
+            unchecked.append(label)
+            warn.append(f"not checked: the {label} of `{what}` could not be read, so it was not linted — lint "
+                        f"the text yourself: outbound_lint.py <file> --surface {lint_surface}")
+            continue
+        for h in lint_text(text, lint_surface, tracker if post["surface"] != "commit" else None):
+            if post["surface"] == "commit" and h["rule"] not in DENY_RULES:
+                continue
+            line = f"{h['rule']} in the {label} line {h['line']}: {h['match']}"
+            (deny if h["rule"] in DENY_RULES else warn).append(line)
+    if post.get("footer"):
+        bodies = [t for lab, t in post["texts"] if lab.endswith("body") and "merge" not in lab and t is not None]
+        if bodies and not any(FOOTER_RE.search(b) for b in bodies):
+            warn.append(f"missing-footer: the body of `{what}` has no `session `<name>`` line "
+                        "(`kit_profile.py footer` prints it)")
+    return {"deny": deny, "warn": warn, "unchecked": unchecked}
 
 
 def _items(raw: str, as_items: bool) -> list[tuple[str, str]]:
