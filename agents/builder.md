@@ -64,11 +64,11 @@ sha a peer quoted is a pointer, never the state.
 - **First `READY`: the full local run.** No PR exists yet, so no hosted run: the first `READY` rests on the repo's full
   local CI command (`swarm.ci_command`), exit 0 at the head you send.
 - **Fix round: touched tests, push, hosted pass, then `READY`.** After a re-brief the draft PR exists and the hosted
-  workflow (`swarm.ci_workflow`, default `ci`) runs on every push. Run only the test files you touched (and the skill
-  check when you changed a skill or agent file), push, then wait for
-  `python3 $BATON/context-db/bin/ci_evidence.py check --repo <o/r> --sha <full pushed sha>` in a background loop until it
-  stops printing `pending`. Send `READY` only on `CI: pass` at exactly that sha; the body's CI line names the run. A
-  failed run: read its log, fix, push, wait again. `not available`, or no run after 10 minutes: the full local run.
+  workflow runs on every push. Run only the test files you touched (and the skill check when you changed a skill or
+  agent file), push, then run `python3 $BATON/context-db/bin/ci_evidence.py check --repo <o/r> --sha <full pushed sha>`
+  in a background loop while it exits 3 (pending), or 4 (no run) inside the window. Send `READY` only on `CI: pass`
+  at exactly that sha, and name the run in the body's CI line. Every other exit is `$BATON/docs/swarm.md` § Hosted CI
+  as evidence: exit 1 is a fix, never the local run; the rest is the full local run.
 
 ## Permission routing
 

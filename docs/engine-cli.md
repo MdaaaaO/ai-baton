@@ -1084,7 +1084,9 @@ Usage:
       Runs each command check in <dir> (shell, default 120 s timeout) and prints one line per id:
       `DW-<n> passing`, `DW-<n> failing (exit <code>)`, `DW-<n> timeout` or `DW-<n> manual`. A `--skip`
       id is not run and prints `DW-<n> skipped`: the verifier leaves out the CI-command id whose evidence is
-      the hosted run (`ci_evidence.py check`). A `--skip` id the ticket does not define is refused (exit 2). It runs the
+      the hosted run (`ci_evidence.py check`). Only an id whose check is exactly the repo's CI command (config
+      `swarm.ci_command`, default `make -C context-db ci`) may be skipped; any other id, an id the ticket does not
+      define, or a `swarm.ci_command` that is not a non-empty string is refused (exit 2). It runs the
       ticket's text as a shell command, so the file is the issue BODY only — never comments, which anyone can
       post — and a file holding more than one `## Done when` section is refused (exit 2). A timeout kills the
       check's whole process group.
@@ -1129,31 +1131,37 @@ gates on every push to a PR; this tool reads its result at one exact commit, and
 conflict-free merges of the base from one that changed anything else (docs/swarm.md § Hosted CI as evidence).
 
 Usage:
-  ci_evidence.py check --repo <owner/repo> --sha <full sha> [--workflow <name>]
+  ci_evidence.py check --repo <owner/repo> --sha <full sha> [--workflow <name>] [--event <event>]
       Asks `gh run list` for the runs of the workflow (`--workflow`, else config `swarm.ci_workflow`, default `ci`)
-      at exactly that commit and prints one line. The newest run at the sha decides:
-        `CI: pass <workflow> run <id> at <sha>`                         exit 0 — completed, conclusion success
-        `CI: failed <workflow> run <id> at <sha> (<conclusion>)`        exit 1 — completed, any other conclusion
-        `CI: pending <workflow> run <id> at <sha> (<status>)`           exit 3 — queued, in progress, waiting
-        `CI: no run of <workflow> at <sha>`                             exit 4
+      at exactly that commit, with `--event` only those of that trigger (`pull_request` on a PR head, `push` on the
+      default branch), and prints one line. Every run at the sha counts, never the newest alone:
+        `CI: failed <workflow> run <id> at <sha> (<conclusion>)`        exit 1 — any run concluded otherwise than
+                                                                         success, cancelled, skipped, stale, neutral
+        `CI: pending <workflow> run <id> at <sha> (<status>)`           exit 3 — else any run not completed
+        `CI: pass <workflow> run <id> at <sha> (event <e>, branch <b>)` exit 0 — else at least one success
+        `CI: no run of <workflow> at <sha>[ that counts (<n> <conclusion>…)]`
+                                                                         exit 4 — none, or only cancelled, skipped,
+                                                                         stale or neutral runs (no evidence either way)
         `CI: other sha — run <id> of <workflow> is at <sha'>, not <sha>` exit 5 — gh answered with another commit
         `CI: not available — <why>`                                     exit 6 — no gh, or no such workflow here
         `CI: error — <why>`                                             exit 7 — gh failed otherwise, or bad JSON
       The sha must be the full 40 (or 64) hex characters: a short one is refused (exit 2), never matched by prefix.
-      Any exit but 0 means the caller runs the CI command locally, as before.
+      What each exit makes the caller do is docs/swarm.md § Hosted CI as evidence.
   ci_evidence.py merge-only --repo-dir <clone> --from <read sha> --to <head> --base <ref>
       Whether <head> differs from the already read <from> only by conflict-free merges of <base>: every commit on
       the first-parent chain from <from> (exclusive) to <head> is a two-parent merge whose second parent is in
-      <base> and whose tree equals git's own merge of its parents (`git merge-tree --write-tree`).
+      <base> and whose tree equals git's own merge of its parents (`git merge-tree --write-tree`, git 2.38 or later).
         `MERGE-ONLY: yes — <n> merge(s) of <base> from <from7> to <to7>`  exit 0 (n is 0 when the two are equal)
         `MERGE-ONLY: no — <commit7> <why>`                                  exit 1 — a hand edit, a conflict, a
-                                                                             non-merge commit, a merge of another
-                                                                             branch, or <from> not on the chain
-        `MERGE-ONLY: error — <why>`                                         exit 7 — a git call failed
-      A ref that does not resolve to a commit is exit 2.
+                                                                             non-merge or octopus commit, a merge of
+                                                                             another branch, or <from> off the chain
+        `MERGE-ONLY: error — <why>`                                         exit 7 — git older than 2.38, no git,
+                                                                             or a git call that failed
+      A --repo-dir that is no directory or no git repository, and a ref that does not resolve to a commit: exit 2.
 
-Exit 2: bad usage, a bad value (a short sha, an empty workflow name, a `swarm.ci_workflow` that is not a non-empty
-string), or a ref that does not resolve. Stdlib only; `gh` and `git` are the only programs it runs.
+Exit 2: bad usage or a bad value (a short sha, a --repo that is not owner/repo, an empty workflow or event name, a
+`swarm.ci_workflow` that is not a non-empty string, a --repo-dir or ref as above). Stdlib only; `gh` and `git` are
+the only programs it runs.
 
 positional arguments:
   {check,merge-only}

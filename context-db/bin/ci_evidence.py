@@ -6,31 +6,37 @@ gates on every push to a PR; this tool reads its result at one exact commit, and
 conflict-free merges of the base from one that changed anything else (docs/swarm.md § Hosted CI as evidence).
 
 Usage:
-  ci_evidence.py check --repo <owner/repo> --sha <full sha> [--workflow <name>]
+  ci_evidence.py check --repo <owner/repo> --sha <full sha> [--workflow <name>] [--event <event>]
       Asks `gh run list` for the runs of the workflow (`--workflow`, else config `swarm.ci_workflow`, default `ci`)
-      at exactly that commit and prints one line. The newest run at the sha decides:
-        `CI: pass <workflow> run <id> at <sha>`                         exit 0 — completed, conclusion success
-        `CI: failed <workflow> run <id> at <sha> (<conclusion>)`        exit 1 — completed, any other conclusion
-        `CI: pending <workflow> run <id> at <sha> (<status>)`           exit 3 — queued, in progress, waiting
-        `CI: no run of <workflow> at <sha>`                             exit 4
+      at exactly that commit, with `--event` only those of that trigger (`pull_request` on a PR head, `push` on the
+      default branch), and prints one line. Every run at the sha counts, never the newest alone:
+        `CI: failed <workflow> run <id> at <sha> (<conclusion>)`        exit 1 — any run concluded otherwise than
+                                                                         success, cancelled, skipped, stale, neutral
+        `CI: pending <workflow> run <id> at <sha> (<status>)`           exit 3 — else any run not completed
+        `CI: pass <workflow> run <id> at <sha> (event <e>, branch <b>)` exit 0 — else at least one success
+        `CI: no run of <workflow> at <sha>[ that counts (<n> <conclusion>…)]`
+                                                                         exit 4 — none, or only cancelled, skipped,
+                                                                         stale or neutral runs (no evidence either way)
         `CI: other sha — run <id> of <workflow> is at <sha'>, not <sha>` exit 5 — gh answered with another commit
         `CI: not available — <why>`                                     exit 6 — no gh, or no such workflow here
         `CI: error — <why>`                                             exit 7 — gh failed otherwise, or bad JSON
       The sha must be the full 40 (or 64) hex characters: a short one is refused (exit 2), never matched by prefix.
-      Any exit but 0 means the caller runs the CI command locally, as before.
+      What each exit makes the caller do is docs/swarm.md § Hosted CI as evidence.
   ci_evidence.py merge-only --repo-dir <clone> --from <read sha> --to <head> --base <ref>
       Whether <head> differs from the already read <from> only by conflict-free merges of <base>: every commit on
       the first-parent chain from <from> (exclusive) to <head> is a two-parent merge whose second parent is in
-      <base> and whose tree equals git's own merge of its parents (`git merge-tree --write-tree`).
+      <base> and whose tree equals git's own merge of its parents (`git merge-tree --write-tree`, git 2.38 or later).
         `MERGE-ONLY: yes — <n> merge(s) of <base> from <from7> to <to7>`  exit 0 (n is 0 when the two are equal)
         `MERGE-ONLY: no — <commit7> <why>`                                  exit 1 — a hand edit, a conflict, a
-                                                                             non-merge commit, a merge of another
-                                                                             branch, or <from> not on the chain
-        `MERGE-ONLY: error — <why>`                                         exit 7 — a git call failed
-      A ref that does not resolve to a commit is exit 2.
+                                                                             non-merge or octopus commit, a merge of
+                                                                             another branch, or <from> off the chain
+        `MERGE-ONLY: error — <why>`                                         exit 7 — git older than 2.38, no git,
+                                                                             or a git call that failed
+      A --repo-dir that is no directory or no git repository, and a ref that does not resolve to a commit: exit 2.
 
-Exit 2: bad usage, a bad value (a short sha, an empty workflow name, a `swarm.ci_workflow` that is not a non-empty
-string), or a ref that does not resolve. Stdlib only; `gh` and `git` are the only programs it runs.
+Exit 2: bad usage or a bad value (a short sha, a --repo that is not owner/repo, an empty workflow or event name, a
+`swarm.ci_workflow` that is not a non-empty string, a --repo-dir or ref as above). Stdlib only; `gh` and `git` are
+the only programs it runs.
 """
 from __future__ import annotations
 import argparse
@@ -46,7 +52,8 @@ import kit_profile as profile  # noqa: E402  — same dir
 DEFAULT_WORKFLOW = "ci"
 FULL_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 WORKFLOW_NAME = re.compile(r"^\S(?:.*\S)?$")
-PENDING = {"queued", "in_progress", "waiting", "requested", "pending"}
+NO_EVIDENCE = {"cancelled", "skipped", "stale", "neutral"}
+MIN_GIT = (2, 38)
 NOT_FOUND = ("could not find any workflows", "workflow not found", "http 404")
 EXIT_PASS, EXIT_FAILED, EXIT_USAGE, EXIT_PENDING, EXIT_NONE, EXIT_OTHER, EXIT_NA, EXIT_ERROR = 0, 1, 2, 3, 4, 5, 6, 7
 
@@ -77,9 +84,11 @@ def full_sha(sha: str) -> str:
 
 
 # ── check ────────────────────────────────────────────────────────────────────────────────────
-def check(repo: str, sha: str, workflow: str) -> tuple[int, str]:
-    cmd = ["gh", "run", "list", "-R", repo, "--workflow", workflow, "--commit", sha, "--limit", "50",
-           "--json", "databaseId,status,conclusion,headSha,createdAt"]
+def check(repo: str, sha: str, workflow: str, event: str | None = None) -> tuple[int, str]:
+    cmd = ["gh", "run", "list", "-R", repo, "--workflow", workflow, "--commit", sha, "--limit", "100",
+           "--json", "databaseId,status,conclusion,headSha,createdAt,event,headBranch"]
+    if event:
+        cmd += ["--event", event]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     except FileNotFoundError:
@@ -97,19 +106,38 @@ def check(repo: str, sha: str, workflow: str) -> tuple[int, str]:
             raise ValueError("not a list of runs")
     except ValueError as e:
         return EXIT_ERROR, f"CI: error — gh printed no run list ({e})"
+    if event:
+        runs = [r for r in runs if r.get("event") == event]
     if not runs:
         return EXIT_NONE, f"CI: no run of {workflow} at {sha}"
     here = [r for r in runs if str(r.get("headSha", "")).lower() == sha]
     if not here:
         r = runs[0]
         return EXIT_OTHER, f"CI: other sha — run {r.get('databaseId')} of {workflow} is at {r.get('headSha')}, not {sha}"
-    run = max(here, key=lambda r: str(r.get("createdAt", "")))
-    rid, status, conclusion = run.get("databaseId"), str(run.get("status", "")), str(run.get("conclusion") or "")
-    if status != "completed":
-        return EXIT_PENDING, f"CI: pending {workflow} run {rid} at {sha} ({status or 'no status'})"
-    if conclusion == "success":
-        return EXIT_PASS, f"CI: pass {workflow} run {rid} at {sha}"
-    return EXIT_FAILED, f"CI: failed {workflow} run {rid} at {sha} ({conclusion or 'no conclusion'})"
+    here.sort(key=lambda r: str(r.get("createdAt", "")), reverse=True)  # newest first: the line names the newest
+
+    def concl(r: dict) -> str:
+        return str(r.get("conclusion") or "")
+
+    done = [r for r in here if r.get("status") == "completed"]
+    failed = [r for r in done if concl(r) != "success" and concl(r) not in NO_EVIDENCE]
+    if failed:
+        r = failed[0]
+        return EXIT_FAILED, f"CI: failed {workflow} run {r.get('databaseId')} at {sha} ({concl(r) or 'no conclusion'})"
+    open_ = [r for r in here if r.get("status") != "completed"]
+    if open_:
+        r = open_[0]
+        return EXIT_PENDING, f"CI: pending {workflow} run {r.get('databaseId')} at {sha} ({r.get('status') or 'no status'})"
+    passed = [r for r in done if concl(r) == "success"]
+    if passed:
+        r = passed[0]
+        return EXIT_PASS, (f"CI: pass {workflow} run {r.get('databaseId')} at {sha} "
+                           f"(event {r.get('event') or '?'}, branch {r.get('headBranch') or '?'})")
+    counts: dict[str, int] = {}
+    for r in done:
+        counts[concl(r)] = counts.get(concl(r), 0) + 1
+    seen = ", ".join(f"{n} {c}" for c, n in sorted(counts.items()))
+    return EXIT_NONE, f"CI: no run of {workflow} at {sha} that counts ({seen})"
 
 
 # ── merge-only ───────────────────────────────────────────────────────────────────────────────
@@ -135,7 +163,19 @@ def resolve(repo_dir: str, ref: str, flag: str) -> str:
     return p.stdout.strip()
 
 
+def git_version() -> tuple[int, int]:
+    m = re.search(r"(\d+)\.(\d+)", git(".", "version").stdout)
+    if not m:
+        raise GitError("git version printed no version")
+    return int(m.group(1)), int(m.group(2))
+
+
 def merge_only(repo_dir: str, frm: str, to: str, base: str) -> tuple[int, str]:
+    have = git_version()
+    if have < MIN_GIT:
+        raise GitError(f"git {have[0]}.{have[1]} is older than {MIN_GIT[0]}.{MIN_GIT[1]}: no `merge-tree --write-tree`")
+    if git(repo_dir, "rev-parse", "--git-dir", ok=(0, 128)).returncode != 0:
+        raise UsageError(f"--repo-dir {repo_dir!r} is not a git repository")
     a, b, base_sha = resolve(repo_dir, frm, "--from"), resolve(repo_dir, to, "--to"), resolve(repo_dir, base, "--base")
     if a == b:
         return EXIT_PASS, f"MERGE-ONLY: yes — 0 merges of {base} from {a[:7]} to {b[:7]}"
@@ -171,6 +211,8 @@ def _main(argv: list[str]) -> int:
     p_check.add_argument("--repo", required=True, help="owner/repo")
     p_check.add_argument("--sha", required=True, help="the full commit sha")
     p_check.add_argument("--workflow", help="the workflow name or file (default: swarm.ci_workflow, else ci)")
+    p_check.add_argument("--event", help="only runs of this trigger: pull_request on a PR head, push on the default "
+                         "branch")
     p_mo = sub.add_parser("merge-only", help="does the head differ from a read head only by conflict-free merges "
                           "of the base (exit 0 yes · 1 no · 2 bad call or ref · 7 git error)")
     p_mo.add_argument("--repo-dir", required=True, help="the clone that holds every commit named")
@@ -182,7 +224,9 @@ def _main(argv: list[str]) -> int:
         if a.cmd == "check":
             if not re.match(r"^[^/\s]+/[^/\s]+$", a.repo):
                 raise UsageError(f"--repo must be owner/repo, got {a.repo!r}")
-            rc, line = check(a.repo, full_sha(a.sha), workflow_name(a.workflow))
+            if a.event is not None and not re.match(r"^[a-z_]+$", a.event):
+                raise UsageError(f"--event must be an event name such as pull_request or push, got {a.event!r}")
+            rc, line = check(a.repo, full_sha(a.sha), workflow_name(a.workflow), a.event)
         else:
             if not Path(a.repo_dir).is_dir():
                 raise UsageError(f"--repo-dir {a.repo_dir!r} is not a directory")

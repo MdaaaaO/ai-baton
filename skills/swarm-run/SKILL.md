@@ -125,8 +125,9 @@ For each `integrate` entry (a `READY` with no PR) or a peer's `PR` line, in this
 6. **Merge gate**, read from `swarm.merge.<owner/repo>` (`auto | orchestrator | owner`, default `orchestrator`): when
    the gates hold at the `READY` head, `swarm.py status <key> <t> ready-to-merge --head <sha>`. `orchestrator` → one
    standalone `bash $BATON/skills/pr-watch/pr-merge.sh <owner/repo> <pr> <READY sha>` call; `auto` and `owner` →
-   watch for it. A moved head, a base update included, needs a new `READY`; it keeps its `phase=read` pass only when
-   `ci_evidence.py merge-only` finds it merge-only against the read head and the hosted run passes at it. Never an
+   watch for it. A moved head, a base update included, needs a new `READY`; it keeps its `phase=read` pass only on
+   two conditions, both: `ci_evidence.py merge-only` exits 0 against the read head AND `ci_evidence.py check` exits 0
+   at the new head, recorded with `swarm.py progress … --note` first (`reference/integrate.md` § Hosted CI). Never an
    admin or bypass merge.
 7. **Merged:** `swarm.py status <key> <t> merged --pr <n> --sha <sha> [--merged-by owner|auto]`, `MERGED` into the
    worker's inbox, and `DONE` for a background worker whose run has ended.

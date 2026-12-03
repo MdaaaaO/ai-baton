@@ -40,12 +40,13 @@ whole PR for the owner. Two outcomes per PR:
 the hosted workflow that runs every gate of it; set them together. `docs/swarm.md` § Hosted CI as evidence has the
 rules; the calls, each in a clone and with the `gh-env` line:
 
-- Before `gh pr ready`: `python3 $BATON/context-db/bin/ci_evidence.py check --repo <owner/repo> --sha <full head sha>`
-  prints `CI: pass …` and exits 0. Exit 3 (pending): wait for it. Any other exit: no ready on that head; exit 1 is a
-  re-brief, exit 4, 5, 6 or 7 sends the gate to the local run.
-- A moved head after a `PASS … phase=read`: `python3 $BATON/context-db/bin/ci_evidence.py merge-only --repo-dir <clone>
-  --from <read head> --to <new head> --base origin/<base>`. Exit 0 and a `check` pass at the new head → the read
-  carries over to it. Exit 1 (a hand edit, a conflict, any other commit) → a new `READY` and a new read.
+- Before `gh pr ready`: `python3 $BATON/context-db/bin/ci_evidence.py check --repo <owner/repo> --sha <full head sha>
+  --event pull_request` exits 0. Any other exit: what to do is the exit table of that section, not a rule here.
+- A moved head after a `PASS … phase=read` keeps that read on two conditions, both: `python3
+  $BATON/context-db/bin/ci_evidence.py merge-only --repo-dir <clone> --from <read head> --to <new head> --base
+  origin/<base>` exits 0 AND `ci_evidence.py check` exits 0 at the new head. Record it before the ready:
+  `swarm.py progress <key> <t> --head <new head> --note "read <read head> carried: <MERGE-ONLY line>; <CI line>"`.
+  Either condition missing (a hand edit, a conflict, any other commit, no hosted pass) → a new `READY` and a new read.
 - Fix rounds: after `swarm.fix_rounds` (default 2) re-briefs with findings, only a `BLOCK`, a failed check or a
   finding that loses or exposes data starts another; each other finding is answered in the thread and listed as a
   follow-up in the close comment and the digest.

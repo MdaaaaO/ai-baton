@@ -3,6 +3,7 @@ covers (per ticket, through the `(<key>)` qualifier, when one PR closes several)
 command checks. Pure text plus throwaway temp dirs; no env store touched.
 Run: make -C .claude/context-db test."""
 from __future__ import annotations
+import json
 import os
 import subprocess
 import sys
@@ -40,9 +41,18 @@ def body(verified: str = "", limit: str | None = None) -> str:
     return out + "\nsession `kit-test`\n"
 
 
-def run(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
+def run(*args: str, stdin: str | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(BIN / "done_when.py"), *args], input=stdin, capture_output=True,
-                          text=True)
+                          text=True, env=env)
+
+
+def store_env(root: Path, ci_command=None) -> dict:
+    """An env whose store is `root`: with `ci_command`, its config.json sets `swarm.ci_command`; without, no config."""
+    if ci_command is not None:
+        (root / "reference" / "env").mkdir(parents=True, exist_ok=True)
+        (root / "reference" / "env" / "config.json").write_text(json.dumps({"swarm": {"ci_command": ci_command}}),
+                                                                encoding="utf-8")
+    return {**os.environ, "CONTEXT_ROOT": str(root)}
 
 
 class Parse(unittest.TestCase):
@@ -373,19 +383,40 @@ class Probe(unittest.TestCase):
         # the verifier leaves the CI-command id out when the hosted run passed at the pinned sha (#831)
         with tempfile.TemporaryDirectory() as td:
             ticket = ("## Done when\n\n- [ ] DW-1 marker · check: `touch ran`\n"
-                      "- [ ] DW-2 gates · check: `touch ci-ran`\n")
-            p = run("probe", "--ticket", "-", "--repo-dir", td, "--skip", "DW-2", stdin=ticket)
+                      "- [ ] DW-2 gates · check: `make -C context-db ci`\n")
+            env = store_env(Path(td) / "nostore")  # no config: swarm.ci_command's default
+            p = run("probe", "--ticket", "-", "--repo-dir", td, "--skip", "DW-2", stdin=ticket, env=env)
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertEqual(p.stdout.splitlines(), ["DW-1 passing", "DW-2 skipped"])
             self.assertTrue((Path(td) / "ran").exists())
+
+    def test_the_skippable_id_follows_swarm_ci_command(self):
+        with tempfile.TemporaryDirectory() as td:
+            ticket = "## Done when\n\n- [ ] DW-1 gates · check: `touch ci-ran`\n"
+            env = store_env(Path(td) / "store", ci_command="touch ci-ran")
+            p = run("probe", "--ticket", "-", "--repo-dir", td, "--skip", "DW-1", stdin=ticket, env=env)
+            self.assertEqual((p.returncode, p.stdout.strip()), (0, "DW-1 skipped"), p.stderr)
             self.assertFalse((Path(td) / "ci-ran").exists())
+            bad = store_env(Path(td) / "bad", ci_command="")
+            p = run("probe", "--ticket", "-", "--repo-dir", td, "--skip", "DW-1", stdin=ticket, env=bad)
+            self.assertEqual((p.returncode, p.stdout), (2, ""))
+
+    def test_a_skip_of_an_id_that_is_not_the_ci_command_is_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            ticket = "## Done when\n\n- [ ] DW-1 marker · check: `touch ran`\n"
+            env = store_env(Path(td) / "nostore")
+            p = run("probe", "--ticket", "-", "--repo-dir", td, "--skip", "DW-1", stdin=ticket, env=env)
+            self.assertEqual((p.returncode, p.stdout), (2, ""))
+            self.assertIn("only the CI-command id", p.stderr)
+            self.assertFalse((Path(td) / "ran").exists())
 
     def test_a_skip_the_ticket_does_not_define_is_refused(self):
         with tempfile.TemporaryDirectory() as td:
             ticket = "## Done when\n\n- [ ] DW-1 marker · check: `touch ran`\n"
-            p = run("probe", "--ticket", "-", "--repo-dir", td, "--skip", "DW-7", stdin=ticket)
+            p = run("probe", "--ticket", "-", "--repo-dir", td, "--skip", "DW-7", stdin=ticket,
+                    env=store_env(Path(td) / "nostore"))
             self.assertEqual((p.returncode, p.stdout), (2, ""))
-            self.assertIn("DW-7", p.stderr)
+            self.assertIn("does not define", p.stderr)
             self.assertFalse((Path(td) / "ran").exists())
 
 

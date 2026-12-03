@@ -54,8 +54,10 @@ class Check(unittest.TestCase):
 
     def test_a_completed_successful_run_at_the_sha_passes(self):
         p = self.check(self.runs({"databaseId": 7, "status": "completed", "conclusion": "success", "headSha": SHA,
-                                  "createdAt": "2026-12-03T10:00:00Z"}))
-        self.assertEqual((p.returncode, p.stdout.strip()), (0, f"CI: pass ci run 7 at {SHA}"), p.stderr)
+                                  "createdAt": "2026-12-03T10:00:00Z", "event": "pull_request",
+                                  "headBranch": "feat/x"}))
+        self.assertEqual((p.returncode, p.stdout.strip()),
+                         (0, f"CI: pass ci run 7 at {SHA} (event pull_request, branch feat/x)"), p.stderr)
         call = self.log.read_text(encoding="utf-8")
         self.assertIn(f"--commit {SHA}", call)
         self.assertIn("--workflow ci", call)
@@ -78,13 +80,39 @@ class Check(unittest.TestCase):
         self.assertEqual(p.returncode, 5)
         self.assertEqual(p.stdout.strip(), f"CI: other sha — run 10 of ci is at {OTHER}, not {SHA}")
 
-    def test_the_newest_run_at_the_sha_decides(self):
-        old = {"databaseId": 1, "status": "completed", "conclusion": "success", "headSha": SHA,
-               "createdAt": "2026-12-03T09:00:00Z"}
-        new = {"databaseId": 2, "status": "completed", "conclusion": "failure", "headSha": SHA,
-               "createdAt": "2026-12-03T11:00:00Z"}
-        p = self.check(self.runs(old, new))
+    @staticmethod
+    def run_at(rid: int, conclusion: str, status: str = "completed", when: str = "2026-12-03T10:00:00Z",
+               event: str = "pull_request") -> dict:
+        return {"databaseId": rid, "status": status, "conclusion": conclusion, "headSha": SHA, "createdAt": when,
+                "event": event, "headBranch": "feat/x"}
+
+    def test_an_older_failure_beside_a_newer_success_is_failed(self):
+        p = self.check(self.runs(self.run_at(1, "failure", when="2026-12-03T09:00:00Z"),
+                                 self.run_at(2, "success", when="2026-12-03T11:00:00Z")))
+        self.assertEqual((p.returncode, p.stdout.strip()), (1, f"CI: failed ci run 1 at {SHA} (failure)"))
+
+    def test_a_cancelled_run_beside_a_success_passes(self):
+        p = self.check(self.runs(self.run_at(1, "cancelled"), self.run_at(2, "success")))
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertTrue(p.stdout.startswith("CI: pass ci run 2 "), p.stdout)
+
+    def test_only_cancelled_or_skipped_runs_are_no_run(self):
+        p = self.check(self.runs(self.run_at(1, "cancelled"), self.run_at(2, "skipped")))
+        self.assertEqual((p.returncode, p.stdout.strip()),
+                         (4, f"CI: no run of ci at {SHA} that counts (1 cancelled, 1 skipped)"))
+
+    def test_a_pending_run_beside_a_success_is_pending(self):
+        p = self.check(self.runs(self.run_at(1, "success"), self.run_at(2, "", status="queued")))
+        self.assertEqual((p.returncode, p.stdout.strip()), (3, f"CI: pending ci run 2 at {SHA} (queued)"))
+
+    def test_event_filters_the_runs_and_is_passed_to_gh(self):
+        reply = self.runs(self.run_at(1, "failure", event="push"), self.run_at(2, "success"))
+        p = self.check(reply, "--event", "pull_request")
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertIn("--event pull_request", self.log.read_text(encoding="utf-8"))
+        p = self.check(reply, "--event", "push")
         self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertEqual(self.check(reply, "--event", "Bad Event").returncode, 2)
 
     def test_a_missing_workflow_is_not_available(self):
         p = self.check((1, "", "could not find any workflows named ci\n"))
@@ -125,6 +153,14 @@ class Check(unittest.TestCase):
                     ce.workflow_name(None)
 
 
+def git_at_least(major: int, minor: int) -> bool:
+    try:
+        return ce.git_version() >= (major, minor)
+    except ce.GitError:
+        return False
+
+
+@unittest.skipUnless(git_at_least(2, 38), "merge-only needs git 2.38+ (`merge-tree --write-tree`)")
 class MergeOnly(unittest.TestCase):
     """A throw-away repository: `main` and a feature branch, a read head, then merges of main into the branch."""
 
@@ -199,6 +235,39 @@ class MergeOnly(unittest.TestCase):
         p = self.merge_only(self.read, frm=self.git("rev-parse", "main"))
         self.assertEqual(p.returncode, 1, p.stdout)
 
+    def test_a_hand_resolved_conflict_is_refused(self):
+        self.git("checkout", "-q", "main")
+        self.commit("b.txt", "main's b\n", "main touches b")
+        self.git("checkout", "-q", "feat")
+        subprocess.run(["git", "-C", self.repo, "merge", "-q", "--no-edit", "main"], env=self.env, capture_output=True)
+        (Path(self.repo) / "b.txt").write_text("resolved by hand\n", encoding="utf-8")
+        self.git("add", "b.txt")
+        self.git("commit", "-q", "--no-edit")
+        p = self.merge_only(self.head())
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("resolves a conflict by hand", p.stdout)
+
+    def test_an_octopus_merge_is_refused(self):
+        self.git("checkout", "-q", "-b", "side", "main~1")  # beside main, not on it: git keeps all three parents
+        self.commit("d.txt", "side\n", "side")
+        self.git("checkout", "-q", "feat")
+        self.git("merge", "-q", "--no-edit", "main", "side")
+        p = self.merge_only(self.head())
+        self.assertEqual(p.returncode, 1, p.stdout)
+        self.assertIn("a merge of 3 parents", p.stdout)
+
+    def test_a_directory_that_is_no_repository_is_a_bad_call(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = run_("merge-only", "--repo-dir", td, "--from", "a", "--to", "b", "--base", "main", env=self.env)
+            self.assertEqual((p.returncode, p.stdout), (2, ""))
+            self.assertIn("not a git repository", p.stderr)
+
+    def test_an_old_git_is_refused_with_its_own_line(self):
+        with mock.patch.object(ce, "git_version", return_value=(2, 37)):
+            with self.assertRaises(ce.GitError) as e:
+                ce.merge_only(self.repo, self.read, self.read, "main")
+        self.assertIn("older than 2.38", str(e.exception))
+
     def test_a_ref_that_does_not_resolve_is_a_bad_call(self):
         p = self.merge_only(self.read, frm="nope")
         self.assertEqual((p.returncode, p.stdout), (2, ""))
@@ -229,6 +298,41 @@ class RuleText(unittest.TestCase):
                 self.assertIn("test files you touched", t)
                 self.assertIn("ci_evidence.py check", t)
                 self.assertIn("send `READY` only on `CI: pass` at exactly that sha", t.replace("Send", "send"))
+
+    def test_the_carry_over_names_both_conditions_wherever_it_stands(self):
+        both = {
+            "skills/swarm-run/SKILL.md": ["keeps its `phase=read` pass only on two conditions, both: `ci_evidence.py "
+                                          "merge-only` exits 0 against the read head AND `ci_evidence.py check` exits 0 "
+                                          "at the new head"],
+            "skills/swarm-run/reference/integrate.md": [
+                "keeps that read on two conditions, both:", "exits 0 AND `ci_evidence.py check` exits 0 at the new head",
+                "Either condition missing", "--note"],
+            "docs/swarm.md": [
+                "A merge-only head keeps its read, on two conditions, both.",
+                "AND `ci_evidence.py check` exits 0 at the new head: hosted CI is read again there",
+                "merge-only against it AND where `ci_evidence.py check` passes, both",
+                "This is the one exception to"],
+        }
+        for rel, needles in both.items():
+            t = self.text(rel)
+            for needle in needles:
+                with self.subTest(rel=rel, needle=needle):
+                    self.assertIn(needle, t)
+
+    def test_the_fallback_is_stated_once_as_an_exit_table(self):
+        t = self.text("docs/swarm.md")
+        for row in ("| 1 | `CI: failed …` | fixes the head; the local run is never a way around a failed hosted run |",
+                    "| 3 | `CI: pending …` | waits, and checks again |",
+                    "| 4 | `CI: no run …` | waits up to 10 minutes after the push, then runs the local command |",
+                    "| 5, 6, 7 | other sha, not available, error | runs the local command at once |"):
+            self.assertIn(row, t)
+        for rel in ("agents/builder.md", "agents/verifier.md", "context-db/_templates/assignment.md",
+                    "skills/swarm-run/reference/integrate.md"):
+            with self.subTest(rel=rel):
+                t = self.text(rel)
+                self.assertIn("Hosted CI as evidence", t)
+                for drift in ("no run after 10", "up to 10 minutes", "exit 4, 5, 6 or 7"):  # the window lives in the table
+                    self.assertFalse(drift in t, f"{rel} restates the fallback: {drift!r}")
 
 
 if __name__ == "__main__":
