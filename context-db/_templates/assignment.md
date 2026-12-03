@@ -75,7 +75,8 @@ updated: {{DATE}}
 
 ## Local CI and fix rounds
 <!-- First `READY`: no PR exists yet, so no hosted run; it keeps the full local run of the repo's CI command
-     (`swarm.ci_command`), exit 0 at the head it names, one run at a time on a shared machine.
+     (`swarm.ci_command`), exit 0 at the head it names, one run at a time on a shared machine. A command that cannot
+     run in this repo is `NEEDS swarm.ci_command <owner/repo>` instead of `READY` (docs/swarm.md § Hosted CI as evidence).
      Fix round (after a re-brief, the draft PR exists): run only the test files you touched, plus the skill check when
      a skill or agent file changed; push; loop `ci_evidence.py check --repo <o/r> --sha <full pushed sha> --event pull_request` while it
      exits 3 (pending), or 4 (no run) inside the window; send `READY` only on `CI: pass` at exactly that sha, and name

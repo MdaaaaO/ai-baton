@@ -36,8 +36,8 @@ TICKET: <n> · REPO: <owner/repo> · PR: <n> · HEAD: <sha> · PHASE: read|merge
 TICKET: <epic n> · REPO: <owner/repo> · PR: - · HEAD: <default-branch sha> · PHASE: gates · KEY: <epic key> · CHECKOUT: <dir> · PLAN: <file> · GATES: <VG-n, …> · CHILDREN: <ticket>:<pr>, …
 ```
 
-At `read` and `merged`, `HEAD` is the head the `READY` line carried. `CHECKOUT` is any clone of the repo, never the
-worker's worktree. A missing field is a `FAIL` with `-` as its id.
+At `read` and `merged`, `HEAD` is the ledger's READY head in force (the carried head after a carry-over). `CHECKOUT`
+is any clone of the repo, never the worker's worktree. A missing field is a `FAIL` with `-` as its id.
 
 ## 1. Read at the source
 

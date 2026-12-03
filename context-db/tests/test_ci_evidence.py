@@ -306,20 +306,32 @@ class RuleText(unittest.TestCase):
                 self.assertIn("test files you touched", t)
                 self.assertIn("ci_evidence.py check", t)
                 self.assertIn("send `READY` only on `CI: pass` at exactly that sha", t.replace("Send", "send"))
+                self.assertIn("`NEEDS swarm.ci_command <owner/repo>` instead of `READY`", t)
+
+    def test_the_ci_keys_are_machine_wide_and_a_command_that_cannot_run_is_never_a_pass(self):
+        t = self.text("docs/swarm.md")
+        for needle in ("Both keys are machine-wide today", "never a pass and never a silent skip",
+                       "the worker sends `NEEDS swarm.ci_command <owner/repo>` instead of `READY`",
+                       "the verifier returns `FAIL` for the CI id with that line", "the orchestrator does not ready"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, t)
 
     def test_the_carry_over_names_both_conditions_wherever_it_stands(self):
         both = {
             "skills/swarm-run/SKILL.md": ["keeps its `phase=read` pass only on two conditions, both: `ci_evidence.py "
                                           "merge-only` exits 0 against the read head AND `ci_evidence.py check` exits 0 "
-                                          "at the new head"],
+                                          "at the new head", "--carry-read", "moves the READY head in force to the new head"],
             "skills/swarm-run/reference/integrate.md": [
                 "keeps that read on two conditions, both:", "exits 0 AND `ci_evidence.py check … --event pull_request` exits 0 at the new head",
-                "Either condition missing", "--note"],
+                "Either condition missing", "--carry-read --note", "The ledger's `ready_head` moves to the new head"],
             "docs/swarm.md": [
                 "A merge-only head keeps its read, on two conditions, both.",
                 "AND `ci_evidence.py check … --event pull_request` exits 0 at the new head: hosted CI is read again there",
                 "merge-only against it AND where `ci_evidence.py check … --event pull_request` passes, both",
-                "This is the one exception to"],
+                "--carry-read", "moves the ledger's `ready_head` to the new head", "writes a `carry` log line",
+                "From then on the pinned head IS the new head: `status ready-to-merge --head`, `pr-merge.sh`'s sha and "
+                "the verifier's `HEAD` at `phase=merged` all take it", "This is the one exception to"],
+            "agents/verifier.md": ["`HEAD` is the ledger's READY head in force (the carried head after a carry-over)"],
         }
         for rel, needles in both.items():
             t = self.text(rel)
