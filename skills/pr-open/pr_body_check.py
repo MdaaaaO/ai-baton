@@ -3,7 +3,7 @@
 makes. It prints one block and exits on one contract.
 
 Usage:
-  pr_body_check.py <file> [--pr <owner/repo> <n>] [--tracker-kind github|jira|...]
+  pr_body_check.py <file> [--pr <owner/repo> <n>] [--tracker-kind github|jira|...] [--allow-failed]
 
 On a file alone it runs `operator_brief.py check`, `verified.py check` and `length_check.py --surface pr`, plus
 two rules of its own: FOOTER (the last line that is not an HTML comment is the session footer, `session `<name>``)
@@ -14,7 +14,10 @@ least one label on the PR, and `verified.py check --pr` (a recorded `Head:` olde
 
 Output lines: `OK <rule>` or `FIX <rule>: <why>` per rule, then the sub-checks' own lines, then `LENGTH: …`.
 The length line and the diagram `LINT:` lines are warnings: they never change the exit code. Every other line
-must be clean before the PR goes ready.
+must be clean before the PR goes ready: an operator-brief warning refuses (exit 3), though `operator_brief.py` itself only warns.
+
+`--allow-failed` is for the draft of a PR whose own verify command failed: it lets a non-zero `Exit:` pass, and is refused
+with `--pr` (the ready gate never allows a failed run). With `--pr` the body must carry exactly one `Head:` line.
 
 Exit codes: 0 ok (a length or lint warning may still print); 3 fix first (a rule or a sub-check refused);
             2 could not check (no file, no `gh`, an unreadable tracker kind, a sub-check that failed to run).
@@ -31,6 +34,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 BIN = HERE.parent.parent / "context-db" / "bin"
 sys.path.insert(0, str(BIN))
+sys.path.insert(0, str(HERE))
+import verified  # noqa: E402 — the Head line shape and the `## Verified` section
 import fsutil  # noqa: E402 — the one `<file | ->` reader
 
 TIMEOUT = 120
@@ -40,15 +45,15 @@ CLOSES_RE = re.compile(r"^(?:Closes|Refs)\s+(?:[\w.-]+/[\w.-]+)?#\d+\b")
 FENCE_RE = re.compile(r"^\s*([`~]{3,})")
 
 
-def run(cmd: list[str]) -> tuple[int, str]:
-    """(exit code, stdout + stderr) of a sub-command; 2 and a message when it cannot run or times out."""
+def run(cmd: list[str], stdout_only: bool = False) -> tuple[int, str]:
+    """(exit code, stdout + stderr, or stdout alone) of a sub-command; 2 and a message when it cannot run or times out."""
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
         return 2, f"{Path(cmd[1]).name if len(cmd) > 1 else cmd[0]} timed out after {TIMEOUT}s"
     except OSError as e:
         return 2, f"{cmd[0]}: {e}"
-    return p.returncode, (p.stdout + p.stderr).strip()
+    return p.returncode, (p.stdout if stdout_only else p.stdout + p.stderr).strip()
 
 
 def unfenced(text: str) -> list[str]:
@@ -83,23 +88,38 @@ def rule_closes(body: str) -> str | None:
     return "CLOSES: a GitHub tracker needs a `Closes #<n>` or `Refs #<n>` line"
 
 
+def head_line_count(body: str) -> int:
+    sec = verified.verified_section(body)
+    if sec is None:
+        return 0
+    return sum(1 for _, line in verified.unfenced_lines(sec[1]) if line.startswith("Head:"))
+
+
 def tracker_kind(flag: str | None) -> tuple[str | None, str]:
     if flag is not None:
         if not flag.strip():
             return None, "--tracker-kind needs a value"
         return flag.strip().lower(), ""
-    rc, out = run([sys.executable, str(BIN / "kit_profile.py"), "get", "tracker.kind"])
+    rc, out = run([sys.executable, str(BIN / "kit_profile.py"), "get", "tracker.kind"], stdout_only=True)
     if rc != 0 or not out.strip():
         return None, "could not read tracker.kind (exit %d); pass --tracker-kind" % rc
     return out.strip().splitlines()[-1].strip().lower(), ""
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 epilog=__doc__.split("\n\n", 1)[1])
     ap.add_argument("file", help="the PR body file, or - for stdin")
     ap.add_argument("--pr", nargs=2, metavar=("OWNER/REPO", "N"), help="also check the live PR: diagram marker, labels, Head")
     ap.add_argument("--tracker-kind", help="github or another kind; default is `kit_profile.py get tracker.kind`")
+    ap.add_argument("--allow-failed", action="store_true", help="draft of a PR whose own verify command failed; refused with --pr")
     a = ap.parse_args(argv[1:])
+    if a.pr and not re.fullmatch(r"[\w.-]+/[\w.-]+", a.pr[0]):
+        print(f"pr_body_check: --pr needs an <owner>/<repo> slug, got {a.pr[0]!r}", file=sys.stderr)
+        return 2
+    if a.pr and a.allow_failed:
+        print("pr_body_check: --allow-failed is refused with --pr: the ready gate never allows a failed run", file=sys.stderr)
+        return 2
     if a.pr and not a.pr[1].isdigit():
         print(f"pr_body_check: the PR number must be an integer, got {a.pr[1]!r}", file=sys.stderr)
         return 2
@@ -151,8 +171,13 @@ def main(argv: list[str]) -> int:
             out.append("OK OPERATOR")
 
         vcmd = [sys.executable, str(HERE / "verified.py"), "check", path]
+        if a.allow_failed:
+            vcmd.append("--allow-failed")
         if a.pr:
             vcmd += ["--pr", a.pr[0], a.pr[1]]
+            heads = head_line_count(body)
+            if heads != 1:
+                refuse(f"HEAD: with --pr the ## Verified section needs exactly one `Head:` line, found {heads}")
         rc, text = run(vcmd)
         if rc == 0:
             out.append("OK VERIFIED" + ("" if not text or text == "verified: ok" else f" ({text})"))

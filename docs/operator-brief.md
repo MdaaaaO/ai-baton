@@ -65,7 +65,7 @@ refactor and no action, rewrite it.
 
 `python3 $BATON/skills/pr-open/operator_brief.py check <body-file>` warns, and never blocks, on a missing
 `## For the operator` section, a missing, empty or repeated line, a line over 20 words, and any extra line.
-`pr-open` runs it with the other body checks on every push. `operator_brief.py extract` prints the four lines, so
+`pr-open` runs it with the other body checks on every push, through `pr_body_check.py`, which turns any of its warnings into exit 3 before ready; the script itself still only warns. `operator_brief.py extract` prints the four lines, so
 `session-handoff` copies them without retyping, and `ticket-close` reads them to link the PR's section.
 
 ## The cold read

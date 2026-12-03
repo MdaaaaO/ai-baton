@@ -3,6 +3,7 @@ operator/verified/length checks, and with --pr the diagram marker, a label and t
 Stdlib unittest; `gh` is a stub on PATH, never the network. Run: make -C context-db test."""
 from __future__ import annotations
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -42,7 +43,7 @@ all="$*"
 case "$all" in
   *"/files"*) printf 'a.py\\t3\\n' ;;
   *"labels: ["*) printf '{"labels": [%s], "body": "%s"}\\n' "$STUB_LABEL_JSON" "$STUB_BODY" ;;
-  *"| length"*) printf '%s\\n' "$STUB_LABELS" ;;
+  *"| length"*) [ -n "$STUB_FAIL_LABELS" ] && { echo "gh: HTTP 404" >&2; exit 1; }; printf '%s\\n' "$STUB_LABELS" ;;
   *".head.sha"*) printf '%s\\n' "$STUB_HEAD" ;;
   *) echo "stub gh: unexpected $all" >&2; exit 9 ;;
 esac
@@ -52,18 +53,19 @@ esac
 class PrBodyCheck(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
         gh = self.bin / "gh"
         gh.write_text(STUB)
         gh.chmod(0o755)
 
-    def run_check(self, body, *extra, head=HEAD + "00000000000000000000000000000", labels="1"):
+    def run_check(self, body, *extra, head=HEAD + "00000000000000000000000000000", labels="1", fail_labels=""):
         f = self.tmp / "body.md"
         f.write_text(body, encoding="utf-8")
         env = dict(os.environ)
         env["PATH"] = f"{self.bin}{os.pathsep}{env.get('PATH', '')}"
-        env.update(STUB_HEAD=head, STUB_LABELS=labels,
+        env.update(STUB_FAIL_LABELS=fail_labels, STUB_HEAD=head, STUB_LABELS=labels,
                    STUB_LABEL_JSON='"enhancement"' if labels != "0" else "",
                    STUB_BODY=body.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n"))
         env.pop("XDG_RUNTIME_DIR", None)
@@ -127,6 +129,72 @@ class PrBodyCheck(unittest.TestCase):
         r = self.run_check(long)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("LENGTH: over", r.stdout)
+
+    # ── fix round 1 ──
+    def test_an_operator_brief_warning_exits_3(self):
+        r = self.run_check(GOOD.replace("Check with: Nothing.\n", ""))
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("FIX OPERATOR:", r.stdout)
+
+    def test_a_gh_failure_on_labels_exits_2(self):
+        r = self.run_check(GOOD, "--pr", "o/r", "7", fail_labels="1")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("COULD NOT CHECK LABELS", r.stdout)
+
+    def test_a_refusal_wins_over_could_not_check(self):
+        r = self.run_check(GOOD + "\nTrailing.\n", "--pr", "o/r", "7", fail_labels="1")
+        self.assertEqual(r.returncode, 3, r.stdout)
+
+    def test_an_unreadable_tracker_kind_exits_2(self):
+        f = self.tmp / "b.md"
+        f.write_text(GOOD)
+        env = dict(os.environ, CONTEXT_ROOT=str(self.tmp / "empty"))
+        env.pop("XDG_RUNTIME_DIR", None)
+        r = subprocess.run([sys.executable, str(SCRIPT), str(f)], capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("tracker.kind", r.stdout)
+
+    def test_a_bad_repo_slug_exits_2_and_names_it(self):
+        r = self.run_check(GOOD, "--pr", "7", "o/r")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("'7'", r.stderr)
+
+    def test_allow_failed_passes_a_failed_run_and_is_refused_with_pr(self):
+        failed = GOOD.replace("- `make ci` → `Ran 10 tests OK`", "Command: `make ci`\nExit: `1`\n\n```\nboom\n```").replace(f"Head: `{HEAD}`\n", f"Head: `{HEAD}`\n")
+        r = self.run_check(failed)
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("FAILED EXIT 1", r.stdout)
+        r = self.run_check(failed, "--allow-failed")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = self.run_check(failed, "--allow-failed", "--pr", "o/r", "7")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--allow-failed", r.stderr)
+
+    def test_short_and_uppercase_heads_are_not_stale_but_another_sha_is(self):
+        full = HEAD + "0" * 31
+        for spelling in ("abc1234", HEAD.upper(), full.upper()):
+            r = self.run_check(GOOD.replace(HEAD, spelling), "--pr", "o/r", "7", head=full)
+            self.assertEqual(r.returncode, 0, spelling + r.stdout + r.stderr)
+        r = self.run_check(GOOD.replace(HEAD, "abc1234"), "--pr", "o/r", "7", head="abd9999" + "0" * 33)
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("STALE", r.stdout)
+
+    def test_with_pr_exactly_one_head_line_is_required(self):
+        none = GOOD.replace(f"Head: `{HEAD}`\n", "")
+        r = self.run_check(none, "--pr", "o/r", "7")
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("HEAD:", r.stdout)
+        two = GOOD.replace(f"Head: `{HEAD}`\n", f"Head: `{HEAD}`\nHead: `{HEAD}`\n")
+        self.assertEqual(self.run_check(two, "--pr", "o/r", "7").returncode, 3)
+
+    def test_diagram_marker_drift_exits_3_and_a_lint_warning_stays_exit_0(self):
+        r = self.run_check(GOOD.replace("facets=service", "facets=docs"), "--pr", "o/r", "7")
+        self.assertEqual(r.returncode, 3, r.stdout)
+        self.assertIn("DIAGRAMS:", r.stdout)
+        lint = GOOD.replace("SKIP, no diagram needed.", "```mermaid\nflowchart LR\n  A --> B\n```")
+        r = self.run_check(lint, "--pr", "o/r", "7")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("LINT: warn", r.stdout)
 
 
 if __name__ == "__main__":

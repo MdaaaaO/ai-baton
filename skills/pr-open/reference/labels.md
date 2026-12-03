@@ -6,14 +6,14 @@
    Otherwise (or to confirm a name still exists) `gh label list -R <o>/<r> --limit 200 --json name -q
    '.[].name'` — never guess a name (an unknown one silently creates a bare label).
 2. Pick exactly one **type**, one or more **area**, and a **risk/handling** label when one applies
-   (`reference/labels.md` § The three axes). Under the conventional style `commit_style.py label "<title>"`
+   (§ The three axes below). Under the conventional style `commit_style.py label "<title>"`
    gives the type (`enhancement` / `bug` / `documentation`, empty for the others); spell type labels as
    `labels.shared` does.
 3. Apply with `gh api -X POST repos/<o>/<r>/issues/<n>/labels -f 'labels[]=…'` and re-read the PR to verify.
 4. No name for an axis that applies → **create a best-practice label**, never ship unlabelled
-   (`reference/labels.md` § Creating one). Dependabot's automatic labels are never added by hand.
+   (§ Creating one below). Dependabot's automatic labels are never added by hand.
 
-## The three axes (step 3.2)
+## The three axes
 
 | axis | meaning | typical names |
 |---|---|---|
@@ -24,9 +24,9 @@
 Spell the type labels exactly as `labels.shared` does, so ticket labels (`ticket-open` § Labels) and PR
 labels match.
 
-## Creating one the repo doesn't have yet (step 3.4)
+## Creating one the repo doesn't have yet
 
-Loaded from `SKILL.md` step 3.4. If the repo has no name for an axis that applies, **create a
+Loaded from `SKILL.md` step 3. If the repo has no name for an axis that applies, **create a
 best-practice label** — never ship the PR unlabelled and never wait for someone to name one (owner
 decision, 2026-09-18: "the pr-open skill should attempt to always apply reasonable tags following the
 repo or best practices"). Rules:

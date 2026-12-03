@@ -64,12 +64,13 @@ environment has Slack (`systems.slack`); everything else holds in every environm
    ("sizing: `sonnet`, delegate") + step 1's `LENGTH:` line (`LENGTH: over (<n> words, budget <m>)` when over)
    + the `DONE WHEN:` line of § Verified step 5 when the ticket has ids.
 8. **Ready — last, on a clean check only.** After the miss check (§ Verified step 6), run `python3
-   $BATON/skills/pr-open/pr_body_check.py <file> --pr <o>/<r> <n>` (no `--allow-failed`). Exit 0 → `gh pr ready <n> -R
-   <o>/<r>`; exit 3 or 2 → fix, push, re-run, the PR stays a draft. A failed own verify command keeps it a draft.
+   $BATON/skills/pr-open/pr_body_check.py <file> --pr <o>/<r> <n>` (never `--allow-failed`; with `--pr` it is refused). Exit 0 → `gh pr ready <n> -R
+   <o>/<r>`; exit 3 → fix the named line, push, re-run; exit 2 → fix the read (gh auth, env store), re-run, no push.
+   The PR stays a draft until then; a failed own verify command keeps it one.
 
 ## The body check
 
-`pr_body_check.py` runs before `gh pr create` and after every push this session makes, in the same turn (`verified.py run`,
+`pr_body_check.py` runs before `gh pr create` (with `--allow-failed` only when the own verify command failed, § Verified step 1) and after every push this session makes, in the same turn (`verified.py run`,
 then `pr_body_check.py <file> --pr <o>/<r> <n>`). Exit 0 ok, 3 fix first, 2 could not check. The `pr-watch` head-move
 event is for someone else's push only. Rules and output: `reference/body-check.md`.
 
@@ -114,7 +115,7 @@ cold-reader gate on the four lines alone (`docs/cold-reader.md` § The operator 
 1. Read `verify.repos.<owner/repo>.cmd` / `.timeout` (default 300). Declared → in the worktree, on the
    pushed head, `python3 $BATON/skills/pr-open/verified.py run --repo-dir <worktree> --cmd "<cmd>" --timeout
    <s>` prints the block to paste under `## Verified` as-is. A non-zero exit (or a timeout) → `gh pr create
-   --draft`, keep the failing tail, say so in your one-line report — never hide or retry it; only then `check --allow-failed`.
+   --draft`, keep the failing tail, say so in your one-line report — never hide or retry it; only then `pr_body_check.py <file> --allow-failed` (never with `--pr`).
 2. No declared command → cite the commands you actually ran, one `` `cmd` → `output` `` line each; ran none →
    `Not verified locally: <reason>`. A claim alone ("tests pass") is refused, each line judged alone: `claim · <evidence>`, a `#n` in the claim is not; `## Verified how` exits 3.
 3. `## Not in this PR` and `## One honest limit` are optional, ≤ 3 lines each — `## One honest limit` also carries every due `Assumed:` line still open on the session whose tag is `(revisit: pr-open)` (`docs/assumptions.md` § Checkpoints — `ticket-update` and `session-end` lines stay where they are), each verbatim in that doc's grammar, `Assumed: <one line> (revisit: pr-open)` — the tag is part of the line, not commentary — outside those three lines (at most 4), asked in the carousel before `gh pr create`.

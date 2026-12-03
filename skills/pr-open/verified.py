@@ -361,7 +361,8 @@ def cmd_check(a: argparse.Namespace) -> int:
         if recorded is not None:
             old = recorded[:HEAD_DISPLAY_LEN]
             new = pr_head(repo, n)
-            if old != new:
+            lo, ln = recorded.lower(), new.lower()  # a 7-char or uppercase sha is the same head: compare by prefix
+            if not (ln.startswith(lo) or lo.startswith(ln)):
                 print(f"STALE {old} → {new}")
                 rc = 3
     if rc == 0:
