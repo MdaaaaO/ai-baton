@@ -14,6 +14,11 @@ skip a repeat, read an edit back.
         guard + check, then `SKIP duplicate <url>` when the login's last comment has the same body, else posts
         and prints the URL. `--for close` lets a closed ticket through, to post the outcome comment on a ticket a
         merged PR already closed; the duplicate skip still stops a second identical comment.
+  tick --repo <o/r> --pr <n> [--child <c>]
+        reads `Closes #<c>` from the PR's body (several: name one with --child; none: exit 5) and `Parent: #<p>`
+        from the child's body, ticks the parent's `- [ ] #<c>` line (word boundary: #12 never matches #123),
+        refuses when no open line matches (exit 5), reads the body back (exit 7 on a difference) and prints
+        `LAST CHILD` when no open box is left. It never closes the parent.
   edit <key> --repo <o/r> [--add-label L …] [--add-assignee A …] [--title T] [--body-file F]
         writes, reads back, exits 7 on a difference.
 
@@ -24,14 +29,16 @@ Exit codes, every command:
   claim, title mismatch) · 6 a gh read or write failed · 7 edit read-back differs (the write may have applied:
   read the ticket before retrying).
 
-guard, post and edit serve `tracker.kind` github; on another kind they exit 4 with `not applicable: <kind>`.
+guard, post, edit and tick serve `tracker.kind` github; on another kind they exit 4 with `not applicable: <kind>`.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parent
@@ -205,6 +212,68 @@ def cmd_edit(a) -> int:
     return 0
 
 
+def _pr_children(body: str) -> list[str]:
+    seen: list[str] = []
+    for n in re.findall(r"(?im)^\s*closes\s+#(\d+)\b", body):
+        if n not in seen:
+            seen.append(n)
+    return seen
+
+
+def cmd_tick(a) -> int:
+    p = _gh(["pr", "view", a.pr, "-R", a.repo, "--json", "body"])
+    if p.returncode != 0:
+        print(f"tracker_post: cannot read PR {a.pr}: {p.stderr.strip()}", file=sys.stderr)
+        return 6
+    try:
+        pr_body = str(json.loads(p.stdout).get("body") or "")
+    except ValueError:
+        print("tracker_post: unreadable gh output", file=sys.stderr)
+        return 6
+    kids = _pr_children(pr_body)
+    if a.child:
+        kids = [k for k in kids if k == a.child.lstrip("#")]
+    if not kids:
+        print(f"REFUSED: PR {a.pr} has no `Closes #<n>` line" + (f" for #{a.child.lstrip('#')}" if a.child else ""),
+              file=sys.stderr)
+        return 5
+    if len(kids) > 1:
+        print(f"REFUSED: PR {a.pr} closes {', '.join('#' + k for k in kids)}; name one with --child", file=sys.stderr)
+        return 5
+    child = kids[0]
+    d = _view(child, a.repo, "body")
+    if d is None:
+        return 6
+    m = re.search(r"(?im)^\s*parent:\s*#(\d+)\b", str(d.get("body") or ""))
+    if not m:
+        print(f"REFUSED: #{child} has no `Parent: #<n>` line", file=sys.stderr)
+        return 5
+    parent = m.group(1)
+    d = _view(parent, a.repo, "body")
+    if d is None:
+        return 6
+    text = str(d.get("body") or "")
+    box = re.compile(rf"^(\s*[-*]\s*)\[ \](\s+#{child}\b(?!\d))", re.M)
+    if not box.search(text):
+        if re.search(rf"^\s*[-*]\s*\[[xX]\]\s+#{child}\b(?!\d)", text, re.M):
+            print(f"ALREADY TICKED #{child} on #{parent}")
+            return 0
+        print(f"REFUSED: #{parent} has no `- [ ] #{child}` line", file=sys.stderr)
+        return 5
+    new = box.sub(r"\1[x]\2", text)
+    with tempfile.TemporaryDirectory() as td:
+        f = Path(td) / "parent.md"
+        f.write_text(new, encoding="utf-8")
+        rc = cmd_edit(argparse.Namespace(key=parent, repo=a.repo, add_label=[], add_assignee=[], title=None,
+                                         body_file=str(f)))
+    if rc:
+        return rc
+    print(f"ticked #{child} on #{parent}")
+    if not re.search(r"^\s*[-*]\s*\[ \]\s+#\d+\b", new, re.M):
+        print(f"LAST CHILD: no open box is left on #{parent}; run ticket-close on it (it is not closed here)")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -224,6 +293,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--body-file", required=True)
     p.add_argument("--title-has", default="")
     p.add_argument("--for", dest="purpose", choices=("comment", "close"), default="comment")
+    t = sub.add_parser("tick", formatter_class=fmt, description="tick --repo <o/r> --pr <n>: ticks the parent's `- [ ] #<child>` line, the child from the PR body's `Closes #<n>`, the parent from the child's `Parent: #<n>`. Exit 5 when there is no Closes line, no Parent line or no open matching box; exit 7 on a read-back difference; prints LAST CHILD when no open box is left and never closes the parent.")
+    t.add_argument("--repo", required=True)
+    t.add_argument("--pr", required=True)
+    t.add_argument("--child", default="", help="the child's number when the PR closes several")
     e = sub.add_parser("edit", formatter_class=fmt, description="edit <key>: writes, reads back, exit 7 on a difference (the write may have applied: read the ticket before retrying), exit 6 when gh fails; exit 2 with no change asked; exit 4 on a tracker kind other than github.")
     e.add_argument("key")
     e.add_argument("--repo", required=True)
@@ -241,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
     if kind != "github":
         print(f"not applicable: {kind}")
         return 4
-    return {"guard": cmd_guard, "post": cmd_post, "edit": cmd_edit}[a.cmd](a)
+    return {"guard": cmd_guard, "post": cmd_post, "edit": cmd_edit, "tick": cmd_tick}[a.cmd](a)
 
 
 if __name__ == "__main__":

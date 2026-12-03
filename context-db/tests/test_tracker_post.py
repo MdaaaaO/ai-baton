@@ -86,6 +86,65 @@ class Base(unittest.TestCase):
         return rc, out.getvalue(), err.getvalue()
 
 
+TICK_STUB = r'''#!/usr/bin/env python3
+import json, os, sys
+p = os.environ["STUB_STATE"]
+s = json.load(open(p))
+a = sys.argv[1:]
+s.setdefault("calls", []).append(a)
+if a[:2] == ["pr", "view"]:
+    print(json.dumps({"body": s["pr_body"]}))
+elif a[:2] == ["issue", "view"]:
+    print(json.dumps({"body": s["bodies"][a[2]]}))
+elif a[:2] == ["issue", "edit"]:
+    s["bodies"][a[2]] = open(a[a.index("--body-file") + 1]).read()
+json.dump(s, open(p, "w"))
+'''
+
+
+class Tick(Base):
+    def setUp(self):
+        super().setUp()
+        (Path(self.tmp.name) / "gh").write_text(TICK_STUB)
+
+    def tick_state(self, pr_body, parent, child="Parent: #50\n"):
+        self.state.write_text(json.dumps({"pr_body": pr_body, "bodies": {"12": child, "50": parent}}))
+
+    def bodies(self):
+        return json.loads(self.state.read_text())["bodies"]
+
+    def run_tick(self):
+        return self.run_main("tick", "--repo", REPO, "--pr", "7")
+
+    def test_a_tick_for_12_changes_only_the_12_line(self):
+        parent = "- [ ] #123 other\n- [ ] #12 this\n- [ ] #1234 more\n"
+        self.tick_state("Closes #12\n", parent)
+        rc, out, _ = self.run_tick()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.bodies()["50"], "- [ ] #123 other\n- [x] #12 this\n- [ ] #1234 more\n")
+        self.assertNotIn("LAST CHILD", out)
+
+    def test_the_child_comes_from_the_pr_closes_line_and_none_is_refused(self):
+        self.tick_state("Fixes the thing\n", "- [ ] #12 this\n")
+        rc, _, err = self.run_tick()
+        self.assertEqual(rc, 5)
+        self.assertIn("Closes", err)
+        self.assertEqual(self.bodies()["50"], "- [ ] #12 this\n")
+        self.assertFalse([c for c in self.calls() if c[:2] == ["issue", "edit"]])
+
+    def test_the_last_open_box_prints_last_child_and_closes_nothing(self):
+        self.tick_state("Closes #12\n", "- [x] #11 done\n- [ ] #12 this\n")
+        rc, out, _ = self.run_tick()
+        self.assertEqual(rc, 0)
+        self.assertIn("LAST CHILD", out)
+        self.assertFalse([c for c in self.calls() if "close" in c[:2] or c[:2] == ["issue", "close"]])
+
+    def test_no_matching_open_line_is_refused(self):
+        self.tick_state("Closes #12\n", "- [ ] #123 other\n")
+        rc, _, _ = self.run_tick()
+        self.assertEqual(rc, 5)
+
+
 class CheckContract(Base):
     def run_check(self, ev, pt, ln=None):
         ln = ln or checker(0, "LENGTH: ok")

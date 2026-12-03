@@ -36,11 +36,17 @@ Usage:
       ticket's text as a shell command, so the file is the issue BODY only — never comments, which anyone can
       post — and a file holding more than one `## Done when` section is refused (exit 2). A timeout kills the
       check's whole process group.
+  done_when.py close --ticket <ticket-file | -> --comment <file | ->
+      Checks a close comment against the ticket's ids. Under `**Delivered**` (the whole comment when it has no
+      such line) every `DW-<n>` of the ticket is named by a line `DW-<n>[, DW-<m>…] [(<key>)] · <evidence>` —
+      one id, several ids, or an id with its key — where the evidence is a pointer (`delivered in <PR>`) or
+      `not delivered — <why>`. Prints `CLOSE: ok`, or exit 3 with `CLOSE: missing DW-<n>…` and one line per
+      `DW-<n>` line that carries no evidence after its ` · `.
 
 Exit codes: 0 ok (`coverage`: covered); 1 the ticket has no `DW-<n>` criteria (it predates the ids, including a
 `## Done when` block of plain checkboxes); 2 bad usage, an unreadable file, or a block that uses ids but is
 malformed (a `DW-<n>` line with no `· check:`, a plain checkbox beside id lines, a repeated id), or `probe` on a
-file with more than one `## Done when` section; 3 (`coverage` only) a gap. Stdlib only.
+file with more than one `## Done when` section; 3 (`coverage` only) a gap, or (`close`) an id the comment skips or a line with no evidence. Stdlib only.
 """
 from __future__ import annotations
 import argparse
@@ -213,6 +219,35 @@ def coverage(crits: list[Criterion], body: str, key: str | None = None
     return gap, with_limit, unknown
 
 
+# ── close ────────────────────────────────────────────────────────────────────────────────────
+DELIVERED_RE = re.compile(r"^\s*\*\*Delivered\*\*")
+DW_LINE_RE = re.compile(r"^(?:[-*]\s+)?DW-\d+\b")
+
+
+def close_check(crits: list[Criterion], comment: str) -> tuple[list[str], list[str], list[str]]:
+    """(ids no line names, DW lines with no evidence, ids named that the ticket never defined)."""
+    lines = comment.splitlines()
+    for i, line in enumerate(lines):
+        if DELIVERED_RE.match(line):
+            lines = lines[i + 1:]
+            break
+    named: set[str] = set()
+    bad: list[str] = []
+    for line in lines:
+        t = line.strip()
+        if not DW_LINE_RE.match(t):
+            continue
+        m = IDS_LINE_RE.match(t)
+        if m is None:
+            bad.append(t[:80])
+            continue
+        named.update(ID_RE.findall(m.group("ids")))
+    defined = [c.id for c in crits]
+    missing = [i for i in defined if i not in named]
+    unknown = sorted(named - set(defined), key=lambda x: int(x[3:]))
+    return missing, bad, unknown
+
+
 # ── probe ────────────────────────────────────────────────────────────────────────────────────
 def probe(c: Criterion, repo_dir: str, timeout: int) -> str:
     """One line for `c`. A command runs in its own session so a timeout can kill the whole process group — the
@@ -264,6 +299,9 @@ def _main(argv: list[str]) -> int:
     p_cov.add_argument("--body", required=True, help="the PR body file, or - for stdin")
     p_cov.add_argument("--key", help="this ticket's key as the body writes it (#654, KEY-123): a line qualified "
                        "`DW-<n> (<other key>) · …` is then ignored; without it every line counts")
+    p_close = sub.add_parser("close", help="check a close comment names every id with evidence")
+    p_close.add_argument("--ticket", required=True, help="the ticket text, or - for stdin")
+    p_close.add_argument("--comment", required=True, help="the close comment file, or - for stdin")
     p_probe = sub.add_parser("probe", help="run each command check and report passing/failing")
     p_probe.add_argument("--ticket", required=True,
                          help="the issue BODY only (never comments — they are anyone's text), or - for stdin")
@@ -285,6 +323,18 @@ def _main(argv: list[str]) -> int:
     if a.cmd == "probe":
         for c in crits:
             print(probe(c, a.repo_dir, a.timeout))
+        return 0
+    if a.cmd == "close":
+        missing, bad, unknown = close_check(crits, fsutil.read_arg(a.comment))
+        for i in unknown:
+            print(f"done_when: {i} is named but the ticket defines no such criterion", file=sys.stderr)
+        for line in bad:
+            print(f"CLOSE: no evidence: {line}")
+        if missing:
+            print(f"CLOSE: missing {', '.join(missing)}")
+        if missing or bad:
+            return 3
+        print("CLOSE: ok")
         return 0
     body = fsutil.read_arg(a.body)
     gap, with_limit, unknown = coverage(crits, body, a.key)

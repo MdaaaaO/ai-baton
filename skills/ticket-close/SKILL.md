@@ -2,7 +2,7 @@
 name: ticket-close
 description: "Checklist for closing a ticket (Jira or GitHub issues): outcome comment with one pointer line per DW id (evidence_check), close reason, delivering PRs linked, context-doc flush. Invoke when a ticket's work is finished, decided against, or abandoned."
 metadata:
-  version: "24"
+  version: "25"
   updated: "2026-12-02"
   reviewed: "2026-11-04"
   facts: "tracker.kind,tracker.close_reasons,tracker.mcp_tools.edit,tracker.mcp_tools.transitions_list"
@@ -50,7 +50,7 @@ kind X in this environment" and stop.
    `As-built: #<pr> — Sketch: differs (+a, −b) — <reason>` (or the `MOVED`/`STALE` result) only when it
    differs; a match writes no line.
    **Miss check — before the comment posts.** Fork `docs/miss-check.md` on the drafted comment, the ticket's `## Done when` and the delivering diff; log the run through `ctx_log` (`section: Log`; `--section Log` on the Bash route). Write a `Miss check:` line (`fixed <n>, open <m>`) into the comment only on a finding; a clean run writes none. Put an unfixed `MISSED` into the same turn's carousel. No delivering diff → skip it in one line.
-2. **Post via a file — both adapters run this, not just GitHub's.** Write the comment to a file, then on GitHub run
+2. **Post via a file — both adapters run this, not just GitHub's.** Write the comment to a file and run `python3 $BATON/context-db/bin/done_when.py close --ticket <ticket body + comments file> --comment <file>` first (exit 3 names each id the comment skips and each line with no evidence: fix it, never post it). Then on GitHub run
    `python3 $BATON/context-db/bin/tracker_post.py guard <n> --repo <repo> --for close`. If `guard` itself exits 6 (a `gh` call failed) or 5, read the ticket before retrying; do not post and do not close; exit 2 or 4 → do not post. Open → `tracker_post.py post <n> --repo <repo> --body-file <file>`, then close. `ALREADY CLOSED` (a merged PR with `Closes #<n>` did it) → `tracker_post.py post <n> --repo <repo> --body-file <file> --for close` (it prints `SKIP duplicate` when your outcome comment is already the last one → stop; else it posts it), and skip the close call. `post` runs `check` (evidence, public text and `length_check.py <file> --surface comment`, a warning, never a block), skips a repeat and posts. Exit 0 → continue; exit 1 → rewrite the lines it names and re-run; exit 5 → refused, stop and read the ticket; exit 6 → a `gh` call failed, read the ticket before retrying; exit 2, 3 or 4 → do not post. Jira — run `python3 $BATON/context-db/bin/tracker_post.py check <file> --surface comment` (no `--repo`: a Jira tracker has none, so the public-text part is skipped; exit 0 post · 1 rewrite the lines it names, never post as is · 2 bad call or unreadable file, fix it · 3 not checked, fix the store), then the file's text as the body of `tracker.mcp_tools.comment`.
 3. **Confirm delivering PRs are linked** and merged; don't resolve a PR review thread that's waiting
    on a third party (`WORKSPACE.md` § Rules — the open thread is the gate).
@@ -83,7 +83,7 @@ kind X in this environment" and stop.
   `done` → `completed` and both `wont_do` and `cancelled` → `not planned` (the value has a space; `not_planned` is
   rejected by `gh`, and a store still carrying it is fixed by `kb.py migrate`). For `wont_do`, also retitle
   `(won't do — reason)` (`tracker_post.py edit <n> --repo <repo> --title …`) so it doesn't read as cancelled.
-- **Parent:** tick this issue's `- [ ] #<n>` line on the parent/tracking issue (`tracker_post.py check` then `tracker_post.py edit <parent> --repo <repo> --body-file …`, from the re-read body); close the parent too if this was its last open child.
+- **Parent:** after the delivering PR merges, run `python3 $BATON/context-db/bin/tracker_post.py tick --repo <repo> --pr <pr>`. It takes the child from the PR body's `Closes #<n>` (never from memory), the parent from the child's `Parent: #<p>`, ticks that one `- [ ] #<n>` line and reads the body back; exit 5 means no such line, so stop and read the parent. On `LAST CHILD` run `ticket-close` on the parent, which answers the parent's own Done-when ids and gates first; the script never closes it and neither does this step.
 - A PR body carrying `Closes #<n>` closes it on merge as `completed` — still post the final comment (the single-PR template above), with `post … --for close` once the ticket is closed (step 2).
 
 ## Not in scope

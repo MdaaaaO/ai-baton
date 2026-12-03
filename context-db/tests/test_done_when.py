@@ -370,5 +370,32 @@ class Probe(unittest.TestCase):
             self.assertEqual(p.stdout.strip(), "DW-1 passing")
 
 
+class Close(unittest.TestCase):
+    def _run(self, comment: str):
+        with tempfile.TemporaryDirectory() as td:
+            t, c = Path(td) / "t.md", Path(td) / "c.md"
+            t.write_text(TICKET)
+            c.write_text(comment)
+            return run("close", "--ticket", str(t), "--comment", str(c))
+
+    def test_a_comment_that_skips_an_id_exits_3_and_names_it(self):
+        p = self._run("**Delivered**\nDW-1, DW-2 · delivered in #5\n")
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("CLOSE: missing DW-3", p.stdout)
+        self.assertNotIn("DW-1,", p.stdout)
+
+    def test_not_delivered_two_ids_and_a_key_all_pass(self):
+        for text in ("DW-1, DW-2 · delivered in #5\nDW-3 · not delivered \u2014 later\n",
+                     "**Delivered**\nDW-1 (#9) · delivered in #5\nDW-2 · `make gate` \u2192 `ok`\nDW-3 · not delivered \u2014 x\n",
+                     "- DW-1 · delivered in #5\n" + "DW-2, DW-3 · delivered in #5\n"):
+            p = self._run(text)
+            self.assertEqual((p.returncode, p.stdout.strip()), (0, "CLOSE: ok"), text)
+
+    def test_a_line_with_no_evidence_exits_3(self):
+        p = self._run("DW-1, DW-2 · delivered in #5\nDW-3\n")
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("no evidence: DW-3", p.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
