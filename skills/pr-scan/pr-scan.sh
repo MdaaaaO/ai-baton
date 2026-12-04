@@ -58,7 +58,7 @@
 # lock (`ledger-append.sh` — `.ledger.lock`), never `.scan.lock`: it only reads candidates.jsonl/queue.json.
 set -uo pipefail
 KIT=$(cd "$(dirname "$0")/../.." && pwd)
-MY_REVIEW_JQ="$KIT/skills/pr-review/scripts/my-review.jq"   # the one definition of our kit review (#848), shared with fetch-context.sh
+MY_REVIEW_JQ="$KIT/skills/pr-review/scripts/my-review.jq"   # the one definition of our kit review, shared with fetch-context.sh
 MY_REVIEW_REASON="cannot read our kit reviews (my-review.jq failed)"   # both unattended paths refuse a row where that read failed
 # shellcheck source=../_lib/portable.sh
 . "$KIT/skills/_lib/portable.sh"  # epoch_to_iso, with_lock, claim_owner — GNU/Linux and macOS/BSD alike
@@ -373,7 +373,7 @@ while IFS= read -r row; do
   # ledger: every status ever recorded for THIS head (order-independent — no grep on serialised key order)
   lset=$(jq -c --arg repo "$repo" --argjson pr "$num" --arg h "$head" '[.[] | select(.repo==$repo and .pr==$pr and .head==$h)]' <<<"$LEDGER_JSON")
   has(){ jq -e --arg s "$1" 'map(.status) | index($s)' >/dev/null <<<"$lset"; }
-  # #848, the one case where our last review does not anchor my_head: it reads the live head, yet every review of ours there is a
+  # the one case where our last review does not anchor my_head (a thread reply on a new head): it reads the live head, yet every review of ours there is a
   # bodiless COMMENTED one (a thread reply shows up as one), our kit review (my-review.jq) sits on an older head, no open thread of
   # ours waits (threads.mine is 0, read), and the ledger holds no closing status for this head. my_head is then that kit review's head and
   # the row takes the re_review path a kit review on an older head takes. Anything else keeps the rule above. A failed read is an
