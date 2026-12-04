@@ -2,7 +2,7 @@
 name: pr-scan
 description: "Review-queue sweep: direct and team requests, then open PRs minus bots, drafts and seen heads. A script renders the <=8-row brief or NO-OP in one call, no fork; hand a row to `pr-review`. Use when sweeping the queue, often armed with `/loop 2h /pr-scan` (`--monitor`, `--fork` options)."
 metadata:
-  version: "41"
+  version: "42"
   updated: "2026-12-04"
   reviewed: "2026-12-03"
   facts: "github.display_names"
@@ -114,7 +114,9 @@ summary goes to stderr and the run dir also holds `brief.md` and `printed.json`.
 - `pending_auto` counts the auto-COMMENT rows still owed a review on their head (a row `max_per_tick` deferred
   included), surfaced or not, so a deferred request wakes the tick again. Direct and team rows are taken in the order
   first surfaced (oldest first), then never-surfaced rows by the PR's `updatedAt` (oldest first, not the
-  review-request time), so the cap defers the newest.
+  review-request time), so the cap defers the newest. A row another live session claims in its `prs.tsv`
+  (`session_claims.py`, `.claimed_by`; the brief shows `lane: <session>`) is never `C` and takes no slot; a stale, ended
+  or unreadable claim reads as no claim.
 - `--limit N` caps how many candidates get *enriched* (up to 3 per-candidate `gh` calls; a cache hit makes fewer but still takes a slot); it is not a cap on rows shown
   or counted as new. `max_rows` in `config.json` trims the table (`.[:$m]` in `queue.json`: the shown rows in prio
   order, then the rows cut off; which rows make the cut is the slot order of `reference/answer-format.md` § Template 4,
