@@ -1,0 +1,121 @@
+"""submit-review.sh `preview`: it prints what will be posted, every inline comment in full (#842), warns on an
+inline comment over 350 characters (#847) and refuses an inline anchor outside its file's patch (#783).
+
+Against a stub `gh` on PATH in a temp dir, never GitHub. Stdlib unittest."""
+from __future__ import annotations
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parents[2]
+SUBMIT = KIT / "skills" / "pr-review" / "scripts" / "submit-review.sh"
+REPO = "acme/widgets"
+PR = "9"
+HEAD = "a" * 40
+BASE = "b" * 40
+
+GH_STUB = r"""#!/usr/bin/env bash
+echo "$*" >> "$STUB_LOG"
+[ "$1" = api ] || { echo "stub gh: unexpected call: $*" >&2; exit 9; }
+shift
+path=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -X|-H|-f|-F|--input) shift 2 ;;
+    --paginate) shift ;;
+    *) [ -z "$path" ] && path=$1; shift ;;
+  esac
+done
+case "$path" in
+  */pulls/*/files\?per_page=100) printf '%s\n' "$STUB_FILES_JSON"; exit 0 ;;
+  */pulls/*) printf '%s\n' "$STUB_PR_JSON"; exit 0 ;;
+  *) echo "stub gh: unhandled api path: $path" >&2; exit 9 ;;
+esac
+"""
+
+# new file lines 1..4 on the right (a `+1,4` hunk) and old lines 10..11 on the left (`-10,2`), a second hunk `+20,0`
+PATCH = "@@ -1,0 +1,4 @@\n+a\n+b\n+c\n+d\n@@ -10,2 +20,0 @@\n-x\n-y"
+FILES = [{"filename": "a.txt", "status": "modified", "patch": PATCH}]
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
+class PreviewShowsWhatPosts(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kit-prreview-preview-test."))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        (self.tmp / "bin").mkdir()
+        gh = self.tmp / "bin" / "gh"
+        gh.write_text(GH_STUB)
+        gh.chmod(0o755)
+        env_dir = self.tmp / "ws" / ".context" / "reference" / "env"
+        env_dir.mkdir(parents=True)
+        env_dir.joinpath("config.json").write_text(json.dumps({"github": {"review_bot": "", "sandbox_token_prefix": ""}}))
+        state = self.tmp / "ws" / ".context" / "state" / "pr-review"
+        state.mkdir(parents=True)
+        state.joinpath("config.json").write_text(json.dumps({"footer": "", "auto_approve": {"mode": "off"}}))
+        self.log = self.tmp / "gh.log"
+
+    def preview(self, comments, files=FILES):
+        req = self.tmp / "req.json"
+        req.write_text(json.dumps({"event": "COMMENT", "body": "", "comments": comments}))
+        env = {
+            **{k: v for k, v in os.environ.items() if k not in ("CONTEXT_ROOT", "PR_REVIEW_HOME")},
+            "PATH": f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
+            "CONTEXT_ROOT": str(self.tmp / "ws" / ".context"), "WORKSPACE_GITHUB_LOGIN": "tester",
+            "STUB_LOG": str(self.log), "STUB_FILES_JSON": json.dumps(files),
+            "STUB_PR_JSON": json.dumps({"head": {"sha": HEAD}, "base": {"sha": BASE}, "state": "open",
+                                        "user": {"login": "alice"}}),
+        }
+        return subprocess.run(["bash", str(SUBMIT), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD,
+                               "--request", str(req)], env=env, capture_output=True, text=True, timeout=30)
+
+    def test_prints_every_line_of_a_multiline_comment_and_a_300_char_line(self):
+        body = "first line\nSECOND LINE the human must see\nthird"
+        long_one = "z" * 300
+        r = self.preview([{"path": "a.txt", "line": 1, "body": body}, {"path": "a.txt", "line": 2, "body": long_one}])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("  - a.txt:1 [RIGHT]\n      first line\n      SECOND LINE the human must see\n      third\n", r.stdout)
+        self.assertIn("      " + long_one + "\n", r.stdout)
+
+    def test_warns_on_700_chars_and_not_on_350(self):
+        r = self.preview([{"path": "a.txt", "line": 3, "body": "y" * 700}])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("warning: inline comment 1 (a.txt:3) is 700 characters", r.stderr)
+        r = self.preview([{"path": "a.txt", "line": 3, "body": "y" * 350}])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("inline comment 1", r.stderr)
+        self.assertIn("digest:", r.stdout)
+
+    def test_accepts_anchors_inside_the_patch(self):
+        for c in ({"path": "a.txt", "line": 4, "side": "RIGHT", "body": "ok"},
+                  {"path": "a.txt", "line": 1, "start_line": 1, "body": "ok"},
+                  {"path": "a.txt", "line": 11, "side": "LEFT", "body": "ok"},
+                  {"path": "a.txt", "line": 11, "side": "LEFT", "start_line": 10, "start_side": "LEFT", "body": "ok"}):
+            r = self.preview([c])
+            self.assertEqual(r.returncode, 0, f"{c}: {r.stdout}{r.stderr}")
+
+    def test_refuses_anchors_outside_the_patch_with_one_line(self):
+        for c in ({"path": "a.txt", "line": 5, "body": "x"},                                      # RIGHT past +1,4
+                  {"path": "a.txt", "line": 10, "side": "RIGHT", "body": "x"},                    # a LEFT-only number
+                  {"path": "a.txt", "line": 12, "side": "LEFT", "body": "x"},                     # LEFT past -10,2
+                  {"path": "a.txt", "line": 2, "side": "LEFT", "body": "x"},                      # RIGHT-only number
+                  {"path": "a.txt", "line": 2, "start_line": 9, "start_side": "RIGHT", "body": "x"},  # start_line out
+                  {"path": "a.txt", "line": 20, "body": "x"}):                                    # +20,0 holds no line
+            r = self.preview([c])
+            self.assertEqual(r.returncode, 2, f"{c}: {r.stdout}{r.stderr}")
+            self.assertIn("outside the file's patch", r.stderr)
+            self.assertEqual(len(r.stderr.strip().splitlines()), 1, r.stderr)
+            self.assertNotIn("digest:", r.stdout)
+
+    def test_a_file_without_a_patch_is_noted_not_refused(self):
+        r = self.preview([{"path": "a.txt", "line": 99, "body": "x"}], files=[{"filename": "a.txt", "status": "added"}])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("anchors not checked", r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

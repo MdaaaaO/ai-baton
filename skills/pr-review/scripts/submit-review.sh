@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # submit-review.sh preview|submit --repo O/R --pr N --head SHA --request FILE [--confirm DIGEST] [--auto] [--auto-comment [--triage FILE]] [--list-waits "S1 S2 S3"]
 # request FILE: {"event":"COMMENT|APPROVE|REQUEST_CHANGES","body":"…","comments":[{"path":"…","line":N,"side":"RIGHT","body":"…"}]}
-# preview: validates and writes nothing (not even the ledger), injects the snapshot marker (no footer — owner decision 2026-09-19: attribution text only costs the reader), prints the exact payload and its digest.
+# preview: validates and writes nothing (not even the ledger), injects the snapshot marker (no footer — owner decision 2026-09-19: attribution text only costs the reader), prints the exact payload and its digest:
+#          every inline comment in full (path:line [side], then each body line indented 6 spaces), and a warning for one over 350 characters.
+#          --confirm proves "the request and head are unchanged since preview", not "a person read it": the person reads the preview.
 # submit:  refuses unless --confirm matches the digest, the live head still equals --head, and this
 #          digest has not been submitted before; posts ONE review atomically (GitHub rejects the whole
 #          review with 422 if any comment cannot be anchored, so nothing half-lands); verifies afterwards.
 # exits (the one table of this script's codes; reference/runner.md points here, every caller branches on them):
 #   0 posted (or preview ok)
-#   2 request or config refused (shape, lint, body rule, flags, a bad --list-waits, a path outside the diff)
+#   2 request or config refused (shape, lint, body rule, flags, a bad --list-waits, a path outside the diff, an inline
+#      anchor outside its file's patch: the one error line names each; a file with no patch in the listing is not checked)
 #   3 the head moved, or the PR is closed: re-fetch the context and re-review the delta; nothing posted
 #   4 --confirm does not match the digest
 #   5 this digest was already submitted: the lock stays and a second submit never POSTs (names the lock and the review id)
@@ -392,6 +395,20 @@ files_raw=$(gh api --paginate "repos/$repo/pulls/$pr/files?per_page=100" 2>&1) |
 files=$(jq -sc '[add[]?.filename]' <<<"$files_raw") || { echo "error: PR file list is not JSON" >&2; exit 10; }
 badpaths=$(jq -r --argjson f "$files" '[.comments[].path] | unique | map(select(. as $p | $f | index($p) | not)) | .[]' "$req")
 [ -z "$badpaths" ] || { echo "error: comment path(s) not in PR diff: $badpaths" >&2; exit 2; }
+# each anchor (line, and start_line) must sit inside a hunk of its file's patch on its side: RIGHT in a `+c,d` range,
+# LEFT in a `-a,b` range. A file the listing gives no patch for (binary, too large) cannot be checked: noted, not refused
+# (GitHub's own 422 stays the backstop and posts nothing).
+patchmap=$(jq -sc 'add // [] | map({key: .filename, value: .patch}) | from_entries' <<<"$files_raw") || { echo "error: PR file list is not JSON" >&2; exit 10; }
+badanchors=$(jq -r --argjson pm "$patchmap" '
+  def ranges($p; $side): [$p | scan("(?m)^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@")
+    | if $side == "LEFT" then [(.[0]|tonumber), ((.[1] // "1")|tonumber)] else [(.[2]|tonumber), ((.[3] // "1")|tonumber)] end];
+  def inr($n; $r): any($r[]; $n >= .[0] and $n < (.[0] + .[1]));
+  [.comments | to_entries[] | .key as $i | .value as $c | ($pm[$c.path]) as $p | select($p != null)
+    | ({l: $c.line, s: ($c.side // "RIGHT"), n: "line"}, (if $c.start_line then {l: $c.start_line, s: ($c.start_side // "RIGHT"), n: "start_line"} else empty end))
+    | select(inr(.l; ranges($p; .s)) | not)
+    | "comment \($i + 1) \($c.path):\(.l) [\(.s)] (\(.n))"] | join("; ")' "$req")
+[ -z "$badanchors" ] || { echo "error: inline anchor outside the file's patch (no such line on that side of the diff; GitHub would reject the whole review): $badanchors" >&2; exit 2; }
+nopatch=$(jq -r --argjson pm "$patchmap" '[.comments[].path | select($pm[.] == null)] | unique | join(", ")' "$req")
 
 # 3. canonical payload (marker appended once; footer stays "" in config; digest covers the exact bytes that will be posted)
 marker="<!-- pr-review:v1 head=$head base=$base by=$ME -->"
@@ -406,7 +423,10 @@ if [ "$cmd" = preview ]; then
   # body rule (review-writing.md § Body): the body is empty or one line when inline comments carry the findings
   [ -z "$bodywarn" ] || echo "warning: $bodywarn — review-writing.md § Body" >&2
   echo "event: $(jq -r .event <<<"$payload") · inline comments: $(jq '.comments|length' <<<"$payload")"
-  jq -r '.comments[] | "  - \(.path):\(.line) [\(.side)] \(.body|split("\n")[0][:110])"' <<<"$payload"
+  [ -z "$nopatch" ] || echo "note: anchors not checked, the file list gives no patch for: $nopatch" >&2
+  # every comment in full: this is the text GitHub receives (a 350+ character one also warns, review-writing.md § Body)
+  jq -r '.comments[] | "  - \(.path):\(.line) [\(.side)]", (.body | split("\n")[] | "      " + .)' <<<"$payload"
+  jq -r '.comments | to_entries[] | select((.value.body | length) > 350) | "warning: inline comment \(.key + 1) (\(.value.path):\(.value.line)) is \(.value.body | length) characters (soft cap about 350) — review-writing.md § Body"' <<<"$payload" >&2
   echo "-- body --"; jq -r .body <<<"$payload"; echo "-- end body --"
   echo "digest: $digest"
   [ "$shadow_eval" = 1 ] && echo "note: approve_on_clean is shadow — submit posts this COMMENT, then ledgers the gate's verdict: $shadow_verdict"
