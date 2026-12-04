@@ -1343,12 +1343,24 @@ Classes: `secret` and `attribution` are `block` on every surface; `local-path` a
 `review` and `reply` and `warn` elsewhere; the chat rules are `warn`.
 
 The one exemption on `review` and `reply` (owner decision 2026-12-03: these two surfaces only, never the
-hook): with `--pr-files <files.json>` (the PR's file list at the reviewed head, GitHub's `pulls/<n>/files` shape),
-a `.claude/`, `.context/` or `.worktrees/` hit passes as `exempt` when the whole path it sits in (cut at whitespace,
-a quote, a backtick, a bracket, `,;|*`; then a trailing `.,!?:`, `:<line>[-<line>]` or `#L<n>[-L<n>]` dropped) is a
-`filename` of that list, or a directory (ending in `/`) one starts with. Exact and case-sensitive: `./x`, `../x`, an
-absolute or URL form, a longer or shorter name, other case and a `previous_filename` stay refused, and so does
-every other shape (a home dir, `/tmp/`, `~/`). `PATH_SHAPES` is unchanged.
+hook; this paragraph is the rule's one home): with `--pr-files <files.json>` (the PR's file list at the reviewed
+head, GitHub's `pulls/<n>/files` shape), a `.claude/`, `.context/` or `.worktrees/` hit passes as `exempt` only
+when it names a FILE the PR changes, read as GitHub renders the text:
+  1. the token: from the hit out to whitespace, a quote, a backtick, a bracket, `<>{}`, `,;|*`;
+  2. it, or it less a trailing `.,!?:` run and then a `:<line>[-<line>]` or `#L<n>[-L<n>]`, equals a `filename` of
+     the list, exactly and case-sensitively (a directory such as `.claude/` alone is never a filename: refused);
+  3. the rendered edges are clean. Backtick and `*` vanish when Markdown renders, so they are looked through: left
+     of the token only a run of `` ` `` `*` `([{"'` may stand, after the line start or a space or tab; right of the
+     name only the line suffix, then a run of `` ` `` `*` `.,!?:;` `)]}"'` and `](<target>)` (a link's target, linted
+     as its own hits), then a space, a tab or the line end. Anything else at an edge (a word or path character, `_`,
+     `~`, `/`, `-`, `:` before it, `<` of an HTML tag, `&` of an entity, `\`, a zero-width or other character) is
+     doubtful and refused: `_` and `~` are file-name characters inside a token and never looked through at an edge;
+  4. a text holding a line break other than `\n` or `\r` (`\v`, `\f`, `\x1c`-`\x1e`, `\x85`, U+2028, U+2029) exempts
+     nothing: those split the lint's lines but not the rendered paragraph.
+So `./x`, `../x`, an absolute or URL form, a longer or shorter name, another case, a `previous_filename`, a name
+split by a marker (``.claude/`x` ``, `.claude/x*.y*`) and every other shape (a home dir, `/tmp/`, `~/`) stay
+refused. `PATH_SHAPES` is unchanged. The posting scripts check every exempt path against GitHub's live file list
+before anything posts (`submit-review.sh`, `reply-threads.sh`).
 
 Posts from a tool call (the PreToolUse hook, `ctx_adapter.py hook pre-tool-use`, and `session_retro.py`):
   `extract(tool_name, tool_input, cwd)` returns the post a call makes — `gh pr|issue create|comment|edit|review`,
@@ -1390,7 +1402,7 @@ options:
                         strings)
   --json                print the hits as one JSON array
   --pr-files FILES_JSON
-                        the PR's file list: a path it changes under .claude/,
+                        the PR's file list: a file it changes under .claude/,
                         .context/ or .worktrees/ is exempt (review and reply
                         only)
 ```

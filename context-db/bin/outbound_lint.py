@@ -18,12 +18,24 @@ Classes: `secret` and `attribution` are `block` on every surface; `local-path` a
 `review` and `reply` and `warn` elsewhere; the chat rules are `warn`.
 
 The one exemption on `review` and `reply` (owner decision 2026-12-03: these two surfaces only, never the
-hook): with `--pr-files <files.json>` (the PR's file list at the reviewed head, GitHub's `pulls/<n>/files` shape),
-a `.claude/`, `.context/` or `.worktrees/` hit passes as `exempt` when the whole path it sits in (cut at whitespace,
-a quote, a backtick, a bracket, `,;|*`; then a trailing `.,!?:`, `:<line>[-<line>]` or `#L<n>[-L<n>]` dropped) is a
-`filename` of that list, or a directory (ending in `/`) one starts with. Exact and case-sensitive: `./x`, `../x`, an
-absolute or URL form, a longer or shorter name, other case and a `previous_filename` stay refused, and so does
-every other shape (a home dir, `/tmp/`, `~/`). `PATH_SHAPES` is unchanged.
+hook; this paragraph is the rule's one home): with `--pr-files <files.json>` (the PR's file list at the reviewed
+head, GitHub's `pulls/<n>/files` shape), a `.claude/`, `.context/` or `.worktrees/` hit passes as `exempt` only
+when it names a FILE the PR changes, read as GitHub renders the text:
+  1. the token: from the hit out to whitespace, a quote, a backtick, a bracket, `<>{}`, `,;|*`;
+  2. it, or it less a trailing `.,!?:` run and then a `:<line>[-<line>]` or `#L<n>[-L<n>]`, equals a `filename` of
+     the list, exactly and case-sensitively (a directory such as `.claude/` alone is never a filename: refused);
+  3. the rendered edges are clean. Backtick and `*` vanish when Markdown renders, so they are looked through: left
+     of the token only a run of `` ` `` `*` `([{"'` may stand, after the line start or a space or tab; right of the
+     name only the line suffix, then a run of `` ` `` `*` `.,!?:;` `)]}"'` and `](<target>)` (a link's target, linted
+     as its own hits), then a space, a tab or the line end. Anything else at an edge (a word or path character, `_`,
+     `~`, `/`, `-`, `:` before it, `<` of an HTML tag, `&` of an entity, `\\`, a zero-width or other character) is
+     doubtful and refused: `_` and `~` are file-name characters inside a token and never looked through at an edge;
+  4. a text holding a line break other than `\\n` or `\\r` (`\\v`, `\\f`, `\\x1c`-`\\x1e`, `\\x85`, U+2028, U+2029) exempts
+     nothing: those split the lint's lines but not the rendered paragraph.
+So `./x`, `../x`, an absolute or URL form, a longer or shorter name, another case, a `previous_filename`, a name
+split by a marker (``.claude/`x` ``, `.claude/x*.y*`) and every other shape (a home dir, `/tmp/`, `~/`) stay
+refused. `PATH_SHAPES` is unchanged. The posting scripts check every exempt path against GitHub's live file list
+before anything posts (`submit-review.sh`, `reply-threads.sh`).
 
 Posts from a tool call (the PreToolUse hook, `ctx_adapter.py hook pre-tool-use`, and `session_retro.py`):
   `extract(tool_name, tool_input, cwd)` returns the post a call makes — `gh pr|issue create|comment|edit|review`,
@@ -97,12 +109,18 @@ PATH_SHAPES: list[tuple[str, str]] = [
     (r"(?<![\w/])~/", "a home dir"),
 ]
 PATH_RE = re.compile("|".join(f"(?:{rx})" for rx, _ in PATH_SHAPES))
-# The directory shapes a repo can track itself, the only ones `--pr-files` can exempt (see the module doc). A hit's
-# text is one of them when it matches the shape whole; no other shape's text can (each needs a `/`, `~` or a word).
+# The directory shapes a repo can track itself, the only ones `--pr-files` can exempt (see the module doc).
+# `changed_path_at` exempts a hit only when `REPO_DIR_RE.fullmatch` holds for the hit's own text, so a hit of any
+# other shape (`scratchpad`, `/tmp/`, a home dir) is never exempt, even when its token equals a listed filename.
 REPO_DIR_KINDS = ("the workspace store", "a worktree dir", "a .claude dir")
 REPO_DIR_RE = re.compile("|".join(f"(?:{rx})" for rx, what in PATH_SHAPES if what in REPO_DIR_KINDS))
 _PATH_STOP = frozenset(" \t\r\n`'\"()[]<>{},;|*")  # what ends the path a hit sits in
 _LINE_SUFFIX_RE = re.compile(r"(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)$")  # `:12`, `:12-14`, `#L12`, `#L12-L14`
+# The rendered edges (module doc, rule 3): what may stand left of the token, and right of the name.
+_LEFT_EDGE_RE = re.compile(r"(?:^|[ \t])[`*(\[{\"']*$")
+_RIGHT_EDGE_RE = re.compile(r"(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?(?:\]\([^()\s]*\)|[`*.,!?:;)\]}\"'])*(?:[ \t]|$)")
+# The line breaks `str.splitlines` cuts at that Markdown does not (module doc, rule 4).
+_ODD_BREAK_RE = re.compile("[\v\f\x1c\x1d\x1e\x85  ]")
 URL_RE = re.compile(r"https?://[^\s<>()\[\]\"'`,]+", re.I)  # a web URL, cut at a link or list delimiter
 SECRET_RES = [(re.compile(rx), what) for rx, what in SECRET_SHAPES]
 
@@ -178,7 +196,8 @@ def pr_path_set(data) -> frozenset[str]:
 
 
 def changed_path_at(line: str, m: re.Match, pr_paths: frozenset[str]) -> str | None:
-    """The path a `REPO_DIR_RE` hit sits in when it is one the PR changes (see the module doc), else None."""
+    """The file a `REPO_DIR_RE` hit sits in when it is one the PR changes, standing alone in the rendered text
+    (the module doc's rules 1-3), else None."""
     if not pr_paths or not REPO_DIR_RE.fullmatch(m.group(0)):
         return None
     a, b = m.start(), m.end()
@@ -186,9 +205,11 @@ def changed_path_at(line: str, m: re.Match, pr_paths: frozenset[str]) -> str | N
         a -= 1
     while b < len(line) and line[b] not in _PATH_STOP:
         b += 1
+    if not _LEFT_EDGE_RE.search(line[:a]):
+        return None
     tok = line[a:b]
     for cand in dict.fromkeys((tok, tok.rstrip(".,!?:"), _LINE_SUFFIX_RE.sub("", tok.rstrip(".,!?:")))):
-        if cand in pr_paths or (cand.endswith("/") and any(p.startswith(cand) for p in pr_paths)):
+        if cand in pr_paths and _RIGHT_EDGE_RE.match(line, a + len(cand)):
             return cand
     return None
 
@@ -218,6 +239,8 @@ def lint_text(text: str, surface: str, tracker: tuple[re.Pattern, str] | None = 
     strict = surface in STRICT_SURFACES
     if pr_paths is not None and not strict:
         raise ValueError(f"pr_paths exempts on review and reply only, not on {surface}")
+    if pr_paths and _ODD_BREAK_RE.search(text):
+        pr_paths = frozenset()  # rule 4: a break the renderer does not see could join two lint lines into one path
     hits: list[dict] = []
     fenced = False
 
@@ -1034,7 +1057,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--items", action="store_true", help="the input is a JSON array of {label, text} (or strings)")
     ap.add_argument("--json", action="store_true", help="print the hits as one JSON array")
     ap.add_argument("--pr-files", metavar="FILES_JSON",
-                    help="the PR's file list: a path it changes under .claude/, .context/ or .worktrees/ is exempt "
+                    help="the PR's file list: a file it changes under .claude/, .context/ or .worktrees/ is exempt "
                          "(review and reply only)")
     args = ap.parse_args(argv)
     if args.pr_files is not None and args.surface not in STRICT_SURFACES:

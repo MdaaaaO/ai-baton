@@ -197,8 +197,8 @@ lookup (step 2) is tracker enrichment, not a repo read.
 
 **Write only under `$CTX`.** Never post a review, comment, reply, reaction or Jira comment; never edit
 the KB, the ledger or any repo file. Never put a local path (`.context/`, `.worktrees/`, `.claude/`, scratchpad,
-`/tmp/`, `~/`, a home dir: `PATH_SHAPES` in `outbound_lint.py` is the list; a path this PR changes, written bare as
-`files.json` has it, is the one exemption) or a bare tracker key into a proposed `comment` — link keys as `[KEY-n](<tracker.url_template>)` (the env config's
+`/tmp/`, `~/`, a home dir: `PATH_SHAPES` in `outbound_lint.py` is the list, and its module doc holds the one
+exemption) or a bare tracker key into a proposed `comment` — link keys as `[KEY-n](<tracker.url_template>)` (the env config's
 `tracker.url_template` with `{key}` filled in).
 
 **Return exactly this and nothing else** (this is all the main session will ever see of your work):
