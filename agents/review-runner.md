@@ -2,7 +2,7 @@
 name: review-runner
 description: "Opus worker for pr-review steps 1-4 plus the modelling-PR checks: writes $CTX/triage.json, returns only the overview block. Use when pr-review spawns a per-PR runner; never posts. Trivial-PR --auto goes to auto-runner."
 metadata:
-  version: "29"
+  version: "30"
   updated: "2026-12-03"
   reviewed: "2026-12-03"
   facts: "tracker.mcp_tools.search,tracker.kind,tracker.key_regex,tracker.url_template,github.sandbox_token_prefix,datalake.mcp_tools.probe"
@@ -32,7 +32,7 @@ so you spend them on judgment, not on fetching.
 These steps are pr-review's steps 1–4 (and 4b); `pr-review/SKILL.md` spawns you and keeps none of them. You read
 only the bundle — never `git show`, never CI-log polling, no `gh api` call the bundle already answers. Five reads are
 live because the bundle cannot hold them, each capped to what its step names: one live read per touched file that
-`skipped.tsv` lists, at most one side (`head` ref, or the base sha for the old side of a modified or removed file),
+`skipped.tsv` lists, at most one side (`head` ref, or the baseline ref for the old side of a modified or removed file),
 only when `diffs/<path>.patch` does not answer the question, and always bounded: pipe it through `grep -n <pattern>`
 or `sed -n '<from>,<to>p'`, never pull the whole blob (a `size:` skip is over the cap by definition); a second side
 or file is `NEEDS`, not another read; a repo's own `CLAUDE.md`/`AGENTS.md`
@@ -48,7 +48,7 @@ lookup (step 2) is tracker enrichment, not a repo read.
    or re-fetch reviews/threads/checks for anything the bundle holds:
    - `manifest.json` (mode, humans, bot assessment, threads, checks), `bundle.json` (per-file stats,
      unresolved threads with their last comment, checks+statuses), `diff.patch` and `diffs/<path>.patch`,
-     `head/<path>` (file at the PR head), `base/<path>` (file at the base sha — this IS the baseline),
+     `head/<path>` (file at the PR head), `base/<path>` (file at the merge base when `manifest.json.merge_base` is set, else at the base sha — this IS the baseline, and its ref is the baseline ref; no `bundle.json` = no complete bundle),
      `kb-traps.md` (repo KB: any `##`/`###` heading containing "traps" + sections matching touched paths), `threads.json`,
      `review_comments.json`, `issue_comments.json`, `skipped.tsv` (touched files left out of `head/` and `base/` and why;
      their diff is still in `diffs/`).
@@ -124,7 +124,7 @@ lookup (step 2) is tracker enrichment, not a repo read.
      modelled layers may type it differently. Token expired → do **not** fall back: keep `sev`, set
      `evidence: "unverified — datalake reauth needed"`, list the rows under `NEEDS`. Where `systems.datalake`
      is false: `evidence: "unverified — datalake n/a in this environment"`.
-   - baselines → `base/<path>` in the bundle (never the working tree; `$BATON/bin/kgh api contents …?ref=<base>` only
+   - baselines → `base/<path>` in the bundle (never the working tree; `$BATON/bin/kgh api contents …?ref=<baseline ref>` only
      for a file the PR did not touch, at most a handful).
    - conventions → the documented spec (the schema/contract definitions the repo points to, dbt doc blocks), never a neighbouring
      precedent; **an external repo is one lookup** (`$BATON/bin/kgh api contents` of the named file) — if that does not
