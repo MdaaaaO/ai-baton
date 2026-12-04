@@ -20,6 +20,13 @@ Precedence (first match wins), per row:
       -> needs_you (post uncertain): the review may have landed while the list lags, so no auto path
       posts again; the interactive walk checks GitHub (the submit-review.sh header). With our review listed
       (`done`/`follow_up` above) the rules above already won.
+  5d. `post_failed` ledger entries on this head that block it, nothing posted on it -> needs_you (post failed). The one
+      rule (pr-scan.sh's A and C gates, pending_auto and NEED_DEF read the same, via its `post_failed` flag): ONE row
+      without `"transient": true` (submit-review.sh exit 6: GitHub rejected the request, a person fixes it), or THREE
+      rows with `"transient": true` (exit 10 after a 401, 429 or rate-limit 403: GitHub may lift it by itself). Fewer
+      transient rows block nothing: the unattended path tries the head again on a later tick. A person clears a blocked
+      head by posting from the interactive walk (submit-review.sh never reads this row, so the post goes through, and its
+      posted row, or our review listed on the head, wins over this one); a new head starts clean.
   6. an older-head review, or kind == re_review           -> follow-up (auto|manual policy)
   7. otherwise                                            -> new (auto|manual policy)
 
@@ -100,10 +107,10 @@ def load_ledger(path):
                             break
                 if reason:
                     bad += 1
-                    print(f"row-state: skipped ledger line {n} of {path}: {reason}: {line[:80]}", file=sys.stderr)
+                    print(f"row-state: skipped ledger line {n} of {path}: {reason}: {shown(line)}", file=sys.stderr)
                     continue
                 if len(objs) > 1:
-                    print(f"row-state: ledger line {n} of {path} holds {len(objs)} objects, all read: {line[:80]}", file=sys.stderr)
+                    print(f"row-state: ledger line {n} of {path} holds {len(objs)} objects, all read: {shown(line)}", file=sys.stderr)
                 rows.extend(objs)
     except FileNotFoundError:
         pass
@@ -113,6 +120,23 @@ def load_ledger(path):
 POSTED = ("reviewed", "auto_commented", "auto_approved_clean")
 VERDICTS = {"APPROVED": "approve", "APPROVE": "approve",
             "CHANGES_REQUESTED": "request_changes", "REQUEST_CHANGES": "request_changes"}
+
+
+TRANSIENT_LIMIT = 3
+
+
+def post_failed_blocks(cur):
+    """Rule 5d: one permanent `post_failed` row, or TRANSIENT_LIMIT transient ones, on this head."""
+    failed = [e for e in cur if e.get("status") == "post_failed"]
+    transient = sum(1 for e in failed if e.get("transient") is True)
+    return len(failed) > transient or transient >= TRANSIENT_LIMIT
+
+
+def shown(line):
+    """An unusable ledger line as the brief may show it: control bytes and backticks dropped, at most 80 characters,
+    in a code span (markdown and links inside it are not rendered)."""
+    text = "".join(ch for ch in line if ch.isprintable() and ch != "`")[:80]
+    return f"`{text}`"
 
 
 def derive_state(row, ledger_rows):
@@ -147,6 +171,8 @@ def derive_state(row, ledger_rows):
         return "needs_you", SECTION_NEEDS_YOU, "needs you (STOP)"
     if any(e.get("status") == "uncertain" for e in cur) and not posted_cur:
         return "uncertain", SECTION_NEEDS_YOU, "needs you (post uncertain)"
+    if post_failed_blocks(cur) and not posted_cur:
+        return "post_failed", SECTION_NEEDS_YOU, "needs you (post failed)"
     if any(e.get("status") == "clean_pending" for e in cur) and not posted_cur:
         return "clean_pending", SECTION_NEW, "approve pending checks (retry gate)"
 
