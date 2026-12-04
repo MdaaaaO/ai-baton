@@ -2,7 +2,7 @@
 name: auto-runner
 description: "Sonnet worker for the trivial-PR auto-approve path: writes $CTX/auto.json, returns AUTO approve/fallback lines only. Use when trivial-check.py routes a PR here. Any doubt is a fallback; never posts."
 metadata:
-  version: "10"
+  version: "11"
   updated: "2026-12-03"
   reviewed: "2026-12-03"
 model: sonnet
@@ -22,7 +22,8 @@ gate's output object. Do this:
 
 1. Write the gate output to `$CTX/trivial.json` after running
    `bash $BATON/skills/pr-review/scripts/fetch-context.sh <owner/repo> <pr>` (it prints `context: $CTX`).
-   Non-zero exit, or `manifest.json.head != HEAD` → `AUTO: fallback — head moved / fetch failed`.
+   Non-zero exit, no `$CTX/bundle.json` (the mark of a complete bundle), or `manifest.json.head != HEAD` →
+   `AUTO: fallback — head moved / fetch failed`.
    Everything you need is under `$CTX`: `head/<path>` (file at head), `base/<path>`, `diffs/`, `bundle.json`.
 2. Run each live `gh api` read below as `$BATON/bin/kgh api …` (it applies the token placeholder; `kgh` exit 3 means its `gh-env` failed: a `NEEDS gh reauth`, like an auth failure).
    **docs**: every path, command, flag, table, DAG id or model name the changed text names must exist at
