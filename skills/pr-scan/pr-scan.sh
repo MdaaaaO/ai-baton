@@ -58,6 +58,7 @@
 # lock (`ledger-append.sh` — `.ledger.lock`), never `.scan.lock`: it only reads candidates.jsonl/queue.json.
 set -uo pipefail
 KIT=$(cd "$(dirname "$0")/../.." && pwd)
+OWN_ACT_REASON="own review activity on this head, no kit review"   # the unattended paths' refusal when a bodiless review of ours sits on the head and no kit review exists (#848 delta)
 # shellcheck source=../_lib/portable.sh
 . "$KIT/skills/_lib/portable.sh"  # epoch_to_iso, with_lock, claim_owner — GNU/Linux and macOS/BSD alike
 LEDGER_APPEND=$(dirname "$0")/../pr-review/scripts/ledger-append.sh
@@ -349,10 +350,18 @@ while IFS= read -r row; do
     [.[] | select(.user.login==$me and .state!="PENDING" and rh==$h)] as $cur
     | (([$cur[] | select(.state=="APPROVED" or .state=="CHANGES_REQUESTED")] | last) // ($cur | last) // null)
     | if .==null then null else {state, review_id: .id} end' <<<"$reviews")
-  # our review stands on THIS head: a kit review that names it (my_head), or a verdict of ours on it (APPROVED / CHANGES_REQUESTED, even
-  # one given by hand without the marker). An empty-body COMMENTED review of ours is a thread reply: it never counts
-  my_on_head=0
-  { [ "$my_head" = "$head" ] || [ "$(jq -r '.state // ""' <<<"$mine_cur")" = APPROVED ] || [ "$(jq -r '.state // ""' <<<"$mine_cur")" = CHANGES_REQUESTED ]; } && my_on_head=1
+  # our review stands on THIS head (my_on_head): a kit review that names it (my_head), or a review of ours on it (commit_id, never PENDING or
+  # DISMISSED) with a verdict (APPROVED / CHANGES_REQUESTED) or a non-empty body, even one given by hand without the marker. A bodiless
+  # review of ours is reply-shaped (a thread reply shows up as one) and does not count. own_act: no kit review on the PR at all and such a
+  # bodiless review on this head: it may be a hand review with inline comments only, so the row shows as new and neither unattended path acts on it
+  my_on_head=0; own_act=0
+  if [ "$my_head" = "$head" ]; then my_on_head=1
+  else
+    ours=$(jq -r --arg me "$ME" --arg h "$head" '[.[] | select(.user.login==$me and .commit_id==$h and .state!="PENDING" and .state!="DISMISSED")]
+      | if any(.[]; .state=="APPROVED" or .state=="CHANGES_REQUESTED" or ((.body // "") | test("\\S"))) then "stands" elif length > 0 then "bodiless" else "none" end' <<<"$reviews")
+    if [ "$ours" = stands ]; then my_on_head=1
+    elif [ "$ours" = bodiless ] && [ "$mine" = null ]; then own_act=1; fi
+  fi
   humans=$(jq -c --argjson b "$BOTS" --arg me "$ME" '[.[] | select((.user.login as $u | ($b|index($u))|not) and .user.login!=$me and (.state=="APPROVED" or .state=="CHANGES_REQUESTED" or (.state=="COMMENTED" and ((.body//"")|length)>0)))] | group_by(.user.login) | map({login: .[0].user.login, state: (last.state)})' <<<"$reviews")
   approved=$(jq -r '[.[] | select(.state=="APPROVED")] | length' <<<"$humans")
   changes=$(jq -r '[.[] | select(.state=="CHANGES_REQUESTED")] | length' <<<"$humans")
@@ -399,7 +408,8 @@ while IFS= read -r row; do
     noauto=""
     if [ "$post_uncertain" = 1 ]; then noauto="post uncertain on this head"
     elif [ "$post_failed" = 1 ]; then noauto="$pf on this head"
-    elif [ "$held" = 1 ]; then noauto="held on this head"; fi
+    elif [ "$held" = 1 ]; then noauto="held on this head"
+    elif [ "$own_act" = 1 ]; then noauto="$OWN_ACT_REASON"; fi
     [ -z "$noauto" ] || auto=$(jq -c --arg r "$noauto" '. + {eligible: false, transient: false, reasons: [$r]}' <<<"$auto")
   fi
   lstatus=$(jq -r 'map(.status) | (if index("reviewed") then "reviewed" elif index("replied") then "replied" elif index("skipped") then "skipped" elif index("auto_approved") then "auto_approved" elif index("auto_approved_clean") then "auto_approved_clean" elif index("shadow_approve") then "shadow_approve" elif index("shadow_approve_clean") then "shadow_approve_clean" elif index("shadow_fallback") then "shadow_fallback" elif index("held") then "held" elif index("shadow_comment") then "shadow_comment" elif index("uncertain") then "uncertain" elif index("post_failed") then "post_failed" elif index("surfaced") then "surfaced" else "" end)' <<<"$lset")
@@ -451,6 +461,7 @@ while IFS= read -r row; do
     elif [ "$kind" = "done" ]; then ac_reason="already reviewed"
     elif [ "$kind" = re_review ] && [ "$AUTOC_REREVIEW" != true ]; then ac_reason="re-review"
     elif has held; then ac_reason="held"
+    elif [ "$own_act" = 1 ]; then ac_reason="$OWN_ACT_REASON"
     elif [ "$post_uncertain" = 1 ]; then ac_reason="uncertain"   # exit 7: the review may have landed; no runner posts again (row-state.py 5c)
     elif [ "$post_failed" = 1 ]; then ac_reason="$pf"   # GitHub refused the request; a person fixes it (row-state.py 5d)
     elif in_list "$author" "$BOTS"; then ac_reason="bot author"

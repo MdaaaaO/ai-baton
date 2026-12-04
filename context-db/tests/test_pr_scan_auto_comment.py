@@ -281,7 +281,7 @@ class AutoCommentGate(ScanHarness, unittest.TestCase):
             STUB_DIRECT_JSON=json.dumps([direct_entry(501, "alice", "2026-01-02T00:00:00Z")]),
             STUB_PR_501_JSON=json.dumps(pr_json(501, "alice", new_head)),
             STUB_REVIEWS_501_JSON=json.dumps([
-                {"user": {"login": ME}, "state": "APPROVED", "body": "", "commit_id": old_head},
+                {"user": {"login": ME}, "state": "APPROVED", "body": marker(old_head), "commit_id": old_head},
             ]),
         )
         r = self.run_scan(env)
@@ -302,7 +302,7 @@ class AutoCommentGate(ScanHarness, unittest.TestCase):
             STUB_DIRECT_JSON=json.dumps([direct_entry(502, "alice", "2026-01-02T00:00:00Z")]),
             STUB_PR_502_JSON=json.dumps(pr_json(502, "alice", new_head)),
             STUB_REVIEWS_502_JSON=json.dumps([
-                {"user": {"login": ME}, "state": "APPROVED", "body": "", "commit_id": old_head},
+                {"user": {"login": ME}, "state": "APPROVED", "body": marker(old_head), "commit_id": old_head},
             ]),
         )
         r = self.run_scan(env)
@@ -616,7 +616,7 @@ class AutoCommentGate(ScanHarness, unittest.TestCase):
             STUB_DIRECT_JSON=json.dumps([direct_entry(304, "alice", "2026-01-02T00:00:00Z")]),
             STUB_PR_304_JSON=json.dumps(pr_json(304, "alice", new_head)),
             STUB_REVIEWS_304_JSON=json.dumps([
-                {"user": {"login": ME}, "state": "APPROVED", "body": "Checked: nothing to flag.", "commit_id": old_head},
+                {"user": {"login": ME}, "state": "APPROVED", "body": "Checked: nothing to flag.\n" + marker(old_head), "commit_id": old_head},
             ]),
         )
         r = self.run_scan(env)
@@ -773,7 +773,7 @@ class AutoCommentGate(ScanHarness, unittest.TestCase):
     def test_our_review_listed_on_the_head_clears_uncertain_on_the_a_gate(self):
         head = "a" * 40
         row = self._scan_posted([{"head": head, "status": "uncertain", "event": "APPROVE"}],
-                                reviews=[my_review("COMMENTED", head, 5031)])
+                                reviews=[my_review("COMMENTED", head, 5031, marker(head))])
         self.assertEqual(row["kind"], "follow_up", row)
         self.assertNotIn("post uncertain on this head", row["auto"]["reasons"], row["auto"])
 
@@ -815,8 +815,13 @@ class AutoCommentGate(ScanHarness, unittest.TestCase):
         self.assertNotIn("post uncertain on this head", row["auto"]["reasons"], row["auto"])
 
 
-def my_review(state: str, head: str, review_id: int) -> dict:
-    return {"id": review_id, "user": {"login": ME}, "state": state, "body": "", "commit_id": head}
+def marker(head: str) -> str:
+    """The body a kit-posted review carries (submit-review.sh always writes it)."""
+    return f"<!-- pr-review:v1 head={head} base={'f' * 40} by={ME} -->"
+
+
+def my_review(state: str, head: str, review_id: int, body: str = "") -> dict:
+    return {"id": review_id, "user": {"login": ME}, "state": state, "body": body, "commit_id": head}
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
@@ -892,10 +897,33 @@ class ReviewedHeadRows(ScanHarness, unittest.TestCase):
         self.assertNotIn(705, [row["pr"] for row in self.queue()], self.queue())
         self.assertIn("done=1 ", r.stdout)
 
-    def test_a_comment_posted_outside_the_kit_still_drops_as_done(self):
+    def test_a_bodiless_review_of_ours_with_no_kit_review_shows_as_new_and_is_not_unattended(self):
+        # a thread reply and a hand review with inline comments look the same: nothing unattended lands on this head (#848)
+        self.write_config(prios=[1])
+        cfg = json.loads(self.state_dir.joinpath("config.json").read_text())
+        cfg["auto_approve"] = {"mode": "live", "bot_authors": [], "max_files": 10, "max_lines": 200}
+        self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
+        head = "1" * 40
+        env = self.env(
+            use_py_shim=True,
+            STUB_DIRECT_JSON=json.dumps([direct_entry(707, "alice", "2026-01-03T00:00:00Z")]),
+            STUB_PR_707_JSON=json.dumps(pr_json(707, "alice", head)),
+            STUB_REVIEWS_707_JSON=json.dumps([my_review("COMMENTED", head, 7007)]),
+        )
+        r = self.run_scan(env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        row = self.row(707)
+        self.assertEqual(row["kind"], "new", row)
+        self.assertIn("done=0 ", r.stdout)
+        self.assertFalse(row["auto_comment"]["eligible"], row["auto_comment"])
+        self.assertEqual(row["auto_comment"]["reason"], "own review activity on this head, no kit review")
+        self.assertFalse(row["auto"]["eligible"], row["auto"])
+        self.assertEqual(row["auto"]["reasons"], ["own review activity on this head, no kit review"])
+
+    def test_a_comment_with_a_body_posted_outside_the_kit_still_drops_as_done(self):
         self.write_config(prios=[1])
         head = "1" * 40
-        r = self.run_scan(self.sweep_env({707: (head, [my_review("COMMENTED", head, 7007)])}))
+        r = self.run_scan(self.sweep_env({707: (head, [my_review("COMMENTED", head, 7007, "A hand review with a summary.")])}))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.queue(), [])
         self.assertIn("done=1 ", r.stdout)
