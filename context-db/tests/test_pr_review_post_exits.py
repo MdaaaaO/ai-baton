@@ -267,6 +267,11 @@ class Submit(Base):
         self.assertEqual([x["status"] for x in rows], ["reviewed"], rows)
         self.assertEqual((rows[0]["review_id"], rows[0]["head"], rows[0]["pr"], rows[0]["repo"]), (100, HEAD, 9, REPO))
         self.assertIn("row is in the ledger", r.stdout)
+        locks = list((self.state / ".submitted").iterdir())
+        self.assertEqual(len(locks), 1, "the lock stays")
+        again = self.run_submit("submit", "--confirm", locks[0].name)
+        self.assertEqual(again.returncode, 5, again.stdout + again.stderr)
+        self.assertEqual(self.posts(), 1, "a second submit posts nothing")
 
     def test_a_clean_post_writes_one_posted_row_and_exits_0(self):
         r = self.submit()
@@ -488,6 +493,14 @@ class ScanReadsTheStatuses(ScanHarness, unittest.TestCase):
         r, row = self.scan("held", HEAD_A, HEAD_B, reason="stop")
         self.assertTrue(row["auto"]["eligible"], row["auto"])
         self.assertIn(" auto=1 ", r.stdout)
+
+    def test_need_def_counts_a_post_failed_row_as_one_that_needs_the_user(self):
+        # NEED_DEF drives the cut order and hidden_needs; a low-priority row needs the user only through its ledger status
+        need = re.search(r"(?m)^NEED_DEF='([^']*)'", (KIT / "skills" / "pr-scan" / "pr-scan.sh").read_text()).group(1)
+        rows = [{"kind": "new", "prio": 5, "ledger": s} for s in ("post_failed", "uncertain", "held", "", "reviewed")]
+        r = subprocess.run(["jq", "-c", need + " map(need)"], input=json.dumps(rows), capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout), [True, True, True, False, False])
 
     def test_row_state_names_the_bad_ledger_lines_in_errors_txt(self):
         self.write_config(prios=[1], max_per_tick=2)
