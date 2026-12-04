@@ -234,7 +234,8 @@ run_submit(){ # run_submit CMD ARGS… -> src; output appended to post.log and k
   bash "$SUBMIT" "$@" --repo "$repo" --pr "$pr" --head "$head" --request "$req" ${waits[@]+"${waits[@]}"} >"$out" 2>&1; src=$?
   { echo "== submit-review.sh $1 (exit $src)"; cat "$out"; } >>"$ctx/post.log"
 }
-first_error(){ grep -m1 -E '^(error|config error|status: failed|status: uncertain|status: posted)' "$out" || tail -1 "$out"; }
+first_error(){ # the refusal line, else submit-review.sh's last status line (exit 7: "status: uncertain", not "status: failed")
+  grep -m1 -E '^(error|config error)' "$out" || { grep -E '^status: ' "$out" | tail -1 | grep . ; } || tail -1 "$out"; }
 done_posted(){ # done_posted EVENT [suffix]
   local n; n=$(jq '.comments|length' "$req")
   flush "$1" "$n" "$(posted_link)"; finish "posted $1 $n inline - $(posted_link)${2:-}" 1

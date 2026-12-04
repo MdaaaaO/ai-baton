@@ -42,6 +42,7 @@ case "$path" in
     if [ "${STUB_POST:-ok}" = reject422 ]; then
       echo "gh: Unprocessable Entity (HTTP 422)" >&2; echo '{"message":"Unprocessable Entity","errors":["start_line must precede line"]}'; exit 1
     fi
+    [ "${STUB_POST:-ok}" = bad502 ] && { echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1; }
     printf '{"id": 501, "state": "COMMENTED", "html_url": "https://example.test/review/501"}\n'; exit 0 ;;
   */pulls/*/reviews\?per_page=100)
     if [ -f "$STUB_DIR/posted.json" ] && [ "${STUB_POST:-ok}" = ok ]; then
@@ -53,7 +54,9 @@ case "$path" in
     # STUB_MOVE: the head moves right after the first file-list read (between the gate and the POST)
     if [ -n "${STUB_MOVE:-}" ] && [ ! -f "$STUB_DIR/moved" ]; then : > "$STUB_DIR/moved"; jq -c '.head.sha = "c" * 40' "$STUB_DIR/pr.json" > "$STUB_DIR/pr.tmp" && mv "$STUB_DIR/pr.tmp" "$STUB_DIR/pr.json"; fi
     exit 0 ;;
-  */commits/*/check-runs\?per_page=100) echo '{"check_runs":[{"name":"lint","status":"completed","conclusion":"success"}]}'; exit 0 ;;
+  */commits/*/check-runs\?per_page=100)
+    if [ -n "${STUB_PENDING:-}" ]; then echo '{"check_runs":[{"name":"lint","status":"in_progress"}]}'
+    else echo '{"check_runs":[{"name":"lint","status":"completed","conclusion":"success"}]}'; fi; exit 0 ;;
   */commits/*/status) echo '{"state":"success","total_count":0,"statuses":[]}'; exit 0 ;;
   */pulls/*) cat "$STUB_DIR/pr.json"; exit 0 ;;
   *) echo "stub gh: unhandled api path: $path" >&2; exit 9 ;;
@@ -326,6 +329,25 @@ class Unattended(PostBase):
         self.assertEqual(r.returncode, 14, r.stdout + r.stderr)
         self.assertIn("the ledger is unreadable", self.one_line(r))
         self.assertEqual(self.gh_calls(), [])
+
+    def test_clean_pending_keeps_the_bundle_and_exit_7_is_passed_through(self):
+        # #776's retry: checks still running -> the clean_pending row (written by submit-review.sh), exit 0, bundle kept
+        self.config(approve_on_clean="live")
+        self.bundle(body="Checked: a.py.")
+        r = self.post(STUB_PENDING="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.one_line(r).startswith(f"pending APPROVE {REPO}#{PR}"), r.stdout)
+        self.assertEqual([x["status"] for x in self.ledger()], ["clean_pending"])
+        self.assertTrue(self.ctx.exists())
+        self.assertNotIn("-X POST", " ".join(self.gh_calls()))
+        # #801's exit 7: a POST with no answer and no review of ours listed -> the uncertain row, exit 7, bundle kept
+        self.config()
+        self.bundle(findings=self.WARN, comments=self.COMMENT)
+        r = self.post(STUB_POST="bad502")
+        self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
+        self.assertIn("status: uncertain", self.one_line(r))
+        self.assertEqual([x["status"] for x in self.ledger()], ["clean_pending", "uncertain"])
+        self.assertTrue(self.ctx.exists())
 
     def test_a_github_422_is_the_post_failed_row_and_exit_6_never_a_retry(self):
         # a range that crosses sides is not ordered by the shape check; GitHub refuses such a review whole (422)
