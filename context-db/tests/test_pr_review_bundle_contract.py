@@ -98,10 +98,25 @@ class BundleContract(unittest.TestCase):
         self.assertIs(flag("dbt/models/a.sql"), True)
         self.assertIs(flag("docs/guide.md"), False)
         self.assertIs(flag("docs/moved.md", previous="dbt/models/old.sql"), True)
-        for p in ("dbt/macros/m.sql", "dbt/snapshots/s.sql", "dbt/seeds/x.csv", "dbt/dbt_project.yml"):
-            self.assertIs(flag(p), True, p)
-        for p in ("models/root.sql", "dbt/docs/a.md", "dbt/dbt_project.yml.bak"):
-            self.assertIs(flag(p), False, p)   # a repo with `models/` at its root is not covered
+
+    def test_modelling_path_filter_covers_macros_snapshots_seeds_and_the_project_file_only(self):
+        """the filter text of fetch-context.sh itself, run by jq over name lists (no fetch): a repo with `models/` at its root is not covered"""
+        import shutil
+        import subprocess
+        if not shutil.which("jq"):
+            self.skipTest("jq needed")
+        script = (KIT / "skills" / "pr-review" / "scripts" / "fetch-context.sh").read_text(encoding="utf-8")
+        flt = re.search(r"--argjson modelling \"\$\(jq -c '([^']+)' ", script).group(1)
+
+        def flag(f):
+            r = subprocess.run(["jq", "-c", flt], input=json.dumps([f]), capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return json.loads(r.stdout)
+        for p in ("dbt/models/a.sql", "dbt/macros/m.sql", "dbt/snapshots/s.sql", "dbt/seeds/x.csv", "dbt/dbt_project.yml"):
+            self.assertIs(flag({"filename": p}), True, p)
+            self.assertIs(flag({"filename": "docs/moved.md", "previous_filename": p}), True, p)
+        for p in ("models/root.sql", "dbt/docs/a.md", "dbt/dbt_project.yml.bak", "docs/guide.md"):
+            self.assertIs(flag({"filename": p}), False, p)
 
     def test_the_runner_probes_the_datalake_early_and_the_main_session_does_not(self):
         flat = norm(self.runner)

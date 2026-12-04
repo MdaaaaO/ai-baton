@@ -43,6 +43,12 @@ class RepoRules(unittest.TestCase):
 
     def test_an_untouched_pair_is_in_repo_rules_and_a_missing_one_is_an_absent_row(self):
         out = self.fetch([FILE])
+        # the baseline ref, never the head (also what a file beyond the listed ones of a capped PR reads as); a modified one is judged by base/
+        calls = self.rules_calls("CLAUDE.md") + self.rules_calls("AGENTS.md")
+        self.assertEqual(len(calls), 2)
+        for ln in calls:
+            self.assertIn("ref=" + base_tests.BASE, ln)
+            self.assertNotIn(base_tests.HEAD, ln)
         self.assertTrue((out / "repo-rules" / "CLAUDE.md").read_text().startswith("content-of-CLAUDE.md"))
         self.assertTrue((out / "repo-rules" / "AGENTS.md").is_file())
         self.assertNotIn("repo-rules", (out / "skipped.tsv").read_text())
@@ -57,61 +63,31 @@ class RepoRules(unittest.TestCase):
     def test_a_touched_rule_file_is_not_fetched_a_second_time(self):
         touched = {"filename": "CLAUDE.md", "status": "modified", "changes": 2, "additions": 1, "deletions": 1}
         out = self.fetch([touched])
-        self.assertTrue((out / "head" / "CLAUDE.md").is_file())
+        self.assertTrue((out / "head" / "CLAUDE.md").is_file(), "the PR's own edit: a change to review, not the rules")
+        self.assertTrue((out / "base" / "CLAUDE.md").is_file(), "the rules the runner applies")
         self.assertFalse((out / "repo-rules" / "CLAUDE.md").exists())
         self.assertEqual(len(self.rules_calls("CLAUDE.md")), 2, "the head blob and the base blob only: no repo-rules fetch")
         self.assertTrue((out / "repo-rules" / "AGENTS.md").is_file())
 
-    def test_rules_are_fetched_at_the_baseline_ref_never_the_head(self):
-        self.fetch([FILE])
-        calls = self.rules_calls("CLAUDE.md") + self.rules_calls("AGENTS.md")
-        self.assertEqual(len(calls), 2)
-        for ln in calls:
-            self.assertIn("ref=" + base_tests.BASE, ln)
-            self.assertNotIn(base_tests.HEAD, ln)
-
-    def test_a_rule_file_renamed_away_keeps_its_baseline_rules_and_no_absent_row(self):
+    def test_a_rename_away_and_a_delete_keep_their_baseline_rules_and_no_absent_row(self):
         moved = {"filename": "docs/agents-old.md", "previous_filename": "AGENTS.md", "status": "renamed", "changes": 0, "additions": 0, "deletions": 0}
-        out = self.fetch([moved])
+        gone = {"filename": "CLAUDE.md", "status": "removed", "changes": 3, "additions": 0, "deletions": 3}
+        out = self.fetch([moved, gone])
         self.assertTrue((out / "base" / "AGENTS.md").read_text().startswith("content-of-AGENTS.md"), "the baseline copy is the rules")
-        self.assertFalse((out / "repo-rules" / "AGENTS.md").exists(), "a touched rule file is judged by base/, never fetched twice")
-        self.assertEqual([ln for ln in (out / "skipped.tsv").read_text().splitlines() if "AGENTS.md" in ln], [])
-        self.assertEqual(len(self.rules_calls("AGENTS.md")), 1, "only the base blob of the rename")
-        self.assertTrue((out / "repo-rules" / "CLAUDE.md").is_file())
-
-    def test_a_deleted_rule_file_keeps_its_baseline_rules(self):
-        gone = {"filename": "AGENTS.md", "status": "removed", "changes": 3, "additions": 0, "deletions": 3}
-        out = self.fetch([gone])
-        self.assertTrue((out / "base" / "AGENTS.md").is_file())
-        self.assertFalse((out / "head" / "AGENTS.md").exists())
+        self.assertTrue((out / "base" / "CLAUDE.md").is_file())
+        self.assertFalse((out / "head" / "CLAUDE.md").exists())
+        for name in ("AGENTS.md", "CLAUDE.md"):
+            self.assertFalse((out / "repo-rules" / name).exists(), "a touched rule file is judged by base/, never fetched twice")
+            self.assertEqual(len(self.rules_calls(name)), 1, "only the base blob")
         self.assertNotIn("absent", (out / "skipped.tsv").read_text())
 
-    def test_a_modified_rule_file_is_judged_by_its_base_copy(self):
-        touched = {"filename": "CLAUDE.md", "status": "modified", "changes": 2, "additions": 1, "deletions": 1}
-        out = self.fetch([touched])
-        self.assertTrue((out / "base" / "CLAUDE.md").is_file())
+    def test_a_403_is_fetch_failed_never_absent_and_rule_rows_are_no_touched_files_skips(self):
+        out = self.fetch([FILE], {"STUB_403": "CLAUDE.md", "STUB_404": "AGENTS.md"})
         self.assertFalse((out / "repo-rules" / "CLAUDE.md").exists())
-        refs = [ln for ln in self.rules_calls("CLAUDE.md")]
-        self.assertEqual(sum(("ref=" + base_tests.BASE) in ln for ln in refs), 1)
-        self.assertEqual(sum(("ref=" + base_tests.HEAD) in ln for ln in refs), 1, "the PR's own edit is the head blob, a change to review")
-
-    def test_a_rule_file_beyond_the_listed_files_reads_as_the_baseline_not_the_head(self):
-        """a PR over the files API cap that edits CLAUDE.md past the listed ones: the file is not in files.json, so it is fetched at the baseline."""
-        out = self.fetch([FILE])
-        self.assertTrue((out / "repo-rules" / "CLAUDE.md").is_file())
-        self.assertFalse(any(base_tests.HEAD in ln for ln in self.rules_calls("CLAUDE.md")))
-
-    def test_a_403_on_a_rule_file_is_fetch_failed_never_absent(self):
-        out = self.fetch([FILE], {"STUB_403": "CLAUDE.md"})
-        self.assertFalse((out / "repo-rules" / "CLAUDE.md").exists())
-        rows = [ln for ln in (out / "skipped.tsv").read_text().splitlines() if ln.startswith("repo-rules/CLAUDE.md")]
-        self.assertEqual(len(rows), 1)
-        self.assertTrue(rows[0].startswith("repo-rules/CLAUDE.md\tfetch-failed"), rows)
+        rules = [ln for ln in (out / "skipped.tsv").read_text().splitlines() if ln.startswith("repo-rules/")]
+        self.assertEqual(sorted(r.split("\t")[0] + " " + r.split("\t")[1].split(":")[0] for r in rules),
+                         ["repo-rules/AGENTS.md absent", "repo-rules/CLAUDE.md fetch-failed"])
         self.assertEqual(len(self.rules_calls("CLAUDE.md")), 3)
-
-    def test_rule_rows_are_not_a_touched_files_skips(self):
-        out = self.fetch([FILE], {"STUB_404": "AGENTS.md", "STUB_403": "CLAUDE.md"})
-        self.assertEqual(len([ln for ln in (out / "skipped.tsv").read_text().splitlines() if ln.startswith("repo-rules/")]), 2)
         rows = [ln for ln in (out / "skipped.tsv").read_text().splitlines() if not ln.startswith("repo-rules/")]
         self.assertEqual(base_tests.json.loads((out / "bundle.json").read_text())["bundle"]["skipped"], len(rows))
         self.assertIn(f" {len(rows)} skipped", self.last_stdout)
