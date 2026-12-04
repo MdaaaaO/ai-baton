@@ -916,9 +916,9 @@ class ReviewedHeadRows(ScanHarness, unittest.TestCase):
         self.assertEqual(row["kind"], "new", row)
         self.assertIn("done=0 ", r.stdout)
         self.assertFalse(row["auto_comment"]["eligible"], row["auto_comment"])
-        self.assertEqual(row["auto_comment"]["reason"], "own review activity on this head, no kit review")
+        self.assertEqual(row["auto_comment"]["reason"], "own review activity on this PR, none that counts")
         self.assertFalse(row["auto"]["eligible"], row["auto"])
-        self.assertEqual(row["auto"]["reasons"], ["own review activity on this head, no kit review"])
+        self.assertEqual(row["auto"]["reasons"], ["own review activity on this PR, none that counts"])
 
     def test_a_comment_with_a_body_posted_outside_the_kit_still_drops_as_done(self):
         self.write_config(prios=[1])

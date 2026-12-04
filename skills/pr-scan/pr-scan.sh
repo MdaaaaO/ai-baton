@@ -58,7 +58,7 @@
 # lock (`ledger-append.sh` — `.ledger.lock`), never `.scan.lock`: it only reads candidates.jsonl/queue.json.
 set -uo pipefail
 KIT=$(cd "$(dirname "$0")/../.." && pwd)
-OWN_ACT_REASON="own review activity on this head, no kit review"   # the unattended paths' refusal when a bodiless review of ours sits on the head and no kit review exists
+OWN_ACT_REASON="own review activity on this PR, none that counts"   # the unattended paths' refusal when only a bodiless or dismissed review of ours sits on the PR (the row shows as new)
 # shellcheck source=../_lib/portable.sh
 . "$KIT/skills/_lib/portable.sh"  # epoch_to_iso, with_lock, claim_owner — GNU/Linux and macOS/BSD alike
 LEDGER_APPEND=$(dirname "$0")/../pr-review/scripts/ledger-append.sh
@@ -340,28 +340,23 @@ while IFS= read -r row; do
   reviews='[]'; deg='[]'
   if [ -n "$hit" ]; then reviews=$(jq -c .reviews <<<"$hit")
   elif gh_json "reviews $key" api --paginate "repos/$repo/pulls/$num/reviews?per_page=100"; then reviews=$(jq -sc 'add // []' <<<"$RESP"); else deg='["reviews"]'; degraded=$((degraded+1)); fi
-  # our last kit review (my-review.jq, shared with fetch-context.sh): the last with the marker, never PENDING or DISMISSED, never an
-  # empty-body thread reply. No such review: my_head is empty
-  mine=$(jq -c --arg me "$ME" -f "$KIT/skills/pr-review/scripts/my-review.jq" <<<"$reviews") || mine=null
-  my_head=$(jq -r 'if .==null then "" else .marker_head end' <<<"$mine")
+  # our review that counts (my-review.jq, scope=scan): the last of ours that is not PENDING or DISMISSED and carries the marker, or a verdict,
+  # or a non-empty body. my_head = its head: the marker's, else its commit_id. A bodiless review of ours is reply-shaped (a thread reply shows
+  # up as one) and does not count. No such review: my_head is empty
+  mine=$(jq -c --arg me "$ME" --arg scope scan -f "$KIT/skills/pr-review/scripts/my-review.jq" <<<"$reviews") || mine=null
+  my_head=$(jq -r 'if .==null then "" else .anchor end' <<<"$mine")
   # our own review on THIS head: the standing verdict (APPROVED / CHANGES_REQUESTED — a later COMMENT of ours does
   # not replace it), else our last review there; null when we have none on this head
   mine_cur=$(jq -c --arg me "$ME" --arg h "$head" 'def rh: ((((.body // "") | [capture("pr-review:v1 head=(?<h>[0-9a-f]+)")] | first | .h) // .commit_id));
     [.[] | select(.user.login==$me and .state!="PENDING" and rh==$h)] as $cur
     | (([$cur[] | select(.state=="APPROVED" or .state=="CHANGES_REQUESTED")] | last) // ($cur | last) // null)
     | if .==null then null else {state, review_id: .id} end' <<<"$reviews")
-  # our review stands on THIS head (my_on_head): a kit review that names it (my_head), or a review of ours on it (commit_id, never PENDING or
-  # DISMISSED) with a verdict (APPROVED / CHANGES_REQUESTED) or a non-empty body, even one given by hand without the marker. A bodiless
-  # review of ours is reply-shaped (a thread reply shows up as one) and does not count. own_act: no kit review on the PR at all and such a
-  # bodiless review on this head: it may be a hand review with inline comments only, so the row shows as new and neither unattended path acts on it
+  # my_on_head: our review that counts names THIS head. own_act: none counts, yet the PR holds a review of ours that is not PENDING (a bodiless
+  # one on any head, or a dismissed one): it may be a hand review with inline comments only, or one somebody dismissed. The row shows as new and
+  # neither unattended path acts on it
   my_on_head=0; own_act=0
   if [ "$my_head" = "$head" ]; then my_on_head=1
-  else
-    ours=$(jq -r --arg me "$ME" --arg h "$head" '[.[] | select(.user.login==$me and .commit_id==$h and .state!="PENDING" and .state!="DISMISSED")]
-      | if any(.[]; .state=="APPROVED" or .state=="CHANGES_REQUESTED" or ((.body // "") | test("\\S"))) then "stands" elif length > 0 then "bodiless" else "none" end' <<<"$reviews")
-    if [ "$ours" = stands ]; then my_on_head=1
-    elif [ "$ours" = bodiless ] && [ "$mine" = null ]; then own_act=1; fi
-  fi
+  elif [ "$mine" = null ] && jq -e --arg me "$ME" 'any(.[]; .user.login==$me and .state!="PENDING")' >/dev/null <<<"$reviews"; then own_act=1; fi
   humans=$(jq -c --argjson b "$BOTS" --arg me "$ME" '[.[] | select((.user.login as $u | ($b|index($u))|not) and .user.login!=$me and (.state=="APPROVED" or .state=="CHANGES_REQUESTED" or (.state=="COMMENTED" and ((.body//"")|length)>0)))] | group_by(.user.login) | map({login: .[0].user.login, state: (last.state)})' <<<"$reviews")
   approved=$(jq -r '[.[] | select(.state=="APPROVED")] | length' <<<"$humans")
   changes=$(jq -r '[.[] | select(.state=="CHANGES_REQUESTED")] | length' <<<"$humans")

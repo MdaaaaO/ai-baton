@@ -19,7 +19,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.test_pr_scan_auto_comment import ME, ScanHarness, my_review
+from tests.test_pr_scan_auto_comment import ME, ScanHarness, direct_entry, marker, my_review, pr_json
 
 ROW_STATE = Path(__file__).resolve().parents[2] / "skills" / "pr-scan" / "row-state.py"
 REPO = "acme/widgets"
@@ -268,6 +268,47 @@ class UnreviewedHeadRow(ScanHarness, unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.row(801)["kind"], "re_review", self.queue())
         self.assertIn("done=0 ", r.stdout)
+
+    def test_every_review_shape_of_ours_gets_its_row_and_no_unattended_gain(self):
+        """One sweep over the review shapes of ours (live head H, older head O): kind and both unattended gates (A auto-approve, C auto-comment).
+        Against origin/main the rows below were: bodiless_H, dismissed_*_H dropped; bodiless_O and dismissed_marker_O re_review. None gains a gate."""
+        self.write_config(prios=[1])
+        cfg = json.loads(self.state_dir.joinpath("config.json").read_text())
+        cfg["auto_approve"] = {"mode": "live", "bot_authors": [], "max_files": 10, "max_lines": 200}
+        cfg["auto_comment"]["max_per_tick"] = 50
+        cfg["max_rows"] = 50
+        self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
+        H, O = "a" * 40, "b" * 40
+        cases = {   # name: (reviews, kind or None when dropped, A eligible, C eligible)
+            "none": ([], "new", True, True),
+            "bodiless_H": ([my_review("COMMENTED", H, 1)], "new", False, False),
+            "bodiless_O": ([my_review("COMMENTED", O, 1)], "new", False, False),
+            "dismissed_marker_H": ([my_review("DISMISSED", H, 1, marker(H))], "new", False, False),
+            "dismissed_marker_O": ([my_review("DISMISSED", O, 1, marker(O))], "new", False, False),
+            "marker_O": ([my_review("COMMENTED", O, 1, marker(O))], "re_review", True, False),
+            "marker_O_bodiless_H": ([my_review("COMMENTED", O, 1, marker(O)), my_review("COMMENTED", H, 2)], "re_review", True, False),
+            "approved_O": ([my_review("APPROVED", O, 1)], "re_review", True, False),
+            "body_O": ([my_review("COMMENTED", O, 1, "hand summary")], "re_review", True, False),
+            "dismissed_then_marker_O": ([my_review("DISMISSED", O, 1, marker(O)), my_review("COMMENTED", O, 2, marker(O))], "re_review", True, False),
+            "marker_H": ([my_review("COMMENTED", H, 1, marker(H))], None, None, None),
+            "body_H": ([my_review("COMMENTED", H, 1, "hand summary")], None, None, None),
+        }
+        names = list(cases)
+        stub = {"STUB_DIRECT_JSON": json.dumps([direct_entry(900 + i, "alice", "2026-01-03T00:00:00Z") for i in range(len(names))])}
+        for i, n in enumerate(names):
+            stub[f"STUB_PR_{900 + i}_JSON"] = json.dumps(pr_json(900 + i, "alice", H))
+            stub[f"STUB_REVIEWS_{900 + i}_JSON"] = json.dumps(cases[n][0])
+        r = self.run_scan(self.env(use_py_shim=True, **stub))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        queue = {q["pr"]: q for q in self.queue()}
+        for i, n in enumerate(names):
+            _, kind, a, c = cases[n]
+            if kind is None:
+                self.assertNotIn(900 + i, queue, n)
+                continue
+            row = queue[900 + i]
+            self.assertEqual((n, row["kind"], row["auto"]["eligible"], row["auto_comment"]["eligible"]), (n, kind, a, c), row)
+        self.assertEqual(queue[901]["auto_comment"]["reason"], "own review activity on this PR, none that counts")
 
 
 if __name__ == "__main__":
