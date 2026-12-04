@@ -32,17 +32,25 @@ in the body only on an interactive APPROVE under thread resolution, `review-writ
 - `header`: `"#<n> <sev>"` (≤ 12 chars; a revision becomes `"#<n> v2 <sev>"`).
 - `question`: `file:line · <class>` line, blank line, `Finding:` one or two sentences with the evidence named
   (what was run / read to establish it), blank line, `Proposed inline comment:` the exact text in quotes, blank
-  line, `Post this? (type a wording change or a question as Other)`.
+  line, `Post this? (a wording change or a question goes in the free-text row)`.
 - options, always these four, in this order: **Post (Recommended)** · **Deep dive** · **Body only** (drop the
   inline anchor, one softened line in the review body) · **Skip**. For a finding you recommend dropping yourself,
   put **Skip (Recommended)** first instead.
-- **Deep dive** = the user wants more before deciding. Do the work now — run the SQL (`systems.datalake`), read
-  the source at the tag, `git show origin/main:`, spawn an `opus` lens on that one question (`runner.md` § Deep
-  dives during the walk) — then answer in the terminal (≤ 10 lines, evidence named) and **re-present the item as
-  `vN` in the next batch** with its severity re-graded (up, down, or withdrawn). A deep dive can also be the
-  user's question about the code itself; answer it the same way, the re-presented item then says what changed
-  (nothing is fine).
-- Any free-text answer = a rewrite or a redirect. Rewrite, re-present as `vN` in the next batch, never post an
+- **Deep dive** = the user wants more before deciding. Spawn the one-question child (`runner.md` § Deep dives
+  during the walk; it runs the SQL under `systems.datalake`, reads the source at the tag, whatever the question
+  needs) and print its answer of at most 10 lines, evidence named. The main session reads no bundle file itself.
+  **Re-present the item as `vN` in the next batch** with its severity re-graded (up, down, or withdrawn). A deep
+  dive can also be the user's question about the code itself; send it the same way, the re-presented item then
+  says what changed (nothing is fine).
+- **`--dive-all`** (or `walk.auto_dive` in `.context/state/pr-review/config.json`: `none` default · `warn` · `all`;
+  the flag means `warn`): before the first `AskUserQuestion`, spawn one deep-dive child per STOP and WARN finding
+  (per NIT too when `all`) in parallel, in one turn, with the recipe of `runner.md` § Deep dives during the walk.
+  Write each re-graded result into `triage.json` and print the 5a overview after the dives return. Then walk
+  every finding in sheet order: a dived one as its `vN` card (header `"#<n> v2 <sev>"`) with the re-grade stated
+  in the question, the rest as v1; a finding a dive withdrew is one card with **Skip (Recommended)** first, never
+  dropped unasked. **Deep dive** stays an option for a second pass. Both apply only to an interactive walk:
+  `--post` skips the dives too. Without the flag or the key the walk is unchanged.
+- Any answer in the free-text row = a rewrite or a redirect. Rewrite, re-present as `vN` in the next batch, never post an
   unseen rewrite. A redirect ("ask the author" — in Slack only where `systems.slack` / "open a ticket") leaves the
   loop and lands in `FF` (fast follows) at the end.
 - After **each** batch: write the decisions into `$CTX/triage.json`, then ask the next batch in the same turn.
@@ -52,8 +60,12 @@ in the body only on an interactive APPROVE under thread resolution, `review-writ
 - `question`: the counts (posted / body-only / skipped / deep-dived), the **body draft** in full, as `review-writing.md`
   § Body allows it (empty, one decision line, or the unanchored findings; no overview, no verdict paragraph, no numbered findings, no FF pointers), and the recommended event with its reason per `scope.md`
   § Event recommendation.
-- options: **COMMENT** · **REQUEST_CHANGES** · **APPROVE** · **Edit body** (types via Other). Flag the
-  recommended one `(Recommended)`; APPROVE / REQUEST_CHANGES are never inferred (`scope.md`).
+- options: the recommended event first, flagged `(Recommended)`, then the other two of **COMMENT** ·
+  **REQUEST_CHANGES** · **APPROVE**. Each description states its consequence: the choice posts nothing, it goes to the § 6
+  Submit / Abort preview. COMMENT as a comment, blocks nothing; REQUEST_CHANGES as a change request, blocks the
+  merge where reviews are required until re-reviewed or dismissed; APPROVE as an approval, counts toward required
+  reviews while other gates still apply. APPROVE / REQUEST_CHANGES are never inferred (`scope.md`). A free-text answer is an
+  edit of the body: redraft, show it, ask 5c again.
 - `--post` (or "review and post") skips 5b/5c **only** for a COMMENT with no STOP finding; the overview is still
   printed.
 
@@ -84,15 +96,17 @@ decision — attribution text only costs the reader) and the marker `<!-- pr-rev
 
 ## 7. Thread replies (follow_up / replies_only)
 
-`threads.json` lists every thread with `mine`, `last_author`, `id`. With `threads_complete: false` (the runner's
-`NOTE:` says so) reply to nothing and resolve nothing. Otherwise draft replies per `review-writing.md` § Replies,
-then run the **same loop as 5b**, 4 threads per `AskUserQuestion`:
-- `header`: `"T<n> <who>"`; `question`: thread location + what the author said (quoted, ≤ 3 lines), blank line,
+The runner wrote `$CTX/replies.draft.json` (shape: `agents/review-runner.md` step 6; the `T<n>` rows of its
+return); read that file, never `threads.json` (the never-open rule of
+`runner.md`). With `threads_complete: false` (the runner's `NOTE:` says so) reply to nothing and resolve nothing.
+Otherwise run the **same loop as 5b**, 4 threads per `AskUserQuestion`:
+- `header`: `"T<n> <role>"`, `<role>` is the draft's `role` (`author`, `bot` or `reviewer`, inferred by the runner; never a login: the limit is 12 characters; a thread whose last comment is ours has no row); `question`: thread location + what `last_said` quotes (≤ 3 lines), blank line,
   `Proposed reply:` in quotes, blank line, `Reply?`.
-- options: **Reply (Recommended)** · **Reply + resolve** (only offered on a thread we opened whose point is
-  settled — otherwise omit it) · **Deep dive** · **Skip**. Free text = rewrite → `vN` next batch.
+- options: **Reply (Recommended)** · **Reply + resolve** (only offered where `can_resolve` is true and the point is
+  settled — otherwise omit it) · **Deep dive** · **Skip**. A free-text answer = rewrite → `vN` next batch.
 - Decisions land in `$CTX/replies.json` after every batch
   (`{"replies":[{"thread_id":"PRRT_…","body":"…","resolve":false}]}`); preview with `reply-threads.sh`, show the
-  digest, submit on the user's go. The script refuses `resolve:true` on any thread we did not open
+  digest, submit on the user's go. This loop keeps its state in `replies.json` (5b in `triage.json`) and writes
+  no ledger line per answer (`docs/carousel.md` § After the answer). The script refuses `resolve:true` on any thread we did not open
   (`dont-resolve-threads-pending-a-third-party`), and a reply to a thread we already answered ("already replied";
   `"again": true` overrides) — the rules and exits are the `reply-threads.sh` header.
