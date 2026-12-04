@@ -40,7 +40,9 @@ that actually needs a human decision — lands in the Follow-up section, matchin
 section's "— manual" name.
 
 Reads queue.json (a JSON array) and ledger.jsonl (JSON-lines, may be missing or
-empty; a line that is not one JSON object is skipped with one stderr line); writes the same array back to stdout with `state`, `section` and
+empty). A ledger line that is no usable row (not JSON, an array or scalar, an object without repo/pr/head) is
+reported on stderr with its number and reason, and the run then exits 3 deriving nothing: a head whose hold sat on
+that line must never read as new. Glued objects on one line are read whole); writes the same array back to stdout with `state`, `section` and
 `state_label` added to every row.
 """
 import argparse
@@ -70,8 +72,16 @@ def _objects(line):
     return out
 
 
+ROW_KEYS = ("repo", "pr", "head")
+
+
 def load_ledger(path):
-    rows = []
+    """(rows, bad): every usable ledger row, and the number of lines that held none.
+
+    A line is unusable when it is blank-free but not JSON, not an object (an array is never flattened into
+    rows), or an object missing a key a row needs. Each is reported on stderr with its number and reason.
+    A line of glued objects (`{..}{..}`, which `jq -sc .` reads as two) is read whole, with one note."""
+    rows, bad = [], 0
     try:
         with open(path, errors="replace") as f:
             for n, line in enumerate(f, 1):
@@ -79,17 +89,25 @@ def load_ledger(path):
                 if not line:
                     continue
                 objs = _objects(line)
+                reason = None
                 if not objs:
-                    # one stderr line per skipped line: a hand-written row is visible, not silent
-                    print(f"row-state: skipped ledger line {n} of {path}: not a JSON object: {line[:80]}", file=sys.stderr)
+                    reason = "not a single JSON object (an array, a scalar or unparseable text)"
+                else:
+                    for o in objs:
+                        missing = [k for k in ROW_KEYS if k not in o]
+                        if missing:
+                            reason = "object without " + ", ".join(missing)
+                            break
+                if reason:
+                    bad += 1
+                    print(f"row-state: skipped ledger line {n} of {path}: {reason}: {line[:80]}", file=sys.stderr)
                     continue
                 if len(objs) > 1:
-                    # glued objects: every one still counts, so a head's status is never lost with its neighbour
                     print(f"row-state: ledger line {n} of {path} holds {len(objs)} objects, all read: {line[:80]}", file=sys.stderr)
                 rows.extend(objs)
     except FileNotFoundError:
         pass
-    return rows
+    return rows, bad
 
 
 POSTED = ("reviewed", "auto_commented", "auto_approved_clean")
@@ -148,14 +166,20 @@ def main():
 
     with open(args.queue) as f:
         rows = json.load(f)
-    ledger_rows = load_ledger(args.ledger)
+    ledger_rows, bad = load_ledger(args.ledger)
+    if bad:
+        # fail closed: with a line unread, a held or posted head could come out as new, and the unattended path
+        # would act on it. pr-scan.sh reports a non-zero exit as `FAIL row-state` and takes no auto action.
+        print(f"row-state: {bad} ledger line(s) unusable, no state derived (fix or remove them in {args.ledger})", file=sys.stderr)
+        return 3
 
     out = []
     for row in rows:
         state, section, label = derive_state(row, ledger_rows)
         out.append({**row, "state": state, "section": section, "state_label": label})
     json.dump(out, sys.stdout)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
