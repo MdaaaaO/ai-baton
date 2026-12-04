@@ -115,7 +115,7 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
 
 1. **Spawn.** The normal **`review-runner`** child (§ Spawn above, not `auto-runner`) — one per `C` row,
    up to `auto_comment.max_per_tick` per tick. Skip a row whose ledger already carries `auto_commented` /
-   `shadow_comment` / `auto_approved_clean` / `skipped` / `held` / `uncertain` for this exact head (`shadow_approve_clean`
+   `shadow_comment` / `auto_approved_clean` / `skipped` / `held` / `uncertain` / a blocking `post_failed` (row-state.py 5d) for this exact head (`shadow_approve_clean`
    alone is not one — it always sits beside the `auto_commented` row of the COMMENT it rode on), so a quiet queue does not re-spawn a runner
    every tick. The user's own PRs never arrive as `C` rows — `pr-scan` excludes every row whose author is the
    login, for every prio, before it ever reaches the `C` gate; they take this path only when the user asked for
@@ -133,7 +133,8 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
      writes no ledger row: move the unanchored body text into inline comments once and preview again; if it still refuses, append
      a `held` row with a `reason` for the head and leave the PR to the interactive walk (pr-scan labels it "needs you (body refused)"):
      `printf '%s\n' '{"repo":"<o/r>","pr":<n>,"head":"<sha>","status":"held","reason":"body_refused","ts":"<iso utc>"}' | bash $BATON/skills/pr-review/scripts/ledger-append.sh "${PR_REVIEW_HOME:-$(python3 $BATON/context-db/bin/kit_profile.py context)/state/pr-review}/ledger.jsonl"`
-     (`ledger-append.sh` takes any single-line JSON object, so the extra field passes).
+     (`ledger-append.sh` keeps an extra field such as `reason`, and refuses a row without a non-empty `repo`, a numeric `pr` and a
+     non-empty `head`; its header lists its exits).
    - **No STOP and a clean sheet** with `auto_comment.approve_on_clean` = `live` (2a): build `request.json`
      with `event: "APPROVE"`, an empty `comments` array and a ≤3-line scope body ("Checked: <what>, <axis>.", `review-writing.md` § Body), preview, then
      submit with `submit-review.sh submit … --auto-comment --triage $CTX/triage.json --confirm <digest>`.
@@ -146,7 +147,8 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
      the retry and the permanent refusals (dismiss stale reviews off, a red check, an unresolved thread, `dirty`/`behind`, a `blocked`
      the pending checks do not explain) are defined in the `submit-review.sh` header; on a permanent refusal post the one-line `COMMENT`
      above (`Checked: …`, no inline comment — the stated exception to the empty-body rule: the body is never empty).
-     What to do on a submit exit 5, 6 or 7: the `submit-review.sh` header, the one home.
+     What to do on each exit of a submit: the code table in the `submit-review.sh` header (the `reply-threads.sh` header for
+     step 7 replies), the one home of the codes; this file keeps no copy.
      Never post a plain APPROVE by hand: that skips the required-check, dismiss-stale and thread checks. Under
      `shadow` the `COMMENT` above is built and submitted as usual, with `--triage $CTX/triage.json` added.
    - **Any STOP** → `on_stop` (config): `hold` (default) — post nothing; append ledger status `held` for
@@ -172,10 +174,13 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
    next interactive walk whether or not the path would actually have posted. `live` — posts for real, per
    step 2.
 4. **Logging.** Same ledger as `--auto`: `$PR_REVIEW_HOME/ledger.jsonl` (default `<context>/state/pr-review/ledger.jsonl`, `<context>` from `kit_profile.py context`)
-   (`{"repo","pr","head","status":"auto_commented"|"auto_approved_clean"|"clean_pending"|"shadow_comment"|"shadow_approve_clean"|"held"|"uncertain"|"shadow_approve_refused","ts",...}`,
+   (`{"repo","pr","head","status":"auto_commented"|"auto_approved_clean"|"clean_pending"|"shadow_comment"|"shadow_approve_clean"|"held"|"uncertain"|"post_failed"|"shadow_approve_refused","ts",...}`,
    written by `submit-review.sh` for `auto_commented`, `auto_approved_clean`, `clean_pending` (on `submit` only), `shadow_approve_clean` and
-   `shadow_approve_refused` (the last two beside the COMMENT's row, with its `comment_review_id`), `uncertain` (an exit 7, any `submit`), by the main
-   session via `ledger-append.sh` for `shadow_comment` and `held`).
+   `shadow_approve_refused` (the last two beside the COMMENT's row, with its `comment_review_id`), `uncertain` (an exit 7 whose POST got no review id, any `submit`)
+   and `post_failed` (an exit 6, or with `"transient": true` an exit 10 after a refused POST, any `submit`: the gh `rc` and the first
+   200 characters of the error; when the rows block the head, row-state.py 5d, pr-scan shows `needs you (post failed)` and starts
+   neither unattended path on it), every row after the POST through
+   `ledger-append.sh`; by the main session via `ledger-append.sh` for `shadow_comment` and `held`).
 5. Step 8 KB write-back still runs for every row this path posts or shadow-decides.
 6. Kill switch: `auto_comment.mode: off` (stops the whole path); `approve_on_clean: off` (back to `COMMENT`
    only). Never REQUEST_CHANGES on this path, and never APPROVE outside the clean-sheet gate (2a), whatever

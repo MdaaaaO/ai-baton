@@ -1,14 +1,25 @@
 #!/usr/bin/env bash
 # reply-threads.sh preview|submit --repo O/R --pr N --head SHA --request FILE [--confirm DIGEST]
 # request FILE: {"replies":[{"thread_id":"PRRT_…","body":"…","resolve":false,"again":false}]}
-# exits:   0 done (or preview ok) · 1 at least one reply failed (status partial; the lock stays when any reply landed) · 2 request refused
-#          (shape, lint, or a plan problem: thread not found/resolved, resolve refused, already replied) · 3 a gh read failed or the
-#          head moved · 4 --confirm does not match the digest · 5 this exact batch was already submitted (the lock stays, so a retry
-#          never posts a second copy; fix a partial batch with a NEW request holding only the threads still missing).
 # already replied: a thread whose last comment is ours AND is a reply (the thread has more than one comment) or whose id sits in a
 #          `replied` ledger row of this PR, or in which one of our last 10 comments has the same body (only the last 10 are read), is
 #          refused (exit 2) unless its request item has "again": true. A thread of one comment of ours, never answered by us, is open. The digest covers the request only (repo, pr, head, thread_id, body,
 #          resolve, again), never live thread state, so a reply that landed does not change it.
+# exits (the one table of this script's codes; reference/runner.md points here, every caller branches on them):
+#   0 done (or preview ok)
+#   1 a reply or a resolve failed: `status: partial` when at least one reply landed (its `replied` row is written, the lock
+#     stays), `status: failed` when none did (no row, the lock is freed); a failed resolve counts in `failed`
+#   2 request refused (shape, lint, a bad --pr, or a plan problem: thread not found/resolved, resolve refused, already replied),
+#     or the ledger exists and cannot be read (the already-replied check needs it)
+#   3 the head moved: re-fetch the context and re-read the threads; nothing posted
+#   4 --confirm does not match the digest
+#   5 this exact batch was already submitted (the lock stays, so a retry never posts a second copy)
+#   9 posted, ledger write failed: at least one reply landed and ledger-append.sh refused its `replied` row; the run prints
+#     the row and the lock stays (wins over 1)
+#   10 a GitHub read failed (the PR or the thread state): nothing posted
+#          What the caller does: 1 -> a NEW request holding only the threads still missing (a reply that landed with a
+#          failed resolve: resolve it on GitHub, never reply again); 3 -> re-fetch; 10 -> retry later; 9 -> stop every
+#          unattended post, tell the user, append the printed row with ledger-append.sh once the ledger is writable.
 # Replies inside existing review threads (GraphQL). `resolve:true` is honoured ONLY for threads whose
 # root comment is ours AND whose last comment is by us or the PR author — never resolve a thread that waits
 # on a named third party (WORKSPACE.md § Rules). Thread state is cursor-paginated; the `replied` ledger row is
@@ -35,6 +46,7 @@ while [ $# -gt 0 ]; do case $1 in
   --repo) repo=$2; shift 2;; --pr) pr=$2; shift 2;; --head) head=$2; shift 2;; --request) req=$2; shift 2;; --confirm) confirm=$2; shift 2;; *) usage;; esac; done
 [ "$cmd" = preview ] || [ "$cmd" = submit ] || usage
 [ -n "$repo" ] && [ -n "$pr" ] && [ -n "$head" ] && [ -f "$req" ] || usage
+[[ "$pr" =~ ^[0-9]+$ ]] || { echo "error: --pr must be a PR number" >&2; exit 2; }
 jq -e '.replies|type=="array" and length>0 and all(.[]; (.thread_id|type=="string" and startswith("PRRT_")) and (.body|type=="string" and length>0) and ((.resolve // false)|type=="boolean") and ((.again // false)|type=="boolean"))' "$req" >/dev/null \
   || { echo "error: request shape invalid ({replies:[{thread_id,body,resolve,again}]})" >&2; exit 2; }
 o=${repo%/*}; r=${repo#*/}
@@ -52,7 +64,8 @@ elif [ $lrc -eq 2 ] && [ -n "$lout" ] && [ ! -s "$lerr" ]; then
 else echo "error: the outbound lint did not check the replies (exit $lrc): $(cat "$lerr")" >&2; rm -f "$lerr"; exit 2
 fi
 rm -f "$lerr"
-live=$(gh api "repos/$repo/pulls/$pr" 2>/dev/null) || { echo "error: cannot read PR" >&2; exit 3; }
+live=$(gh api "repos/$repo/pulls/$pr" 2>/dev/null) && jq -e '.head.sha|type=="string"' >/dev/null 2>&1 <<<"$live" \
+  || { echo "error: cannot read repos/$repo/pulls/$pr (a GitHub read failed; nothing posted, retry later)" >&2; exit 10; }
 live_head=$(jq -r .head.sha <<<"$live"); pr_author=$(jq -r .user.login <<<"$live")
 [ "$live_head" = "$head" ] || { echo "error: head moved $head -> $live_head; re-fetch context and re-read the threads first" >&2; exit 3; }
 # fresh thread state (cursor-paginated)
@@ -60,14 +73,19 @@ q='query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){p
 cursor=""; raw=""
 while :; do
   if [ -n "$cursor" ]; then page=$(gh api graphql -f query="$q" -F o="$o" -F r="$r" -F n="$pr" -F c="$cursor" 2>/dev/null); else page=$(gh api graphql -f query="$q" -F o="$o" -F r="$r" -F n="$pr" 2>/dev/null); fi
-  jq -e '.data.repository.pullRequest.reviewThreads' <<<"$page" >/dev/null 2>&1 || { echo "error: could not read thread state via GraphQL; do not reply from a degraded snapshot" >&2; exit 3; }
+  jq -e '.data.repository.pullRequest.reviewThreads' <<<"$page" >/dev/null 2>&1 || { echo "error: could not read thread state via GraphQL; do not reply from a degraded snapshot" >&2; exit 10; }
   raw+=$(jq -c '.data.repository.pullRequest.reviewThreads.nodes[]?' <<<"$page")$'\n'
   [ "$(jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage' <<<"$page")" = true ] || break
   cursor=$(jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.endCursor' <<<"$page")
 done
 # root = the opener, last = the newest comment (not the last of the first 50), recent = our repeat check
 threads=$(jq -sc '[.[] | {id, is_resolved: .isResolved, path, line, root_author: .root.nodes[0].author.login, last_author: .last.nodes[0].author.login, n: .recent.totalCount, recent: [.recent.nodes[]? | {a: .author.login, b: .body}]}]' <<<"$raw")
-replied_ids=$(jq -sc --arg r "$repo" --argjson p "$pr" '[.[] | select(.repo==$r and .pr==$p and .status=="replied") | .threads[]?] | unique' "$LEDGER" 2>/dev/null) || replied_ids='[]'
+# the already-replied check reads the ledger: a missing ledger holds no reply; one that exists and cannot be read refuses (exit 2)
+replied_ids='[]'
+if [ -e "$LEDGER" ]; then
+  replied_ids=$(jq -sc --arg r "$repo" --argjson p "$pr" '[.[] | select(.repo==$r and .pr==$p and .status=="replied") | .threads[]?] | unique' "$LEDGER" 2>/dev/null) \
+    || { echo "error: the ledger $LEDGER cannot be read, so which threads we already answered is unknown; fix it (row-state.py names a bad line) before replying" >&2; exit 2; }
+fi
 plan=$(jq -c --argjson rids "$replied_ids" --argjson t "$threads" --arg me "$ME" --arg pa "$pr_author" '[.replies[] | . as $rp | ($t | map(select(.id==$rp.thread_id)) | first) as $th |
   {thread_id: $rp.thread_id, body: $rp.body, resolve: ($rp.resolve // false), again: ($rp.again // false), path: $th.path, line: $th.line, root_author: $th.root_author, last_author: $th.last_author, is_resolved: $th.is_resolved,
    problem: (if $th==null then "thread not found on this PR" elif $th.is_resolved then "thread already resolved"
@@ -92,21 +110,31 @@ lock="$ROOT/.submitted/reply-$digest"; mkdir -p "$ROOT/.submitted"
 { mkdir "$lock" 2>/dev/null && claim_owner "$lock/claimed"; } || { echo "error: this exact batch was already submitted ($lock)" >&2; exit 5; }
 mrep='mutation($t:ID!,$b:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$t,body:$b}){comment{databaseId url}}}'
 mres='mutation($t:ID!){resolveReviewThread(input:{threadId:$t}){thread{isResolved}}}'
-ok=0; failed=0; done_ids=()
+ok=0; failed=0; rfail=0; done_ids=()
 while IFS= read -r item; do
   tid=$(jq -r .thread_id <<<"$item"); body=$(jq -r .body <<<"$item"); res=$(jq -r .resolve <<<"$item")
   out=$(gh api graphql -f query="$mrep" -F t="$tid" -f b="$body" 2>"$lock/err-$tid") || { echo "  FAILED reply $tid: $(head -c 300 "$lock/err-$tid")"; failed=$((failed+1)); continue; }
   url=$(jq -r '.data.addPullRequestReviewThreadReply.comment.url' <<<"$out"); ok=$((ok+1)); done_ids+=("$tid")
   line="  replied $tid → $url"
   if [ "$res" = "true" ]; then
-    if gh api graphql -f query="$mres" -F t="$tid" >/dev/null 2>>"$lock/err-$tid"; then line="$line · resolved"; else line="$line · RESOLVE FAILED"; fi
+    # a failed resolve is a failure of the batch (partial), though the reply itself landed and is ledgered
+    if gh api graphql -f query="$mres" -F t="$tid" >/dev/null 2>>"$lock/err-$tid"; then line="$line · resolved"; else line="$line · RESOLVE FAILED (resolve it on GitHub)"; failed=$((failed+1)); rfail=$((rfail+1)); fi
   fi
   echo "$line"
 done < <(jq -c '.[]' <<<"$plan")
-echo "status: $([ $failed = 0 ] && echo submitted || echo partial) · replies $ok · failed $failed"
+st=submitted; [ $failed = 0 ] || st=partial; [ $ok = 0 ] && st=failed
+echo "status: $st · replies $ok · failed $failed$([ $rfail = 0 ] || echo " (resolve $rfail)")"
 if [ "$ok" -ge 1 ]; then
-  ( flock 9; jq -nc --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson n "$ok" --argjson ids "$(printf '%s\n' "${done_ids[@]}" | jq -R . | jq -sc .)" '{repo:$repo, pr:$pr, head:$head, status:"replied", ts:$ts, replies:$n, threads:$ids}' >> "$LEDGER" ) 9>"$ROOT/.ledger.lock"
+  # the one ledger writer (ledger-append.sh; its header: exits 0 appended, 1 bad row, 2 usage, 3 lock busy, 4 write failed)
+  row=$(jq -nc --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson n "$ok" --argjson ids "$(printf '%s\n' "${done_ids[@]}" | jq -R . | jq -sc .)" '{repo:$repo, pr:$pr, head:$head, status:"replied", ts:$ts, replies:$n, threads:$ids}')
+  lout=$(printf '%s\n' "$row" | bash "$(dirname "$0")/ledger-append.sh" "$LEDGER" 2>&1); arc=$?
+  if [ $arc -ne 0 ]; then
+    echo "ledger-append.sh exit $arc: $lout" >&2
+    echo "status: posted, ledger write failed — $ok reply/replies landed, the replied row is not in the ledger; the lock stays at $lock. Append this row with ledger-append.sh once the ledger is writable (the header, exit 9):"
+    printf '%s\n' "$row"; exit 9
+  fi
 else
   rm -rf "$lock"   # nothing landed — release the batch lock so a corrected request can be submitted
 fi
-[ $failed = 0 ]
+[ $failed = 0 ] || exit 1
+exit 0

@@ -28,8 +28,8 @@ Real markdown, no code fence, so the terminal draws the tables. Nothing before t
 4. With `hidden_new` above 0 in the summary (unseen rows `max_rows` cut), the line `+<n> more unseen, not shown: <links>`
    follows the sections, naming those rows; with `hidden_needs` above 0 (rows already surfaced that need the user and
    `max_rows` cut), so does `+<n> more rows that need you beyond max_rows`. `pr-scan.sh` fills the `max_rows` slots in this
-   order, each group in rank order: unseen rows that need the user (a follow-up, a hold or an uncertain post, a prio 1 to 3
-   row), surfaced rows that need the user, other unseen rows, other surfaced rows; only a first group longer than
+   order, each group in rank order: unseen rows that need the user (a follow-up, a hold, an uncertain post or a blocked
+   failed post, a prio 1 to 3 row), surfaced rows that need the user, other unseen rows, other surfaced rows; only a first group longer than
    `max_rows` cuts a row that needs the user, and the two counters then name every hidden row of that kind. A hidden row
    is never printed in a table, so never marked `surfaced`. A hidden unseen row wakes the tick once: `brief.py` writes the
    rows the line names to `announced.json`, and `--mark` / `--mark-only` record each as an `announced` ledger row. An
@@ -85,6 +85,7 @@ label stays whole with its parentheses read as words. One table, and no two stat
 | `needs you (body refused)` | Needs you | `body refused` |
 | `needs you (STOP)` | Needs you | `STOP` |
 | `needs you (post uncertain)` | Needs you | `post uncertain` |
+| `needs you (post failed)` | Needs you | `post failed` |
 | `new (auto)` | New — not started | `auto` |
 | `new (manual)` | New — not started | `manual` |
 | `follow-up (auto)` | New — not started | `follow-up auto` |

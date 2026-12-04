@@ -2,8 +2,8 @@
 name: pr-scan
 description: "Review-queue sweep: direct and team requests, then open PRs minus bots, drafts and seen heads. A script renders the <=8-row brief or NO-OP in one call, no fork; hand a row to `pr-review`. Use when sweeping the queue, often armed with `/loop 2h /pr-scan` (`--monitor`, `--fork` options)."
 metadata:
-  version: "37"
-  updated: "2026-12-03"
+  version: "38"
+  updated: "2026-12-04"
   reviewed: "2026-12-03"
   facts: "github.display_names"
 argument-hint: "[--monitor [--every SECONDS] | --fork] [--days N] [--limit N (enrich cap, not row count — max_rows caps rows)] [--repo owner/name] [--no-cache]"
@@ -139,7 +139,7 @@ alone is not done — its head leaves only through the `auto_commented` row of t
 `STATE` = `.state_label` from `queue.json` (`row-state.py`, no `gh` call): the row's state and the brief section it
 renders in. A ledger `clean_pending` on the head (the `approve_on_clean` gate refused only for checks still running)
 shows as `approve pending checks (retry gate)` in New: the session runs the gate again, no new runner
-(`pr-review/reference/runner.md` step 2; the gate's semantics are the `submit-review.sh` header). A ledger `uncertain` on the head with no review of ours listed (a submit that ended in exit 7) shows as `needs you (post uncertain)`, is never `C`-eligible (reason `uncertain`) and is not pending auto work; the `submit-review.sh` header says how it is settled.
+(`pr-review/reference/runner.md` step 2; the gate's semantics are the `submit-review.sh` header). A ledger `uncertain` on the head with no review of ours listed (a submit that ended in exit 7) shows as `needs you (post uncertain)`, is never `C`-eligible (reason `uncertain`) and is not pending auto work; the `submit-review.sh` header says how it is settled. Ledger `post_failed` rows block the head when one is not `"transient": true` (exit 6: GitHub rejected the POST) or three are (exit 10 after a 401, 429 or rate-limit 403; fewer leave the head eligible for a later tick), with no review of ours listed (`row-state.py` 5d is the rule): it shows as `needs you (post failed)`, is neither `A`- nor `C`-eligible (reason `post failed`, or `post failed 3 times (transient)`) and is not pending auto work. A person clears it by posting from the interactive walk (the posted row wins); a new head starts clean. A `held` head is not `A`-eligible either (reason `held on this head`). Each status binds its own head only.
 
 ## Answer
 

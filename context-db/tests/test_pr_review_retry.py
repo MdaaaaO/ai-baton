@@ -180,11 +180,14 @@ class SubmitRetry(RetryBase):
         req, d, r = self.submit_once(STUB_POST="reject422")
         self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
         self.assertFalse(self.lock(d).exists())
-        self.assertEqual(self.ledger(), [])
+        rows = self.ledger()   # a clear rejection leaves one post_failed row (#840), which blocks no retry
+        self.assertEqual([x["status"] for x in rows], ["post_failed"])
+        self.assertEqual((rows[0]["repo"], rows[0]["pr"], rows[0]["head"]), (REPO, int(PR), HEAD))
         self.env_extra["STUB_POST"] = "ok"
         ok = self.run_submit("submit", req, "--confirm", d)
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
         self.assertEqual((self.posts(), self.stored()), (2, 1))   # two attempts, one stored review
+        self.assertTrue(self.lock(d).is_dir())
 
     def test_a_list_that_never_shows_the_review_is_exit_7_with_the_lock_kept_and_the_retry_posts_nothing(self):
         req, d, r = self.submit_once(STUB_POST="stored_fail", STUB_HIDE_REVIEWS="1")
@@ -203,9 +206,9 @@ class SubmitRetry(RetryBase):
         self.assertTrue(self.lock(d).is_dir())
         self.assertEqual(self.posts(), 1)
 
-    def test_a_failed_list_before_the_post_is_exit_3_and_nothing_is_posted(self):
+    def test_a_failed_list_before_the_post_is_exit_10_and_nothing_is_posted(self):
         req, d, r = self.submit_once(STUB_LIST="fail")
-        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 10, r.stdout + r.stderr)   # a failed GitHub read has its own code (#840)
         self.assertEqual(self.posts(), 0)
         self.assertFalse(self.lock(d).exists())
 
@@ -249,16 +252,18 @@ class SubmitRetry(RetryBase):
         self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
 
     def test_dw2_exit_7_leaves_an_uncertain_ledger_row(self):
-        # the POST answers with an id, but the review is not listed yet
-        req, d, r = self.submit_once(STUB_HIDE_REVIEWS="1")
+        # the POST gives no answer (it left, then timed out) and the review is not listed after the backoff reads
+        req, d, r = self.submit_once(STUB_POST="stored_fail", STUB_HIDE_REVIEWS="1")
         self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
         self.assertIn("uncertain", r.stdout)
         rows = self.ledger()
         self.assertEqual([x["status"] for x in rows], ["uncertain"])
-        self.assertEqual(rows[0]["review_id"], 100)
-        self.assertEqual(rows[0]["head"], HEAD)
+        self.assertEqual((rows[0]["repo"], rows[0]["pr"], rows[0]["head"]), (REPO, int(PR), HEAD))
         self.assertTrue(self.lock(d).is_dir(), "the lock stays on an uncertain run")
         self.assertEqual(self.run_submit("submit", req, "--confirm", d).returncode, 5)
+        self.assertEqual(self.posts(), 1)
+    # A POST that answered with a review id but is not listed yet writes the normal row (#845):
+    # test_pr_review_post_exits.Submit.test_a_verify_read_that_misses_the_review_exits_7_with_the_row_already_written.
 
     def test_a_bad_wait_list_exits_2(self):
         for bad in ("2 x 8", "-1", "", "1.5"):
