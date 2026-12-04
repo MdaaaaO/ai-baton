@@ -161,11 +161,21 @@ class ZombieNoticeTest(unittest.TestCase):
         self.addCleanup(os.close, slave)
         fl = fcntl.fcntl(slave, fcntl.F_GETFL)
         fcntl.fcntl(slave, fcntl.F_SETFL, fl | os.O_NONBLOCK)
-        try:
-            while True:
-                os.write(slave, b"x" * 4096)   # fill the buffer; nobody reads the master
-        except BlockingIOError:
-            pass
+        full = 0   # fill the buffer (nobody reads the master) until a notice-sized write is refused 5 times running
+        for _ in range(2000):
+            try:
+                os.write(slave, b"x" * 4096)
+                full = 0
+            except BlockingIOError:
+                try:
+                    os.write(slave, b"x" * 256)
+                    full = 0
+                except BlockingIOError:
+                    full += 1
+                    if full >= 5:
+                        break
+                    time.sleep(0.1)
+        self.assertGreaterEqual(full, 5, "could not fill the pty")
         pid = self.start("lane-topic", trap=False)
         t0 = time.monotonic()
         r = self.sweep(os.ttyname(slave))
