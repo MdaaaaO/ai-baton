@@ -10,7 +10,9 @@ Reasons:
   - "CI workflow file" / "action definition" / "hook or permission settings" — a changed path (or, for
     a renamed file, the path it had before) matches the corresponding glob set (PATH_REASONS below),
     whatever the diff inside that file says.
-  - "token or credential handling" / "input reaching a shell or eval" / "permission or grant changes" — a
+  - "ownership or update-policy file" — a changed path matches CODEOWNERS or dependabot config (same rule).
+  - "token or credential handling" / "input reaching a shell or eval" / "permission or grant changes" /
+    "check turned off or unsafe load" — a
     fixed pattern (LINE_PATTERNS below) matched on an ADDED line (a `diff.patch` `+` line, the `+++` file
     header excluded) of a path that is not itself a test-fixture path (TEST_FIXTURE_GLOBS). A pattern that
     appears only on a removed (`-`) line, or only under a test-fixture path, does not count.
@@ -39,10 +41,14 @@ HOOK_PERM_GLOBS = ["hooks/**", "**/hooks/**", "hooks.json", "**/hooks.json", "se
                    "**/settings.json", "settings.local.json", "**/settings.local.json",
                    ".claude/settings*.json", "**/.claude/settings*.json"]
 
+OWNERSHIP_POLICY_GLOBS = ["CODEOWNERS", "**/CODEOWNERS", ".github/CODEOWNERS", ".github/dependabot.yml",
+                          ".github/dependabot.yaml"]
+
 PATH_REASONS = [
     ("CI workflow file", CI_WORKFLOW_GLOBS),
     ("action definition", ACTION_GLOBS),
     ("hook or permission settings", HOOK_PERM_GLOBS),
+    ("ownership or update-policy file", OWNERSHIP_POLICY_GLOBS),
 ]
 
 # A pattern-matched path never counts a line reason — test fixtures, golden files and sample data
@@ -56,7 +62,7 @@ LINE_PATTERNS = [
         # no \b in front: an env-var name carries the word after an underscore (`<PREFIX>_API_KEY=`)
         re.compile(r"(?i)(?<![A-Za-z0-9])(api[_-]?key|secret[_-]?key|access[_-]?key|auth[_-]?token|"
                    r"session[_-]?token|private[_-]?key|password|passwd|client[_-]?secret)\b[\"']?\s*[:=]"),
-        re.compile(r"\b[A-Z][A-Z0-9_]*_(?:TOKEN|SECRET|PASSWORD)\b"),
+        re.compile(r"\b[A-Z][A-Z0-9_]*_(?:TOKEN|SECRET|PASSWORD|PASSPHRASE|PRIVATE_KEY)\b"),
         re.compile(r"\bgh\s+auth\s+token\b"),
         re.compile(r"(?i)\bAuthorization\b[\"'\]\s:=]*(?:Bearer|token|Basic)\b"),
         re.compile(r"\bsecrets\.[A-Za-z_][A-Za-z0-9_]*"),
@@ -69,6 +75,7 @@ LINE_PATTERNS = [
         re.compile(r"\bexec\s*\("),
         re.compile(r"\bos\.system\s*\("),
         re.compile(r"shell\s*=\s*True"),
+        re.compile(r"\bos\.popen\s*\("),
     ]),
     ("permission or grant changes", [
         re.compile(r"(?i)\bpermissions\s*:\s*write"),
@@ -79,6 +86,17 @@ LINE_PATTERNS = [
         re.compile(r"\b(?:permissionMode|bypassPermissions|dangerouslyDisableSandbox)\b"),
         re.compile(r"--dangerously-skip-permissions\b"),
         re.compile(r"^\s*(?:tools|allowed-tools|disallowedTools)\s*:"),
+        re.compile(r"(?i)\bGRANT\s+(?:OWNERSHIP|ROLE)\b"),
+        re.compile(r"(?i)\bTO\s+ROLE\s+PUBLIC\b"),
+        re.compile(r"\b(?:ACCOUNTADMIN|SECURITYADMIN)\b"),
+        re.compile(r"(?i)\bMANAGE\s+GRANTS\b"),
+        re.compile(r'(?i)"Action"\s*:\s*"\*"'),
+        re.compile(r"\b0\.0\.0\.0/0"),
+    ]),
+    ("check turned off or unsafe load", [
+        re.compile(r"\bverify\s*=\s*False\b"),
+        re.compile(r"\bcurl\s+(?:-\w*k\b|--insecure\b)"),
+        re.compile(r"\bpickle\.loads?\s*\("),
     ]),
 ]
 

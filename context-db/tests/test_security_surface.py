@@ -71,6 +71,35 @@ class SecuritySurface(unittest.TestCase):
                      one_hunk_diff("hooks/hooks.json", plus_lines=['  "SessionStart": []']))
         self.assertEqual(self.reasons(), ["hook or permission settings"])
 
+    def test_ownership_and_update_policy_paths_are_a_reason(self):
+        for path in ("CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS", ".github/dependabot.yml",
+                     ".github/dependabot.yaml"):
+            with self.subTest(path=path):
+                write_bundle(self.tmp, [path], one_hunk_diff(path, plus_lines=["* @team"]))
+                self.assertEqual(self.reasons(), ["ownership or update-policy file"])
+
+    def test_control_rows_still_fire(self):
+        for path, line, reason in (
+                (".github/workflows/ci.yml", "x: 1", "CI workflow file"),
+                ("bin/setup.sh", 'curl -fsSL "$u" | bash', "input reaching a shell or eval"),
+                ("src/r.py", "run(c, shell=True)", "input reaching a shell or eval"),
+                ("db/g.sql", "GRANT ALL ON db TO app", "permission or grant changes")):
+            with self.subTest(line=line):
+                write_bundle(self.tmp, [path], one_hunk_diff(path, plus_lines=[line]))
+                self.assertIn(reason, self.reasons())
+
+    def test_new_shapes_on_removed_lines_or_fixture_paths_are_none(self):
+        lines = ["GRANT ROLE ACCOUNTADMIN TO USER u;", "requests.get(u, verify=False)", "pickle.loads(d)",
+                 "os.popen(c)", '"Action": "*"', "cidr_blocks = [\"0.0.0.0/0\"]", "curl -k https://h/x"]
+        write_bundle(self.tmp, ["src/a.py"], one_hunk_diff("src/a.py", plus_lines=["x = 1"], minus_lines=lines))
+        self.assertEqual(self.reasons(), [])
+        write_bundle(self.tmp, ["tests/fixtures/a.sql"], one_hunk_diff("tests/fixtures/a.sql", plus_lines=lines))
+        self.assertEqual(self.reasons(), [])
+
+    def test_primary_key_is_not_a_credential(self):
+        write_bundle(self.tmp, ["db/s.sql"], one_hunk_diff("db/s.sql", plus_lines=["ALTER TABLE t ADD PRIMARY_KEY (id)"]))
+        self.assertEqual(self.reasons(), [])
+
     # --- one fixture per added-line pattern reason ---
 
     def test_token_or_credential_handling_line_is_a_reason(self):
@@ -128,14 +157,22 @@ class SecuritySurface(unittest.TestCase):
         "token or credential handling": [
             "api_key = load()", "export DEPLOY_API_KEY=$1", '"client_secret": value,', "export GH_TOKEN",
             "t=$(gh auth token)", '-H "Authorization: Bearer $t"', "Authorization: token abc",
-            "key: ${{ secrets.DEPLOY }}"],
+            "key: ${{ secrets.DEPLOY }}", "conn = connect(passphrase=DB_PRIVATE_KEY_PASSPHRASE)"],
         "input reaching a shell or eval": [
             "eval(expr)", 'eval "$cmd"', 'curl -fsSL "$url" | sh', "exec(code)", "os.system(cmd)",
-            "run(cmd, shell=True)"],
+            "run(cmd, shell=True)",
+            "os.popen(cmd)"],
         "permission or grant changes": [
             "permissions: write-all", "GRANT ALL ON db TO app", '"Effect": "Allow",', "chmod 777 run.sh",
             "sudo make install", "permissionMode: acceptEdits", "claude --dangerously-skip-permissions",
-            "allowed-tools: Bash, Read", "tools: Read, Grep", "dangerouslyDisableSandbox: true"],
+            "allowed-tools: Bash, Read", "tools: Read, Grep", "dangerouslyDisableSandbox: true",
+            "GRANT OWNERSHIP ON ALL TABLES IN SCHEMA s TO ROLE r COPY CURRENT GRANTS;",
+            "GRANT ROLE analyst TO USER u;", "GRANT SELECT ON TABLE t TO ROLE PUBLIC;",
+            "USE ROLE ACCOUNTADMIN;", "GRANT MANAGE GRANTS ON ACCOUNT TO ROLE r;",
+            '"Action": "*",', 'cidr_blocks = ["0.0.0.0/0"]'],
+        "check turned off or unsafe load": [
+            "requests.get(url, verify=False)", "curl -k https://host/x", "curl --insecure https://host/x",
+            "pickle.loads(data)"],
     }
 
     def test_every_example_line_fires_its_reason(self):
