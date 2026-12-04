@@ -235,7 +235,13 @@ class SubmitRetry(RetryBase):
         # same login, head and body, but already listed before the POST: a second, deliberate review stays allowed
         r0 = self.request(self.REQ)
         prev = self.run_submit("preview", r0).stdout
-        body = prev.split("-- body --\n")[1].split("\n-- end body --")[0]
+        section = prev.split("-- body --\n")[1].split("\n-- end body --")[0]
+        # the preview prints the body indented six spaces: strip exactly that, then pin it to the request's own body
+        lines = section.split("\n")
+        self.assertTrue(all(l.startswith("      ") for l in lines), section)
+        body = "\n".join(l[6:] for l in lines)
+        self.assertTrue(body.startswith(self.REQ["body"] + "\n\n<!-- pr-review:v1 "), body)
+        self.assertEqual(json.loads(Path(r0).read_text())["body"], self.REQ["body"])
         (self.stub / "reviews.json").write_text(json.dumps([{
             "id": 7, "state": "COMMENTED", "user": {"login": ME}, "commit_id": HEAD, "body": body,
             "submitted_at": "2999-01-01T00:00:00Z"}]))
