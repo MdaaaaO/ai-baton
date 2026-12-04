@@ -46,7 +46,7 @@
 # threads never re-surface — the open thread is the gate, not a to-do. done = our review sits on this head and
 # nothing waits on us: kept (lowest prio, never counted as new) while our APPROVE / REQUEST_CHANGES stands on an
 # open PR, and once for a review the kit posted (ledger `reviewed` / `auto_commented`); everything else drops.
-# new (summary) = shown rows not yet `surfaced` on this (head, kind), `done` rows aside; the brief is NO-OP when new=0, hidden_new=0 and pending_auto=0 (hidden_new = unseen rows past max_rows)
+# new (summary) = shown rows not yet `surfaced` on this (head, kind), `done` rows aside; the brief is NO-OP when new=0, hidden_new=0 and pending_auto=0 (hidden_new = unseen rows past max_rows that no brief announced yet)
 # (pending_auto = C-eligible rows, cap-deferred included, with no terminal ledger status on this head, surfaced or not).
 # errors= counts gh calls that failed after a retry (a failed call is never an empty queue); retries= the ones
 # that recovered. Concurrency: one scan at a time (.scan.lock); `--mark-only`'s ledger append takes its own
@@ -99,7 +99,7 @@ while [ $# -gt 0 ]; do case $1 in
 # uses): a second call — a re-armed loop tick firing twice, a retry after success — is a no-op, not a double
 # append. Returns 0 marked / nothing to mark / already marked, 5 unreadable rows, else ledger-append.sh's code.
 mark_run(){
-  local dir=$1 file=$1/queue.json pick='.[:$m][]' rows ts rc
+  local dir=$1 file=$1/queue.json pick='.[:$m][]' rows arows ts rc
   [ -f "$dir/printed.json" ] && { file=$dir/printed.json; pick='.[]'; }
   if ! claim_owner "$dir/.marked"; then
     [ "$QUIET" = 1 ] || echo "pr-scan --mark-only: $dir already marked"
@@ -108,6 +108,12 @@ mark_run(){
   ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   rows=$(jq -c --arg ts "$ts" --argjson m "$MAXROWS" "$pick"' | select(.surfaced|not) | {repo, pr, head, status:"surfaced", ts:$ts, src, kind, auto:(.auto.eligible // false)}' "$file") \
     || { echo "pr-scan --mark-only: could not render the surfaced rows from $dir" >&2; rm -f "$dir/.marked"; return 5; }
+  # the hidden unseen rows the brief named (announced.json): an `announced` row each, never `surfaced`
+  if [ -f "$dir/announced.json" ]; then
+    arows=$(jq -c --arg ts "$ts" '.[] | select((.surfaced|not) and (.announced|not)) | {repo, pr, head, status:"announced", ts:$ts, src, kind}' "$dir/announced.json") \
+      || { echo "pr-scan --mark-only: could not render the announced rows from $dir" >&2; rm -f "$dir/.marked"; return 5; }
+    [ -z "$arows" ] || rows=${rows:+$rows$'\n'}$arows
+  fi
   if [ -z "$rows" ]; then
     [ "$QUIET" = 1 ] || echo "pr-scan --mark-only: nothing new to mark"
     return 0
@@ -339,6 +345,8 @@ while IFS= read -r row; do
   else kind=new; fi
   if [ "$deg" = '[]' ] && [ "$approved" -gt 0 ] && [ "$src" != "direct" ] && [ "$kind" = "new" ]; then dropped_approved=$((dropped_approved+1)); continue; fi
   surfaced=$(jq -r --arg k "$kind" '[.[] | select(.status=="surfaced" and .kind==$k)] | length > 0' <<<"$lset")
+  # announced: the brief named this row once as "more unseen, not shown" (an `announced` ledger row). Not seen: the row stays unseen
+  announced=$(jq -r --arg k "$kind" '[.[] | select(.status=="announced" and .kind==$k)] | length > 0' <<<"$lset")
   # bot verdict: one helper, shared with fetch-context/pr-watch/pr-merge/trivial-check — pass the
   # reviews we already fetched for this candidate, so this costs no extra gh call.
   bot=""
@@ -383,12 +391,12 @@ while IFS= read -r row; do
     --arg title "$(jq -r .title <<<"$pr")" --arg upd "$upd" --arg base "$(jq -r .base.ref <<<"$pr")" \
     --argjson add "$(jq .additions <<<"$pr")" --argjson del "$(jq .deletions <<<"$pr")" --argjson files "$(jq .changed_files <<<"$pr")" \
     --argjson humans "$humans" --argjson approved "$approved" --argjson changes "$changes" --argjson threads "$threads" \
-    --arg bot "$bot" --arg lstatus "$lstatus" --argjson surfaced "$surfaced" --argjson deg "$deg" --argjson deep "$DEEP" --arg url "$(jq -r .html_url <<<"$pr")" --argjson auto "$auto" \
+    --arg bot "$bot" --arg lstatus "$lstatus" --argjson surfaced "$surfaced" --argjson announced "$announced" --argjson deg "$deg" --argjson deep "$DEEP" --arg url "$(jq -r .html_url <<<"$pr")" --argjson auto "$auto" \
     --argjson req "$(jq -c '[.requested_reviewers[].login] + [.requested_teams[].slug | "@"+.]' <<<"$pr")" \
     --argjson prio "$prio_val" --argjson mine "$mine_cur" --argjson ac_eligible "$ac_eligible" --arg ac_reason "$ac_reason" \
     '{repo:$repo, pr:$pr, head:$head, src:$src, kind:$kind, author:$author, title:$title, updated:$upd, base:$base,
       lines:($add+$del), files:$files, humans:$humans, approved:$approved, changes_requested:$changes, threads:$threads,
-      bot:$bot, ledger:$lstatus, surfaced:$surfaced, degraded:$deg, deep:(($add+$del)>$deep), url:$url, requested:$req, auto:$auto,
+      bot:$bot, ledger:$lstatus, surfaced:$surfaced, announced:$announced, degraded:$deg, deep:(($add+$del)>$deep), url:$url, requested:$req, auto:$auto,
       auto_comment: {eligible:$ac_eligible, reason:$ac_reason},
       mine:$mine, prio:$prio}' >> "$OUT/candidates.jsonl"
 done < "$OUT/union.jsonl"
@@ -434,9 +442,9 @@ fi
 shown=$(jq --argjson m "$MAXROWS" '.[:$m] | length' "$OUT/queue.json"); cand=$(jq length "$OUT/queue.json")
 newc=$(jq --argjson m "$MAXROWS" '[.[:$m][] | select((.surfaced|not) and .kind!="done")] | length' "$OUT/queue.json")
 # hidden_new: unseen rows past max_rows (only when the rows that need the user and the unseen ones fill every slot), `done`
-# rows aside; hidden_needs: surfaced rows that need the user past max_rows (the first group alone exceeded max_rows)
+# rows aside and rows an earlier brief already announced (`announced`: a hidden row wakes a tick once; marking cannot clear it); hidden_needs: surfaced rows that need the user past max_rows (the first group alone exceeded max_rows)
 hiddenneeds=$(jq --argjson m "$MAXROWS" "$NEED_DEF"' [.[$m:][] | select(need and .surfaced)] | length' "$OUT/queue.json")
-hiddennew=$(jq --argjson m "$MAXROWS" '[.[$m:][] | select((.surfaced|not) and .kind!="done")] | length' "$OUT/queue.json")
+hiddennew=$(jq --argjson m "$MAXROWS" '[.[$m:][] | select((.surfaced|not) and (.announced|not) and .kind!="done")] | length' "$OUT/queue.json")
 autoc=$(jq --argjson m "$MAXROWS" '[.[:$m][] | select(.auto.eligible // false)] | length' "$OUT/queue.json")
 autocmt=$(jq --argjson m "$MAXROWS" '[.[:$m][] | select(.auto_comment.eligible // false)] | length' "$OUT/queue.json")
 # pending_auto: C-eligible rows (they hold a max_per_tick slot, so they are always shown unless max_per_tick > max_rows —

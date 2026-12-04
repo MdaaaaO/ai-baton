@@ -6,7 +6,8 @@ Loaded from `SKILL.md` § Answer. The rules below are the code's rules: a change
 
 ## NO-OP
 
-The summary says `new=0`, `hidden_new=0` and `pending_auto=0`: the whole output is the single word `NO-OP`, no table and no trailer,
+The tick is NO-OP when the summary says `new=0`, `hidden_new=0` and `pending_auto=0` (this section is the one home of the
+rule; `hidden_new` counts only unseen rows past `max_rows` that no earlier brief announced, § Template 4). The whole output is the single word `NO-OP`, no table and no trailer,
 and `printed.json` is `[]`, so `--mark` marks nothing. A sweep error does not change the word; `pr-scan.sh` exits 1
 on it, and the Monitor path turns that exit into its own `PR SCAN ERRORS` line (`SKILL.md` § `--monitor`: for a session that is awake anyway).
 
@@ -24,13 +25,17 @@ Real markdown, no code fence, so the terminal draws the tables. Nothing before t
    row-state step failed, so `errors` is not 0) goes in **New — not started** with State `?`. A blank line follows each.
 3. The rows are the shown rows `.[:max_rows]` of `queue.json`; the sections group them, they never re-rank which rows
    made the cut. These are the printed rows, written to `printed.json`.
-4. With `hidden_new` above 0 in the summary (unseen rows `max_rows` cut), the line `+<n> more new rows beyond
-   max_rows` follows the sections; with `hidden_needs` above 0 (rows already surfaced that need the user and `max_rows`
-   cut), so does `+<n> more rows that need you beyond max_rows`. `pr-scan.sh` fills the `max_rows` slots in this order,
-   each group in rank order: unseen rows that need the user (a follow-up, a hold or an uncertain post, a prio 1 to 3
+4. With `hidden_new` above 0 in the summary (unseen rows `max_rows` cut), the line `+<n> more unseen, not shown: <links>`
+   follows the sections, naming those rows; with `hidden_needs` above 0 (rows already surfaced that need the user and
+   `max_rows` cut), so does `+<n> more rows that need you beyond max_rows`. `pr-scan.sh` fills the `max_rows` slots in this
+   order, each group in rank order: unseen rows that need the user (a follow-up, a hold or an uncertain post, a prio 1 to 3
    row), surfaced rows that need the user, other unseen rows, other surfaced rows; only a first group longer than
    `max_rows` cuts a row that needs the user, and the two counters then name every hidden row of that kind. A hidden row
-   is never printed, so never marked. `hidden_needs` alone is not a reason to print: the rows were surfaced already.
+   is never printed in a table, so never marked `surfaced`. A hidden unseen row wakes the tick once: `brief.py` writes the
+   rows the line names to `announced.json`, and `--mark` / `--mark-only` record each as an `announced` ledger row. An
+   announced row is still unseen (it takes a slot when one frees, then shows as new and is marked `surfaced`), but
+   `hidden_new` no longer counts it, so a later tick whose hidden unseen rows are all announced is NO-OP, and a new
+   hidden unseen row wakes once more. `hidden_needs` alone is not a reason to print: the rows were surfaced already.
 5. Trailing lines: `**Auto** (<auto_mode>) · …`, `**AUTO-COMMENT** (<auto_comment_mode>) · …`, then
    `**Errors** · …` only when `errors.txt` has lines, then `**Next** · …`, then the `MARK` trailer. `--brief --mark`
    has marked the run already and prints no trailer.

@@ -69,7 +69,7 @@ class UnseenRowsAreShownFirst(unittest.TestCase):
                   for n in held]
         self.state.joinpath("ledger.jsonl").write_text("\n".join(lines) + "\n")
 
-    def sweep(self, nums, max_rows: int, sweep_nums=()):
+    def run_scan(self, nums, max_rows: int, sweep_nums=(), *args):
         self.config(max_rows, bool(sweep_nums))
         env = {k: v for k, v in os.environ.items() if k not in ("CONTEXT_ROOT", "PR_REVIEW_HOME", "PR_SCAN_OUT")}
         env.update(PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", CONTEXT_ROOT=str(self.tmp / "ws" / ".context"),
@@ -84,7 +84,21 @@ class UnseenRowsAreShownFirst(unittest.TestCase):
         # the 9th PR is a team request with our earlier review on another head: a re_review, prio 2
         env[f"STUB_REVIEWS_{RE_REVIEW_PR}"] = json.dumps([{"user": {"login": ME}, "state": "COMMENTED", "body": "",
                                                            "commit_id": "f" * 40, "id": 1}])
-        r = subprocess.run(["bash", str(PR_SCAN), "--quiet"], env=env, capture_output=True, text=True, timeout=90)
+        return subprocess.run(["bash", str(PR_SCAN), *(args or ("--quiet",))], env=env, capture_output=True, text=True,
+                              timeout=90)
+
+    def ledger(self) -> list:
+        p = self.state / "ledger.jsonl"
+        return [json.loads(ln) for ln in p.read_text().splitlines() if ln.strip()] if p.exists() else []
+
+    def tick(self, nums, max_rows: int, sweep_nums=()):
+        """One `/loop` tick: `--brief --mark`; returns (stdout, summary line)."""
+        r = self.run_scan(nums, max_rows, sweep_nums, "--brief", "--mark")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout, next(ln for ln in r.stderr.splitlines() if ln.startswith("summary: "))
+
+    def sweep(self, nums, max_rows: int, sweep_nums=()):
+        r = self.run_scan(nums, max_rows, sweep_nums)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         run = (self.out / "latest").resolve()
         return json.loads((run / "queue.json").read_text()), (run / "summary.txt").read_text()
@@ -143,6 +157,38 @@ class UnseenRowsAreShownFirst(unittest.TestCase):
         self.assertEqual(len(queue), 8)
         self.assertTrue(all(r["surfaced"] for r in queue[:3]))
         self.assertIn(" new=0 hidden_new=0 hidden_needs=5 ", summary)
+
+    # --- a hidden unseen row wakes a tick once (the bot's finding 1 on PR 875) ---
+
+    def test_a_hidden_unseen_row_wakes_one_tick_and_a_second_hidden_row_wakes_one_more(self):
+        # two surfaced direct rows (they need the user) fill both slots; the unseen sweep row 301 is cut.
+        # Fails at 9b66806, where hidden_new stays 1 on every tick and each tick reprints the brief.
+        self.surface((101, 102))
+        out, summary = self.tick((101, 102), 2, (301,))
+        self.assertIn(" hidden_new=1 ", summary)
+        self.assertRegex(out, r"\n\+1 more unseen, not shown: \[widgets#301\]\(")
+        self.assertEqual([(x["pr"], x["status"]) for x in self.ledger() if x["pr"] == 301], [(301, "announced")])
+        out, summary = self.tick((101, 102), 2, (301,))   # same input: the row was announced, so a NO-OP
+        self.assertEqual(out, "NO-OP\n")
+        self.assertIn(" hidden_new=0 ", summary)
+        out, summary = self.tick((101, 102), 2, (301, 302))   # a new hidden unseen row wakes once more
+        self.assertIn(" hidden_new=1 ", summary)
+        self.assertRegex(out, r"\+1 more unseen, not shown: \[widgets#302\]\(")
+        self.assertNotIn("301", out.split("**Auto**")[0].split("more unseen")[1])
+        self.assertEqual(sorted(x["pr"] for x in self.ledger() if x["status"] == "announced"), [301, 302])
+        out, _ = self.tick((101, 102), 2, (301, 302))
+        self.assertEqual(out, "NO-OP\n")
+
+    def test_an_announced_row_is_shown_as_new_when_a_slot_frees_and_is_then_seen(self):
+        self.surface((101, 102))
+        self.tick((101, 102), 2, (301,))
+        out, summary = self.tick((101, 102), 3, (301,))   # max_rows 3: a slot frees
+        self.assertIn(" new=1 hidden_new=0 ", summary)
+        self.assertRegex(out, r"\| \[#301\]\(")
+        self.assertNotIn("more unseen", out)
+        self.assertEqual([x["status"] for x in self.ledger() if x["pr"] == 301], ["announced", "surfaced"])
+        out, _ = self.tick((101, 102), 3, (301,))   # seen now
+        self.assertEqual(out, "NO-OP\n")
 
 
 if __name__ == "__main__":

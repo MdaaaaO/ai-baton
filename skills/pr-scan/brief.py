@@ -4,12 +4,15 @@
 Renders the pr-scan brief from one finished run dir, so no model turns it into markdown. Reads
 `<dir>/queue.json` (rows with `.section` / `.state_label` from row-state.py), `<dir>/summary.txt` (the
 sweep's `summary:` line) and `<dir>/errors.txt`; prints the brief, or the single word `NO-OP` when the
-summary says `new=0`, `hidden_new=0` and `pending_auto=0`. The layout is `reference/answer-format.md` § Template; its column
+summary says `new=0`, `hidden_new=0` and `pending_auto=0` (`hidden_new` leaves out the unseen rows an earlier
+brief announced). The layout is `reference/answer-format.md` § Template; its column
 rules are the functions below.
 
-Writes two files beside `queue.json`:
-  brief.md      what was printed (the Monitor's wake line points at it)
-  printed.json  the rows the tables printed, `[]` on NO-OP: the only rows `--mark` / `--mark-only` record
+Writes three files beside `queue.json`:
+  brief.md       what was printed (the Monitor's wake line points at it)
+  printed.json   the rows the tables printed, `[]` on NO-OP: the only rows `--mark` / `--mark-only` record as `surfaced`
+  announced.json the hidden unseen rows the "more unseen" line names, `[]` when none: `--mark` / `--mark-only` record them
+                 as `announced` (still unseen, so they take a slot when one frees)
 
 `--no-trailer` drops the `MARK` line (pr-scan.sh `--brief --mark` has marked the run itself). `--now`
 pins the header time (tests); default is the current UTC time. `--names` is the profile's
@@ -217,12 +220,18 @@ def auto_comment_line(shown: list, summary: dict) -> str:
     return head + (f"none shown · {pending} pending" if pending else "none")
 
 
+def hidden_unseen(queue: list, max_rows: int) -> list:
+    """The rows past max_rows that are unseen, not `done` and not announced yet: the ones the "more unseen" line names."""
+    return [r for r in queue[max_rows:]
+            if not r.get("surfaced") and not r.get("announced") and r.get("kind") != "done"]
+
+
 def render(queue: list, summary: dict, errors: list, names: dict, max_rows: int, now: str,
-           out_dir: str, trailer: bool, owner_teams: list = ()) -> tuple[str, list]:
-    """Returns (text, printed rows). NO-OP prints no row."""
+           out_dir: str, trailer: bool, owner_teams: list = ()) -> tuple[str, list, list]:
+    """Returns (text, printed rows, announced rows). NO-OP prints and announces no row."""
     if num(summary, "new") == 0 and num(summary, "hidden_new") == 0 and num(summary, "pending_auto") == 0:
         # hidden_needs alone never wakes: those rows were surfaced before, and marking the printed rows cannot clear it
-        return "NO-OP", []
+        return "NO-OP", [], []
     shown = queue[:max_rows]
     by_section = {s: [] for s in SECTIONS}
     for r in shown:
@@ -243,8 +252,9 @@ def render(queue: list, summary: dict, errors: list, names: dict, max_rows: int,
             out.append("none")
         out.append("")
     hidden = num(summary, "hidden_new")
+    announced = hidden_unseen(queue, max_rows) if hidden else []
     if hidden:
-        out.append(f"+{hidden} more new rows beyond max_rows")
+        out.append(f"+{hidden} more unseen, not shown" + (": " + ", ".join(link(r) for r in announced) if announced else ""))
     if num(summary, "hidden_needs"):
         out.append(f"+{num(summary, 'hidden_needs')} more rows that need you beyond max_rows")
     out.append(auto_line(shown, summary))
@@ -255,7 +265,7 @@ def render(queue: list, summary: dict, errors: list, names: dict, max_rows: int,
     out.append(f"**Next** · `/pr-review <org>/<repo> <pr>` for the row you pick · errors {num(summary, 'errors')}")
     if trailer:
         out.append(MARK.format(out=out_dir))
-    return "\n".join(out), printed
+    return "\n".join(out), printed, announced
 
 
 def main(argv=None) -> int:
@@ -293,10 +303,11 @@ def main(argv=None) -> int:
         teams = []
     teams = [t for t in teams if isinstance(t, str)] if isinstance(teams, list) else []
     now = a.now or _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%d %H:%M")
-    text, printed = render(queue, summary, errors, names, a.max_rows, now, str(run), not a.no_trailer, teams)
+    text, printed, announced = render(queue, summary, errors, names, a.max_rows, now, str(run), not a.no_trailer, teams)
     try:
         (run / "brief.md").write_text(text + "\n")
         (run / "printed.json").write_text(json.dumps(printed))
+        (run / "announced.json").write_text(json.dumps(announced))
     except OSError as e:
         print(f"brief.py: cannot write the brief into {run}: {e}", file=sys.stderr)
         return 2

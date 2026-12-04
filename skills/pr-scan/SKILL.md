@@ -34,7 +34,7 @@ bash $BATON/skills/pr-scan/pr-scan.sh --brief --mark <arguments>
 
 The sweep keeps each candidate's fetched inputs in `enrich-cache.json` in the pr-review state dir, keyed by PR and `updatedAt`. An unchanged PR skips its pull and reviews calls. Four cases still call `gh`: a trivial-PR (A) row re-runs its trivial check; so does a direct/team row that failed only on transient reasons (CI, unresolved threads, a human changes-request) or that has no cached result (first seen as a sweep row); and a row you already reviewed on this head, or with your open thread, re-reads its threads. `--no-cache` forces a full enrichment.
 
-Decide **NO-OP vs brief**: if it prints `NO-OP` and exits 0 (the summary says `new=0` **and** `pending_auto=0`), answer with the single word `NO-OP` and nothing else. Then by exit code:
+Decide **NO-OP vs brief**: if it prints `NO-OP` and exits 0 (the summary says `new=0` **and** `pending_auto=0`, with `hidden_new=0`: `reference/answer-format.md` § NO-OP holds the rule), answer with the single word `NO-OP` and nothing else. Then by exit code:
 
 - `NO-OP` with exit 1: a `gh` call failed, and a failed call is not an empty queue. Run `head -20 <run>/errors.txt`
   (`out=` in the stderr summary line) and tell the user in one line.
@@ -116,7 +116,8 @@ summary goes to stderr and the run dir also holds `brief.md` and `printed.json`.
   review-request time), so the cap defers the newest.
 - `--limit N` caps how many candidates get *enriched* (up to 3 per-candidate `gh` calls; a cache hit makes fewer but still takes a slot); it is not a cap on rows shown
   or counted as new. `max_rows` in `config.json` trims the table (`.[:$m]` in `queue.json`: the shown rows in prio
-  order, then the rows cut off; a `C`-eligible row that holds a `max_per_tick` slot is among the shown rows whatever
+  order, then the rows cut off; which rows make the cut is the slot order of `reference/answer-format.md` § Template 4,
+  rows that need you before other rows and unseen before surfaced, not prio order alone; a `C`-eligible row that holds a `max_per_tick` slot is among the shown rows whatever
   `auto_comment.prios` holds, unless more slot holders than `max_rows` exist — the cut ones still count in
   `pending_auto`).
 - Exits: 0 clean; 1 a `gh` call failed after its retry (`errors=<n>`; `retries=` counts calls that needed the second

@@ -144,8 +144,20 @@ class BriefRendersTheDocumentedTemplate(unittest.TestCase):
         r = self.render(fixture_rows(), summary)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotEqual(r.stdout, "NO-OP\n")
-        self.assertIn("\n+3 more new rows beyond max_rows\n", r.stdout)
-        self.assertNotIn("more new rows beyond", self.render(fixture_rows(), FIXTURE_SUMMARY).stdout)
+        self.assertIn("\n+3 more unseen, not shown: [widgets#50](", r.stdout)
+        self.assertEqual([x["pr"] for x in json.loads((self.run_dir / "announced.json").read_text())], [50])
+        self.assertNotIn("more unseen", self.render(fixture_rows(), FIXTURE_SUMMARY).stdout)
+
+    def test_an_announced_hidden_row_is_not_named_again_and_a_noop_announces_nothing(self):
+        rows = fixture_rows()
+        rows[4]["announced"] = True
+        summary = FIXTURE_SUMMARY.replace(" new=2 ", " new=2 hidden_new=0 ")
+        r = self.render(rows, summary)
+        self.assertNotIn("more unseen", r.stdout)
+        self.assertEqual(json.loads((self.run_dir / "announced.json").read_text()), [])
+        r = self.render(rows, summary.replace(" new=2 ", " new=0 ").replace(" pending_auto=1 ", " pending_auto=0 "))
+        self.assertEqual(r.stdout, "NO-OP\n")
+        self.assertEqual(json.loads((self.run_dir / "announced.json").read_text()), [])
 
     def test_every_row_of_the_worked_example_is_within_95_columns(self):
         # DW-4 (#867): link targets left out. Fails on origin/main, whose first row is 173 wide.
@@ -343,9 +355,10 @@ class BriefAndMarkThroughASweep(unittest.TestCase):
         return subprocess.run(["bash", str(PR_SCAN), *args], env=self.env(fail_brief), capture_output=True, text=True,
                               timeout=90)
 
-    def ledger(self) -> list[dict]:
+    def ledger(self, status: str = "") -> list[dict]:
         p = self.state / "ledger.jsonl"
-        return [json.loads(ln) for ln in p.read_text().splitlines() if ln.strip()] if p.exists() else []
+        rows = [json.loads(ln) for ln in p.read_text().splitlines() if ln.strip()] if p.exists() else []
+        return [x for x in rows if x["status"] == status] if status else rows
 
     def latest(self) -> Path:
         return (self.out / "latest").resolve()
@@ -366,12 +379,13 @@ class BriefAndMarkThroughASweep(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         printed = json.loads((self.latest() / "printed.json").read_text())
         self.assertEqual(len(printed), 2)
-        shown_in_text = sorted(int(n) for n in re.findall(r"\[(?:widgets)?#(\d+)\]", r.stdout.split("**Auto**")[0]))
-        marked = sorted(x["pr"] for x in self.ledger())
+        shown_in_text = sorted(int(n) for n in re.findall(r"\[(?:widgets)?#(\d+)\]", r.stdout.split("more unseen")[0]))
+        marked = sorted(x["pr"] for x in self.ledger("surfaced"))
+        self.assertEqual([x["pr"] for x in self.ledger("announced")], [101])   # the cut row: named, not seen
         self.assertEqual(marked, sorted(x["pr"] for x in printed))
         self.assertEqual(marked, shown_in_text)
         self.assertEqual(len(set(self.PRS) - set(marked)), 1)
-        self.assertTrue(all(x["status"] == "surfaced" for x in self.ledger()), self.ledger())
+        self.assertEqual(sorted(x["status"] for x in self.ledger()), ["announced", "surfaced", "surfaced"])
         self.assertNotIn("MARK —", r.stdout)   # marked already: no trailer to run
 
     def test_noop_after_the_printed_rows_were_marked_and_noop_marks_nothing(self):
@@ -397,7 +411,7 @@ class BriefAndMarkThroughASweep(unittest.TestCase):
         (run / "printed.json").write_text(json.dumps(json.loads((run / "printed.json").read_text())[:1]))
         m = self.scan("--mark-only", "--run", str(run), "--quiet")
         self.assertEqual(m.returncode, 0, m.stdout + m.stderr)
-        self.assertEqual(len(self.ledger()), 1)
+        self.assertEqual(len(self.ledger("surfaced")), 1)
 
     def test_mark_without_brief_is_a_usage_error(self):
         r = self.scan("--mark")
@@ -457,11 +471,12 @@ class BriefAndMarkThroughASweep(unittest.TestCase):
         self.assertRegex(lines[0], r"^PR QUEUE: 2 new · pending_auto=0 · errors=0 — read the brief: cat '.+/brief\.md'$")
         brief = Path(re.search(r"cat '(.+)'", lines[0]).group(1))
         self.assertTrue(brief.read_text().startswith("**PR QUEUE**"))
-        self.assertEqual(len(self.ledger()), 2)   # the loop marked the run after announcing it
+        self.assertEqual(len(self.ledger("surfaced")), 2)   # the loop marked the run after announcing it
+        self.assertEqual(len(self.ledger("announced")), 1)   # the cut row, named once
         r = self.monitor()   # #863: the cut row was never seen, so it is shown first next tick, not hidden for good
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertRegex(r.stdout, r"^PR QUEUE: 1 new · ")
-        self.assertEqual(len(self.ledger()), 3)
+        self.assertEqual(len(self.ledger("surfaced")), 3)
         r = self.monitor()   # every row is marked now: NO-OP, silence
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout, "")
