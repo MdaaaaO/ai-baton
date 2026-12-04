@@ -56,7 +56,8 @@ rows=$(cat); rows=$(printf '%s\n' "$rows" | LC_ALL=C sed '/^[[:space:]]*$/d')
 # Validate and WRITE THE SAME THING: what is appended is jq's re-serialised object (`jq -c .`), never the raw
 # line, so a reader (`jq -sc .` in pr-scan.sh, row-state.py) never meets a line this writer accepted and it
 # cannot parse. Refused with exit 1, nothing written: a BOM, bytes that are not UTF-8, a `nan`/`Infinity`
-# number, an array or scalar, two values on one line (`{"a":1} {"b":2}`, `7 {...}`, `{"a":1}{"b":2}`).
+# number, an array or scalar, two values on one line (`{"a":1} {"b":2}`, `7 {...}`, `{"a":1}{"b":2}`), an object without a
+# non-empty `repo`, a numeric `pr` and a non-empty `head` (`{}` included).
 bom=$(printf '\357\273\277')
 n=0; out=""
 while IFS= read -r line; do
@@ -67,6 +68,11 @@ while IFS= read -r line; do
   if [ -z "$why" ]; then
     # slurp: a line holding two values is no single row; a number jq reads as nan or infinite is no JSON
     canon=$(jq -c -s 'if length==1 and (.[0]|type=="object") and ([.[0]|..|numbers|select(isnan or isinfinite)]|length==0) then .[0] else error("no") end' 2>/dev/null <<<"$line") || why="is not a single JSON object"
+  fi
+  if [ -z "$why" ]; then
+    # a row a reader cannot place (row-state.py fails the whole sweep on it) is refused here, at the writer
+    jq -e '(.repo|type=="string" and length>0) and (.pr|type=="number") and (.head|type=="string" and length>0)' >/dev/null 2>&1 <<<"$canon" \
+      || why="lacks a non-empty repo, a numeric pr or a non-empty head"
   fi
   if [ -n "$why" ]; then
     echo "ledger-append: stdin line $n $why: $(printf '%s' "$line" | head -c 160)" >&2

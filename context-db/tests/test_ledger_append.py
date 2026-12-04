@@ -24,6 +24,9 @@ LEDGER_APPEND = KIT / "skills" / "pr-review" / "scripts" / "ledger-append.sh"
 PORTABLE = KIT / "skills" / "_lib" / "portable.sh"
 
 
+ROW = '{"repo":"o/r","pr":5,"head":"abc"}'
+
+
 def run(ledger: Path, stdin: str, env: dict | None = None, args: list[str] | None = None):
     full_env = {**os.environ}
     if env:
@@ -118,7 +121,7 @@ class LedgerAppend(unittest.TestCase):
     def test_missing_ledger_directory_exits_4_at_once_and_names_it(self):
         missing = self.tmp / "no-such-dir"
         t0 = time.time()
-        r = run(missing / "ledger.jsonl", '{"a":1}\n', env={"LEDGER_APPEND_TIMEOUT": "10"})
+        r = run(missing / "ledger.jsonl", ROW + "\n", env={"LEDGER_APPEND_TIMEOUT": "10"})
         self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
         self.assertLess(time.time() - t0, 2)
         self.assertIn(str(missing), r.stderr)
@@ -127,7 +130,7 @@ class LedgerAppend(unittest.TestCase):
     def test_missing_lock_directory_exits_4_at_once(self):
         missing = self.tmp / "no-lock-dir"
         t0 = time.time()
-        r = run(self.ledger, '{"a":1}\n', args=["--lock", str(missing / ".l")])
+        r = run(self.ledger, ROW + "\n", args=["--lock", str(missing / ".l")])
         self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
         self.assertLess(time.time() - t0, 2)
         self.assertIn(str(missing), r.stderr)
@@ -139,7 +142,7 @@ class LedgerAppend(unittest.TestCase):
         ro.chmod(0o500)
         self.addCleanup(ro.chmod, 0o700)
         t0 = time.time()
-        r = run(ro / "ledger.jsonl", '{"a":1}\n')
+        r = run(ro / "ledger.jsonl", ROW + "\n")
         self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
         self.assertLess(time.time() - t0, 2)
         self.assertIn(str(ro), r.stderr)
@@ -167,9 +170,9 @@ class LedgerAppend(unittest.TestCase):
                 self.assertEqual(self.ledger.read_bytes(), before)
 
     def test_what_is_appended_is_the_re_serialised_object(self):
-        r = run(self.ledger, '{ "a" : 1 }\r\n')
+        r = run(self.ledger, '{ "repo" : "o/r", "pr" : 5, "head" : "abc" }\r\n')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.ledger.read_bytes(), b'{"a":1}\n')
+        self.assertEqual(self.ledger.read_bytes(), ROW.encode() + b"\n")
 
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root ignores file modes")
     @unittest.skipUnless(shutil.which("flock"), "the lock-file open only exists on the flock backend")
@@ -178,7 +181,7 @@ class LedgerAppend(unittest.TestCase):
         lock.write_text("")
         lock.chmod(0o444)
         t0 = time.time()
-        r = run(self.ledger, '{"a":1}\n', env={"LEDGER_APPEND_TIMEOUT": "10"})
+        r = run(self.ledger, ROW + "\n", env={"LEDGER_APPEND_TIMEOUT": "10"})
         self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
         self.assertLess(time.time() - t0, 2)
         self.assertIn(str(lock), r.stderr)
@@ -190,14 +193,28 @@ class LedgerAppend(unittest.TestCase):
         ro.mkdir()
         ro.chmod(0o500)
         self.addCleanup(ro.chmod, 0o700)
-        r = run(self.ledger, '{"a":1}\n', args=["--lock", str(ro / ".l")])
+        r = run(self.ledger, ROW + "\n", args=["--lock", str(ro / ".l")])
         self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
         self.assertIn(str(ro), r.stderr)
 
-    def test_a_single_object_including_empty_still_appends(self):
-        r = run(self.ledger, '{}\n{"a":1}\n')
+    def test_a_row_with_repo_pr_and_head_appends_with_extra_keys(self):
+        r = run(self.ledger, ROW + "\n" + '{"repo":"o/r","pr":6,"head":"d","status":"held","ts":"t"}\n')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.rows(), [{}, {"a": 1}])
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_a_row_a_reader_cannot_place_is_refused_and_the_ledger_stays_byte_identical(self):
+        self.ledger.write_bytes(ROW.encode() + b"\n")
+        before = self.ledger.read_bytes()
+        cases = {"empty object": "{}", "no repo": '{"pr":5,"head":"abc"}', "no pr": '{"repo":"o/r","head":"abc"}',
+                 "no head": '{"repo":"o/r","pr":5,"status":"held"}', "empty head": '{"repo":"o/r","pr":5,"head":""}',
+                 "empty repo": '{"repo":"","pr":5,"head":"abc"}', "pr a string": '{"repo":"o/r","pr":"5","head":"abc"}',
+                 "head null": '{"repo":"o/r","pr":5,"head":null}'}
+        for name, line in cases.items():
+            with self.subTest(case=name):
+                r = run(self.ledger, line + "\n")
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("repo", r.stderr)
+                self.assertEqual(self.ledger.read_bytes(), before)
 
     def test_cannot_acquire_the_lock_within_the_timeout_writes_nothing(self):
         lock = self.tmp / ".ledger.lock"
