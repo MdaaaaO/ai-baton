@@ -180,6 +180,6 @@
   "submitted_retention_days": 14,
   "walk": {
     "auto_dive": "none",
-    "_auto_dive_note": "none (default) | warn (before the walk, one deep-dive child per STOP and WARN finding, in parallel; the walk shows the re-graded v2 cards) | all (NITs too). The --dive-all flag means warn."
+    "_auto_dive_note": "none (default) | warn | all. What each does: skills/pr-review/reference/walk.md § 5b."
   }
 }

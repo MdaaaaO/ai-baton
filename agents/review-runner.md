@@ -152,8 +152,10 @@ lookup (step 2) is tracker enrichment, not a repo read.
    posted body is empty when every finding is anchored, an inline comment is at most ~350 chars, a NIT only per rule 9,
    nothing a bot already raised.
    In `follow_up` and `replies_only` mode also write `$CTX/replies.draft.json`:
-   `{"threads":[{"thread_id","location","author_said","proposed_reply","can_resolve"}]}`, from `threads.json`
-   and `review-writing.md` § Replies. `author_said` is at most 3 lines; `can_resolve` is true only for a thread we opened.
+   `{"threads":[{"thread_id","location","role","last_said","proposed_reply","can_resolve"}]}`, from `threads.json`
+   and `review-writing.md` § Replies, one per unresolved thread whose last comment is not ours (an `again` case excepted).
+   `role` is who wrote the last comment: `author` (the PR author), `bot` (`github.bots`) or `reviewer` (any other
+   human); `last_said` is that comment, at most 3 lines; `can_resolve` is true only for a thread we opened.
    Also `$CTX/traps.json` (`[{trap, result: hit|n/a|unverified}]`), `$CTX/ff.json` if any, and `$CTX/sheet.json`
    `{repo, pr, head, recommend, needs, unverified_traps, demoted}` — repo/pr/head copied from `manifest.json`,
    `unverified_traps` = the list of trap names with result `unverified`; `demoted` = the list of lens claims you made body questions (the gate counts each list, a bare number also reads; both must be empty); the unattended approve gate refuses a stale or missing sheet.
@@ -182,7 +184,7 @@ CTX: <absolute path>
 NEEDS nothing | datalake reauth (findings #…) | gh reauth (a live `gh` read hit an auth failure) | <one line>   ← a missing env fact instead: `NEEDS <system>.<kind> <name>`
 (kit-wide form, no colon — one spelling, docs/env-facts.md § Environment facts)
 IMPACT: <n> consumers (<kind:name owner …>) · <what changes, how many rows/values> | none found | not assessed (<why>)
-T<n> · <location> · <one line>   ← one row per thread, only in follow_up / replies_only (the rows of replies.draft.json)
+T<n> · <location> · <one line>   ← one row per drafted thread, only in follow_up / replies_only (the rows of replies.draft.json)
 WBD: covered | gap <question>[, <question>] | not assessed (diagram-plan failed — <reason>)
 NOTE: ≤ 5 lines the walk needs (stacked base, human approval already present, prior-review ledger summary in follow_up mode, FF count)
 ```

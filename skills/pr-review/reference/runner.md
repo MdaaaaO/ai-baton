@@ -96,7 +96,9 @@ exception) is stated once, in `$BATON/agents/review-runner.md` § Contract — r
 The user picks **Deep dive** → spawn a one-question child (`model: opus`, `general-purpose`) with the
 `$CTX` path and the exact question; it reads whatever it needs (`diff.patch`, `git show`, SQL) and
 returns ≤ 10 lines with evidence named. The main session re-presents the item as `vN` in the next batch.
-The runner itself is not re-used for deep dives — it has returned and its context is gone.
+Under `--dive-all` (`walk.md` § 5b) there is no user question: each child gets "does #n hold as written:
+re-grade STOP/WARN/NIT/withdrawn, evidence named, refuting check run", and the main session writes the result into
+`triage.json`. The runner itself is not re-used for deep dives — it has returned and its context is gone.
 
 ## `--auto` (trivial PRs flagged `A` by pr-scan)
 

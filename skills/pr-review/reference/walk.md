@@ -42,12 +42,14 @@ in the body only on an interactive APPROVE under thread resolution, `review-writ
   **Re-present the item as `vN` in the next batch** with its severity re-graded (up, down, or withdrawn). A deep
   dive can also be the user's question about the code itself; send it the same way, the re-presented item then
   says what changed (nothing is fine).
-- **`--dive-all`** (or config `walk.auto_dive`: `none` default · `warn` · `all`; the flag means `warn`): before the
-  first `AskUserQuestion`, spawn one deep-dive child per STOP and WARN finding (per NIT too when `all`) in
-  parallel, in one turn, with the recipe of `runner.md` § Deep dives during the walk. Write each re-graded
-  result into `triage.json`, then walk only the `vN` cards (header `"#<n> v2 <sev>"`) with the re-grade stated in
-  the question; a withdrawn finding is listed once in the overview, not asked. **Deep dive** stays an option for a
-  second pass. Without the flag or the key the walk is unchanged.
+- **`--dive-all`** (or `walk.auto_dive` in `.context/state/pr-review/config.json`: `none` default · `warn` · `all`;
+  the flag means `warn`): before the first `AskUserQuestion`, spawn one deep-dive child per STOP and WARN finding
+  (per NIT too when `all`) in parallel, in one turn, with the recipe of `runner.md` § Deep dives during the walk.
+  Write each re-graded result into `triage.json` and print the 5a overview after the dives return. Then walk
+  every finding in sheet order: a dived one as its `vN` card (header `"#<n> v2 <sev>"`) with the re-grade stated
+  in the question, the rest as v1; a finding a dive withdrew is one card with **Skip (Recommended)** first, never
+  dropped unasked. **Deep dive** stays an option for a second pass. Both apply only to an interactive walk:
+  `--post` skips the dives too. Without the flag or the key the walk is unchanged.
 - Any answer in the free-text row = a rewrite or a redirect. Rewrite, re-present as `vN` in the next batch, never post an
   unseen rewrite. A redirect ("ask the author" — in Slack only where `systems.slack` / "open a ticket") leaves the
   loop and lands in `FF` (fast follows) at the end.
@@ -59,9 +61,10 @@ in the body only on an interactive APPROVE under thread resolution, `review-writ
   § Body allows it (empty, one decision line, or the unanchored findings; no overview, no verdict paragraph, no numbered findings, no FF pointers), and the recommended event with its reason per `scope.md`
   § Event recommendation.
 - options: the recommended event first, flagged `(Recommended)`, then the other two of **COMMENT** ·
-  **REQUEST_CHANGES** · **APPROVE**. Each description states its consequence: COMMENT posts the findings and
-  blocks nothing; REQUEST_CHANGES posts them and blocks the merge until you re-review; APPROVE posts them and
-  clears the PR for merge. APPROVE / REQUEST_CHANGES are never inferred (`scope.md`). A free-text answer is an
+  **REQUEST_CHANGES** · **APPROVE**. Each description states its consequence: the choice posts nothing, it goes to the § 6
+  Submit / Abort preview. COMMENT as a comment, blocks nothing; REQUEST_CHANGES as a change request, blocks the
+  merge where reviews are required until re-reviewed or dismissed; APPROVE as an approval, counts toward required
+  reviews while other gates still apply. APPROVE / REQUEST_CHANGES are never inferred (`scope.md`). A free-text answer is an
   edit of the body: redraft, show it, ask 5c again.
 - `--post` (or "review and post") skips 5b/5c **only** for a COMMENT with no STOP finding; the overview is still
   printed.
@@ -93,11 +96,11 @@ decision — attribution text only costs the reader) and the marker `<!-- pr-rev
 
 ## 7. Thread replies (follow_up / replies_only)
 
-The runner wrote `$CTX/replies.draft.json` (`{"threads":[{"thread_id","location","author_said","proposed_reply",
-"can_resolve"}]}`, the `T<n>` rows of its return); read that file, never `threads.json` (the never-open rule of
+The runner wrote `$CTX/replies.draft.json` (shape: `agents/review-runner.md` step 6; the `T<n>` rows of its
+return); read that file, never `threads.json` (the never-open rule of
 `runner.md`). With `threads_complete: false` (the runner's `NOTE:` says so) reply to nothing and resolve nothing.
 Otherwise run the **same loop as 5b**, 4 threads per `AskUserQuestion`:
-- `header`: `"T<n> <role>"`, `<role>` the fixed word `author` or `bot` (never a login: the limit is 12 characters); `question`: thread location + what the author said (quoted, ≤ 3 lines), blank line,
+- `header`: `"T<n> <role>"`, `<role>` is the draft's `role` (`author`, `bot` or `reviewer`; never a login: the limit is 12 characters); `question`: thread location + what `last_said` quotes (≤ 3 lines), blank line,
   `Proposed reply:` in quotes, blank line, `Reply?`.
 - options: **Reply (Recommended)** · **Reply + resolve** (only offered where `can_resolve` is true and the point is
   settled — otherwise omit it) · **Deep dive** · **Skip**. A free-text answer = rewrite → `vN` next batch.

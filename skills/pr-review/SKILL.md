@@ -41,8 +41,8 @@ steps 1–4 in-session, only in a session that exists for this one review.
 ## 5. Walk every finding with the user *(main session)*
 
 Print the 5a overview from `$CTX/triage.json` (STOP → WARN → NIT), then one `AskUserQuestion` per 4 findings —
-Post · Deep dive · Body only · Skip; free text = rewrite, re-presented as `vN`. `--dive-all` (or
-`walk.auto_dive`) first sends every STOP and WARN finding to a deep-dive child in parallel and walks the re-graded `v2` cards. Write the decisions into
+Post · Deep dive · Body only · Skip; free text = rewrite, re-presented as `vN`. `--dive-all` /
+`walk.auto_dive`: deep dives before the walk, `reference/walk.md` § 5b. Write the decisions into
 `triage.json` after every batch; never post mid-loop. Close with one question on the event and the full body
 draft. Template, options and rules: `reference/walk.md` § 5.
 
