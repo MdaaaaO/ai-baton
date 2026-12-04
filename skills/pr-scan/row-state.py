@@ -20,6 +20,11 @@ Precedence (first match wins), per row:
       -> needs_you (post uncertain): the review may have landed while the list lags, so no auto path
       posts again; the interactive walk checks GitHub (the submit-review.sh header). With our review listed
       (`done`/`follow_up` above) the rules above already won.
+  5d. a `post_failed` ledger entry on this head (submit-review.sh exit 6: GitHub rejected the POST with a 4xx, nothing
+      landed), nothing posted on it -> needs_you (post failed): a rejected request needs a person to fix it, so no
+      unattended path tries the head again (it would be rejected the same way every tick). A retry is not blocked:
+      submit-review.sh never reads this row, so a corrected request posts, and its posted row (or our review listed on
+      the head) wins over this one; a new head starts clean.
   6. an older-head review, or kind == re_review           -> follow-up (auto|manual policy)
   7. otherwise                                            -> new (auto|manual policy)
 
@@ -147,6 +152,8 @@ def derive_state(row, ledger_rows):
         return "needs_you", SECTION_NEEDS_YOU, "needs you (STOP)"
     if any(e.get("status") == "uncertain" for e in cur) and not posted_cur:
         return "uncertain", SECTION_NEEDS_YOU, "needs you (post uncertain)"
+    if any(e.get("status") == "post_failed" for e in cur) and not posted_cur:
+        return "post_failed", SECTION_NEEDS_YOU, "needs you (post failed)"
     if any(e.get("status") == "clean_pending" for e in cur) and not posted_cur:
         return "clean_pending", SECTION_NEW, "approve pending checks (retry gate)"
 

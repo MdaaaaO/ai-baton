@@ -2,7 +2,7 @@
 name: pr-scan
 description: "Review-queue sweep: direct and team requests, then open PRs minus bots, drafts and seen heads. A script renders the <=8-row brief or NO-OP in one call, no fork; hand a row to `pr-review`. Use when sweeping the queue, often armed with `/loop 2h /pr-scan` (`--monitor`, `--fork` options)."
 metadata:
-  version: "37"
+  version: "38"
   updated: "2026-12-03"
   reviewed: "2026-12-03"
   facts: "github.display_names"
@@ -139,7 +139,7 @@ alone is not done — its head leaves only through the `auto_commented` row of t
 `STATE` = `.state_label` from `queue.json` (`row-state.py`, no `gh` call): the row's state and the brief section it
 renders in. A ledger `clean_pending` on the head (the `approve_on_clean` gate refused only for checks still running)
 shows as `approve pending checks (retry gate)` in New: the session runs the gate again, no new runner
-(`pr-review/reference/runner.md` step 2; the gate's semantics are the `submit-review.sh` header). A ledger `uncertain` on the head with no review of ours listed (a submit that ended in exit 7) shows as `needs you (post uncertain)`, is never `C`-eligible (reason `uncertain`) and is not pending auto work; the `submit-review.sh` header says how it is settled.
+(`pr-review/reference/runner.md` step 2; the gate's semantics are the `submit-review.sh` header). A ledger `uncertain` on the head with no review of ours listed (a submit that ended in exit 7) shows as `needs you (post uncertain)`, is never `C`-eligible (reason `uncertain`) and is not pending auto work; the `submit-review.sh` header says how it is settled. A ledger `post_failed` on the head with no review of ours listed (exit 6: GitHub rejected the POST, the row holds the gh `rc` and the error) shows as `needs you (post failed)`, is neither `A`- nor `C`-eligible (reason `post failed`) and is not pending auto work: a person fixes the request, and a review posted on the head then wins. A `held` head is not `A`-eligible either (reason `held on this head`). Each status binds its own head only.
 
 ## Answer
 
