@@ -429,6 +429,34 @@ class CoverageGate(PostBase):
                 self.assertIn("--auto refuses the APPROVE", r.stderr)
                 self.assertIn(needle, r.stderr)
                 self.assertEqual(self.gh_calls(), [], "the coverage read is local: no gh call before it refuses")
+        for kw, needle in ((dict(coverage={"unreadable": None}), "coverage.unreadable is not a list"),
+                           (dict(coverage={"unreadable": "big.sql"}), "coverage.unreadable is not a list")):
+            with self.subTest(needle=needle, cov=kw):  # an unreadable record of an unknown shape fails closed
+                self.bundle(**kw)
+                self.assertEqual(self.preview("--auto").returncode, 8)
+                r = self.gate()
+                self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+                self.assertIn(needle, r.stderr)
+                self.config()
+        self.bundle()
+        bj = json.loads((self.ctx / "bundle.json").read_text())
+        (self.ctx / "bundle.json").write_text(json.dumps({k: v for k, v in bj.items() if k != "coverage"}))
+        for flags in (("--auto",), None):  # no coverage record (an older fetch-context.sh) fails closed on both paths
+            with self.subTest(no_coverage=flags):
+                r = self.preview(*flags) if flags else self.gate()
+                self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+                self.assertIn("bundle.json has no coverage record", r.stderr)
+                self.config()
+        for key, val in (("pr", PR + 1), ("head", "d" * 40), ("repo", "acme/other")):
+            with self.subTest(foreign=key):  # a bundle.json of another PR or head shows nothing about this one
+                (self.ctx / "bundle.json").write_text(json.dumps({**bj, "manifest": {**bj["manifest"], key: val}}))
+                r = self.preview("--auto")
+                self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+                self.assertIn("bundle.json is not this PR's bundle", r.stderr)
+                r = self.gate()
+                self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+                self.assertIn("bundle.json is not this PR's bundle", r.stderr)
+                self.config()
         for bad in (["big.sql"], [{"reason": "too large"}], [{"path": ""}], [None]):
             with self.subTest(unreadable=bad):  # an entry that names no path fails closed, on both paths
                 self.bundle(coverage={"unreadable": bad})
