@@ -58,7 +58,7 @@ Return the AUTO:/CTX:/NEEDS lines only.")
 |---|---|---|
 | `off` | the gate is not run; the row is an ordinary queue row | — |
 | `shadow` | nothing posted; tell the user one line "would approve <repo>#<n> — <body>" | `shadow_approve` (the row drops from later sweeps on that head) |
-| `live` | write `$CTX/request.json` `{"event":"APPROVE","body":<body>,"comments":[]}`, run `submit-review.sh preview … --auto`, then `submit … --confirm <digest> --auto` **without** an `AskUserQuestion`; tell the user one line with the review link | `auto_approved` (written by the script) |
+| `live` | write `$CTX/request.json` `{"event":"APPROVE","body":<body>,"comments":[]}`, run `submit-review.sh post … --auto` (preview and submit in one run, the head read again before the POST; `preview … --auto`, then `submit … --confirm <digest> --auto`, is valid too) **without** an `AskUserQuestion`; tell the user one line with the review link | `auto_approved` (written by the script) |
 
 A head with a ledger `uncertain` row (an exit 7 whose POST got no review id), `post_failed` rows that block it (row-state.py
 5d: one from an exit 6, or three transient ones) or a `held` row (a person's hold) is never an `A` row: pr-scan reports `.auto.eligible` false with the reason "post
@@ -67,7 +67,7 @@ head". A row on an older head blocks nothing. What
 each submit exit means: the code table in the `submit-review.sh` header.
 
 `submit-review.sh --auto` re-runs `trivial-check.py --head <sha>` and refuses unless the gate still passes on that
-exact head and `auto_approve.mode == live`. It also refuses (exit 2) an inline comment, a body over 3 lines or 300 characters, or attribution wording; handle that exit as `AUTO: fallback`. In `shadow`, append
+exact head and `auto_approve.mode == live`. It also refuses (exit 2) an inline comment, a body over 3 lines or 300 characters, or attribution wording, and refuses (exit 8, before any `gh` read) a bundle that cannot show every touched file (no `bundle.json` coverage record, `files_complete` not true, or a non-empty `coverage.unreadable`); handle either exit as `AUTO: fallback`. In `shadow`, append
 `{"repo","pr","head","status":"shadow_approve"|"shadow_fallback","ts","reason"}` by piping the row to
 `bash $BATON/skills/pr-review/scripts/ledger-append.sh "${PR_REVIEW_HOME:-$(python3 $BATON/context-db/bin/kit_profile.py context)/state/pr-review}/ledger.jsonl"` (its header lists the exits).
 

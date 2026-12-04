@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# submit-review.sh preview|submit --repo O/R --pr N --head SHA --request FILE [--confirm DIGEST] [--auto] [--auto-comment [--triage FILE]] [--list-waits "S1 S2 S3"]
+# submit-review.sh preview|submit|post --repo O/R --pr N --head SHA --request FILE [--confirm DIGEST] [--auto] [--auto-comment [--triage FILE]] [--list-waits "S1 S2 S3"] · anchors (below)
 # request FILE: {"event":"COMMENT|APPROVE|REQUEST_CHANGES","body":"…","comments":[{"path":"…","line":N,"side":"RIGHT","body":"…"}]}
 # preview: validates and writes nothing (not even the ledger), injects the snapshot marker (no footer — owner decision 2026-09-19: attribution text only costs the reader), prints the exact payload and its digest:
 #          every inline comment in full (path:line [side], then each body line indented 6 spaces), and a warning for one over 350 characters.
@@ -46,11 +46,23 @@
 #          POST landed, the lock stays, the ledger row is written and the run reports it as submitted. No clock is compared.
 #          Every row after the POST goes through ledger-append.sh, the one writer; a POST answered with a review id writes the
 #          posted row (reviewed, auto_approved, auto_commented, auto_approved_clean, + a shadow row) BEFORE the verify read.
+# post:    preview and submit in one run, for --auto or --auto-comment only (exit 2 otherwise, and with --confirm): prints the
+#          preview, then submits that digest. Every check and gh read runs once (one clean gate per unattended post, #783),
+#          but the head, read again right before the POST;
+#          a refusal exits where preview would, and a clean_pending refusal is ledgered as submit's is. Caller: scripts/post.sh.
+# anchors: the anchor check against the bundle, no gh call, no workspace read: every comment path must have a
+#          DIR/<path>.patch (DIR is the bundle's diffs/; a path bundle.json lists with a null diff is noted, not checked) and each
+#          anchor must sit in a hunk of it, by the same rule as the live check below. Exit 0, or 2 with one error line.
 # every path refuses a body that says "Checked and fine" (exit 2). preview warns on a body over about 300 characters beside inline comments
 #          and on "Not checked" next to a CI phrase; --auto-comment refuses both (exit 2). --auto also refuses an inline comment, a body over
-#          3 lines or 300 characters, and attribution wording (exit 2). review-writing.md § Body is the rule.
+#          3 lines or 300 characters, and attribution wording (exit 2); an --auto-comment APPROVE refuses the same body (exit 2).
+#          review-writing.md § Body is the rule.
 # --auto:  the trivial-PR auto-approve path (or PR_REVIEW_AUTO=1). Refuses unless auto_approve.mode == "live" AND
 #          trivial-check.py --head <sha> says eligible on the exact head being approved. Ledger status auto_approved.
+#          It also refuses (exit 8, before any gh read) unless the bundle beside --request shows every touched file:
+#          bundle.json there, no symlink, one document whose manifest names this repo, PR and head, with a `coverage` record,
+#          coverage.files_complete true and coverage.unreadable empty (agents/auto-runner.md falls back on the same three);
+#          an unreadable entry that is not an object with a non-empty string path refuses too.
 # --auto-comment: the unattended auto-COMMENT path for direct review requests (or PR_REVIEW_AUTO_COMMENT=1).
 #          Refuses unless the request event is "COMMENT" (or "APPROVE" on a clean sheet, below; never
 #          REQUEST_CHANGES on this path), auto_comment.mode == "live", and the live PR author is not the user
@@ -67,6 +79,11 @@
 #              the runner files when the head moves), with recommend "APPROVE-if-user-agrees", needs "nothing",
 #              unverified_traps and demoted empty (lists, counted by length; a bare 0 also reads); traps.json holds
 #              no unverified row; the request has no inline comments;
+#            * the bundle beside the triage (local reads, no gh call): bundle.json as under --auto (this PR at this head,
+#              a coverage record, files_complete true); every coverage.unreadable path named in sheet.json's
+#              settled_unreadable list (the runner read it, agents/review-runner.md step 1; a sheet without the list
+#              settles nothing); no repo-rules/ row in skipped.tsv but `absent`; a touched root CLAUDE.md or AGENTS.md
+#              (not added) has its base/ copy (agents/review-runner.md step 2, the rule-file cap);
 #            * required checks: the base branch's required contexts (classic branch protection, rulesets via
 #              rules/branches/<base>, the branch summary) each a completed success check-run or success status on
 #              the head; a required check not reported yet refuses; skipped/neutral count as green only for checks
@@ -83,7 +100,8 @@
 #              requires N approvals and fewer than N are present (the block is the missing approval); any other
 #              blocked cannot be told apart from a signature/deployment/ruleset block, so it refuses and says so;
 #              unknown (GitHub still computing) refuses too.
-#          The head is re-read right before the POST (moved -> exit 3, unreadable -> exit 10, nothing posted) and the review is pinned to it
+#          The head is re-read right before the POST (moved -> exit 3, unreadable -> exit 10, nothing posted; `post` does
+#          this before every POST, a COMMENT or an --auto APPROVE too) and the review is pinned to it
 #          via commit_id. Any miss refuses (exit 8) with one line naming every reason. A refusal only because required
 #          checks are still running (nothing red, no other reason; mergeable_state unstable or blocked meanwhile counts
 #          as the same cause) is ledgered clean_pending for the head, once per head, by `submit ... --confirm
@@ -106,6 +124,49 @@
 #          a symlink), and GitHub's live file list, read before anything posts, must hold every exempted path, else
 #          exit 2 and nothing posts. --auto and --auto-comment take the same exemption: it rests on the live list.
 set -uo pipefail
+# anchor_errors PATCHMAP-JSON REQUEST: one `; `-joined line naming every inline anchor outside its file's patch ({path: patch}; a
+# path with a null patch is not checked). The one copy of the anchor rule: the live check below and `anchors` (post.sh) call it.
+anchor_errors(){ jq -r --argjson pm "$1" '
+  def hunks($p; $side): [$p | scan("(?m)^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@")
+    | if $side == "LEFT" then [(.[0]|tonumber), ((.[1] // "1")|tonumber)] else [(.[2]|tonumber), ((.[3] // "1")|tonumber)] end]
+    | to_entries | map({i: .key, a: .value[0], n: .value[1]});
+  def hix($n; $h): first($h[] | select($n >= .a and $n < (.a + .n)) | .i) // null;
+  [.comments | to_entries[] | .key as $i | .value as $c | ($pm[$c.path]) as $p | select($p != null)
+    | ($c.side // "RIGHT") as $s | ($c.start_side // "RIGHT") as $ss
+    | hix($c.line; hunks($p; $s)) as $e
+    | (if $c.start_line then hix($c.start_line; hunks($p; $ss)) else null end) as $b
+    | "comment \($i + 1) \($c.path):\($c.line)" as $at
+    | (if $e == null then "\($at) [\($s)] (line) is outside the patch" else empty end),
+      (if $c.start_line then
+         (if $b == null then "\($at) start_line \($c.start_line) [\($ss)] is outside the patch"
+          elif $e != null and $b != $e then "\($at) range \($c.start_line)-\($c.line) crosses hunks"
+          else empty end)
+       else empty end)] | join("; ")' "$2"; }
+# anchors: post.sh's local check against the bundle, no gh call and no workspace read (the header, `anchors`)
+if [ "${1:-}" = anchors ]; then
+  shift; req=""; dd=""
+  while [ $# -gt 0 ]; do case $1 in
+    --request) [ $# -ge 2 ] || { echo "usage: submit-review.sh anchors --request FILE --diffs DIR" >&2; exit 2; }; req=$2; shift 2;;
+    --diffs) [ $# -ge 2 ] || { echo "usage: submit-review.sh anchors --request FILE --diffs DIR" >&2; exit 2; }; dd=$2; shift 2;;
+    *) echo "usage: submit-review.sh anchors --request FILE --diffs DIR" >&2; exit 2;; esac; done
+  [ -f "$req" ] && [ -d "$dd" ] && [ ! -L "$dd" ] || { echo "usage: submit-review.sh anchors --request FILE --diffs DIR (a request file and the bundle's diffs/ directory)" >&2; exit 2; }
+  jq -e '.comments|type=="array" and all(.[]; (.path|type=="string") and (.line|type=="number"))' "$req" >/dev/null 2>&1 \
+    || { echo "error: request shape invalid (comments[{path,line,…}])" >&2; exit 2; }
+  bj="$(dirname "$dd")/bundle.json"; pm='{}'; miss=""
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    case "/$p/" in */../*|*/./*|//*) miss+="${miss:+; }$p: not a path inside the diff"; continue;; esac
+    f="$dd/$p.patch"
+    if [ -f "$f" ] && [ ! -L "$f" ]; then pm=$(jq -c --arg p "$p" --rawfile t "$f" '. + {($p): $t}' <<<"$pm") || exit 2
+    elif [ ! -L "$f" ] && [ -f "$bj" ] && [ "$(jq -r --arg p "$p" 'any(.files[]?; .filename == $p and .diff == null)' "$bj" 2>/dev/null)" = true ]; then
+      pm=$(jq -c --arg p "$p" '. + {($p): null}' <<<"$pm"); echo "note: anchors not checked, the bundle has no patch for: $p" >&2
+    else miss+="${miss:+; }$p: no diffs/$p.patch, the path is not in the PR's diff"; fi
+  done < <(jq -r '[.comments[].path] | unique | .[]' "$req")
+  bad=$(anchor_errors "$pm" "$req") || bad="the anchor check could not read the request"
+  bad="${miss}${miss:+${bad:+; }}${bad}"
+  [ -z "$bad" ] || { echo "error: inline anchor not in the bundle's diffs/ (a path with no patch there, a line or start_line outside a hunk on its own side, or a range whose two ends sit in different hunks): $(printf '%s' "$bad" | tr -d '\000-\037\177')" >&2; exit 2; }
+  exit 0
+fi
 KIT="$(cd "$(dirname "$0")/../../.." && pwd)"
 # shellcheck source=../../_lib/portable.sh
 . "$KIT/skills/_lib/portable.sh"  # claim_owner — the digest lock below needs exclusive create, not a plain `mkdir`
@@ -128,12 +189,17 @@ APPROVE_CLEAN=$(jq -r '.auto_comment.approve_on_clean // "off" | if type=="objec
 PEND_H=$(jq -r '.auto_comment.approve_pending_hours | if type=="number" and . > 0 then . else 6 end' "$ROOT/config.json")
 TRIVIAL=$(dirname "$0")/trivial-check.py
 mkdir -p "$ROOT/.submitted"; find "$ROOT/.submitted" -mindepth 1 -maxdepth 1 -type d -mtime +"$RET" -exec rm -rf {} + 2>/dev/null
-usage(){ echo "usage: submit-review.sh preview|submit --repo O/R --pr N --head SHA --request FILE [--confirm DIGEST] [--auto] [--auto-comment [--triage FILE]] [--list-waits \"S1 S2 S3\"]" >&2; exit 2; }
+usage(){ echo "usage: submit-review.sh preview|submit|post --repo O/R --pr N --head SHA --request FILE [--confirm DIGEST] [--auto] [--auto-comment [--triage FILE]] [--list-waits \"S1 S2 S3\"]" >&2; exit 2; }
 cmd=${1:-}; shift || usage; repo=""; pr=""; head=""; req=""; triage=""; confirm=""; list_waits="2 4 8"; auto=${PR_REVIEW_AUTO:-0}; autoc=${PR_REVIEW_AUTO_COMMENT:-0}
 while [ $# -gt 0 ]; do case $1 in
   --repo) repo=$2; shift 2;; --pr) pr=$2; shift 2;; --head) head=$2; shift 2;; --request) req=$2; shift 2;; --confirm) confirm=$2; shift 2;; --auto) auto=1; shift;; --auto-comment) autoc=1; shift;; --triage) triage=$2; shift 2;; --list-waits) [ $# -ge 2 ] || usage; list_waits=$2; shift 2;; *) usage;; esac; done
 [ "$auto" = 1 ] && [ "$autoc" = 1 ] && { echo "error: --auto and --auto-comment are mutually exclusive" >&2; exit 2; }
-[ "$cmd" = preview ] || [ "$cmd" = submit ] || usage
+[ "$cmd" = preview ] || [ "$cmd" = submit ] || [ "$cmd" = post ] || usage
+# post = preview + submit in one run, the gate read once (DW-5 of #783): only an unattended path (no person reads a preview there)
+if [ "$cmd" = post ]; then
+  [ "$auto" = 1 ] || [ "$autoc" = 1 ] || { echo "error: post is for --auto or --auto-comment only; a person previews, then submits with --confirm" >&2; exit 2; }
+  [ -z "$confirm" ] || { echo "error: post computes its own digest; --confirm is for submit" >&2; exit 2; }
+fi
 [ -n "$repo" ] && [ -n "$pr" ] && [ -n "$head" ] && [ -f "$req" ] || usage
 LIST_WAITS=$list_waits
 for w in $LIST_WAITS; do [[ "$w" =~ ^[0-9]+$ ]] || { echo "error: --list-waits must be non-negative integers (seconds) separated by spaces, got '$LIST_WAITS'" >&2; exit 2; }; done
@@ -209,16 +275,61 @@ elif [ $lrc -eq 2 ] && [ -n "$lout" ] && [ ! -s "$lerr" ]; then
 else echo "error: the outbound lint did not check the request (exit $lrc): $(cat "$lerr")" >&2; rm -f "$lerr"; exit 2
 fi
 rm -f "$lerr"
-if [ "$auto" = 1 ]; then
-  [ "$(jq -r .event "$req")" = "APPROVE" ] || { echo "error: --auto is only for APPROVE" >&2; exit 2; }
-  # the trivial-PR approve is a scope line only (review-writing.md § Body; agents/auto-runner.md): no inline comment,
-  # a body of at most 3 lines and 300 characters, and no attribution wording (auto-approved, AI-generated, by a bot; the user owns the approval)
-  autobad=$(jq -r '[ (if (.comments|length) > 0 then "an inline comment" else empty end),
+# coverage_why DIR RULES: fills why[] when the bundle in DIR cannot back an unattended APPROVE. Read from the local bundle
+# only, no gh call. The bundle is this PR's at --head: bundle.json one JSON document, no symlink, its manifest naming this
+# repo, PR and head. Refused: no coverage record, files_complete not true, a coverage.unreadable path, an unreadable entry
+# that is not an object with a non-empty string path (fail closed). rules=1 (the approve_on_clean gate) also needs sheet.json's settled_unreadable list (absent: refused) and lets an unreadable path
+# through when the list names it; it refuses a repo-rules/ row in skipped.tsv other than `absent`, and a touched root
+# CLAUDE.md or AGENTS.md (not added) with no base/ copy.
+coverage_why(){
+  local dir=$1 rules=$2 bj v unr st sk
+  bj="$dir/bundle.json"
+  if [ ! -f "$bj" ] || [ -L "$bj" ]; then why+=("no bundle.json beside the request (the bundle's coverage record)"); return; fi
+  if ! jq -se --arg r "$repo" --arg n "$pr" --arg h "$head" 'length == 1 and (.[0] | type == "object" and .manifest.repo == $r and (.manifest.pr|tostring) == $n and .manifest.head == $h)' "$bj" >/dev/null 2>&1; then
+    why+=("bundle.json is not this PR's bundle at ${head:0:9}"); return; fi
+  v=$(jq -r '.coverage | if type != "object" then "missing" elif .files_complete != true then "incomplete" elif (.unreadable|type) != "array" then "unknown" else "ok" end' "$bj")
+  case $v in
+    missing) why+=("bundle.json has no coverage record (an older fetch-context.sh)"); return ;;
+    incomplete) why+=("coverage.files_complete is not true ($(jq -r '.coverage.unlisted // "?"' "$bj") changed files not listed)") ;;
+    unknown) why+=("coverage.unreadable is not a list") ;;
+  esac
+  # an entry the gate cannot name a path for (a bare string, no path, an empty one) is not read as "nothing unreadable"
+  v=$(jq -r '[.coverage.unreadable[]? | select(type != "object" or (.path | type) != "string" or .path == "")] | length' "$bj" 2>/dev/null) || v=1
+  [ "$v" = 0 ] || why+=("coverage.unreadable has $v entr$( [ "$v" = 1 ] && echo y || echo ies) that name no path (each must be {path, reason})")
+  unr=$(jq -r '[.coverage.unreadable[]? | objects | .path | strings | select(. != "")] | unique | .[]' "$bj")
+  if [ "$rules" = 1 ]; then  # the list is required even when nothing is unreadable: an older runner's sheet fails closed
+    st="$dir/sheet.json"
+    if ! jq -e '.settled_unreadable | type == "array" and all(.[]; type == "string")' "$st" >/dev/null 2>&1; then
+      why+=("sheet.json has no settled_unreadable list (an older runner's sheet): rerun the runner")
+    elif [ -n "$unr" ]; then unr=$(jq -rn --slurpfile s "$st" --arg u "$unr" '$u | split("\n") | map(select(. != "" and (IN($s[0].settled_unreadable[]) | not))) | .[]'); fi
+  fi
+  [ -z "$unr" ] || why+=("unreadable file(s) no one read: $(paste -s -d, - <<<"$unr" | sed 's/,/, /g')")
+  [ "$rules" = 1 ] || return 0
+  sk="$dir/skipped.tsv"
+  if [ ! -f "$sk" ] || [ -L "$sk" ]; then why+=("no skipped.tsv in the bundle (the rule-file rows)"); return; fi
+  v=$(awk -F'\t' '$1 ~ /^repo-rules\// && $2 !~ /^absent/ {printf "%s%s (%s)", sep, $1, $2; sep=", "}' "$sk")
+  [ -z "$v" ] || why+=("rule file(s) not read: $v")
+  v=$(jq -r '[.files[]? | select(.status != "added" and ((.filename | IN("CLAUDE.md","AGENTS.md")) or ((.previous_filename // "") | IN("CLAUDE.md","AGENTS.md")))) | .base] | unique | .[]' "$bj" \
+    | while IFS= read -r b; do [ -f "$dir/$b" ] && [ ! -L "$dir/$b" ] || printf '%s\n' "$b"; done)
+  [ -z "$v" ] || why+=("touched rule file(s) with no baseline copy: $(paste -s -d, - <<<"$v" | sed 's/,/, /g')")
+}
+[ "$auto" = 1 ] && { [ "$(jq -r .event "$req")" = "APPROVE" ] || { echo "error: --auto is only for APPROVE" >&2; exit 2; }; }
+# an unattended APPROVE is a scope line only (review-writing.md § Body; agents/auto-runner.md): a body of at most 3 lines
+# and 300 characters, no attribution wording (auto-approved, AI-generated, by a bot; the user owns the approval), and under
+# --auto no inline comment (the approve_on_clean gate refuses those itself, exit 8). One check for --auto and for an
+# --auto-comment APPROVE (the body rule of #777).
+if [ "$auto" = 1 ] || { [ "$autoc" = 1 ] && [ "$(jq -r .event "$req")" = "APPROVE" ]; }; then
+  autobad=$(jq -r --arg auto "$auto" '[ (if $auto == "1" and (.comments|length) > 0 then "an inline comment" else empty end),
     (if (.body | rtrimstr("\n") | split("\n") | length) > 3 then "a body over 3 lines" else empty end),
     (if (.body|length) > 300 then "a body over 300 characters" else empty end),
     (if (.body | test("\\bauto[- ]?approv|\\b(auto|ai)[- ]generated|\\bby (a |the )?([a-z-]+ )?bot\\b|\\bbot[- ](approv|review)"; "i")) then "attribution wording (auto-approved, AI-generated, by a bot)" else empty end) ] | join(", ")' "$req")
-  [ -z "$autobad" ] || { echo "error: --auto refuses the request: $autobad — the trivial-PR approve is a scope line of at most 3 lines and 300 characters, no inline comment (review-writing.md § Body)" >&2; exit 2; }
+  [ -z "$autobad" ] || { echo "error: $( [ "$auto" = 1 ] && echo --auto || echo --auto-comment) refuses the APPROVE: $autobad — an unattended approve is a scope line of at most 3 lines and 300 characters$( [ "$auto" = 1 ] && echo ', no inline comment') (review-writing.md § Body)" >&2; exit 2; }
+fi
+if [ "$auto" = 1 ]; then
   [ "$AUTO_MODE" = live ] || { echo "error: auto_approve.mode is '$AUTO_MODE', not 'live' — refusing to auto-approve (shadow mode reports only)" >&2; exit 8; }
+  # coverage (#783): the bundle beside the request must show every touched file, the auto-runner's three fallback cases
+  why=(); coverage_why "$(dirname "$req")" 0
+  [ ${#why[@]} -eq 0 ] || { echo "error: --auto refuses the APPROVE on ${head:0:9}: $(printf '%s; ' ${why[@]+"${why[@]}"} | sed 's/; $//')" >&2; exit 8; }
 fi
 approve_clean=0; shadow_eval=0
 if [ "$autoc" = 1 ]; then
@@ -295,6 +406,8 @@ clean_gate(){ # fills why[] (refusals) and snote[] (shadow-only notes) for the c
   elif ! nu=$(jq 'if type=="array" then [.[] | select(.result=="unverified")] | length else error("not a list") end' "$traps" 2>/dev/null); then why+=("traps.json is not a trap list")
   else [ "$nu" = 0 ] || why+=("traps.json has $nu unverified trap(s)"); fi
   [ "$(jq -r '.comments|length' "$req")" = 0 ] || why+=("request carries inline comments")
+  # (a') the bundle beside the triage: every touched file read, or settled by the runner; the repo's rule files read
+  coverage_why "$dir" 1
   # (b) the live PR: not a draft, nothing unresolved, mergeable
   draft=$(jq -r '.draft // false' <<<"$live"); [ "$draft" = false ] || why+=("PR is a draft")
   ms=$(jq -r '.mergeable_state // "unknown"' <<<"$live"); base_ref=$(jq -r '.base.ref // ""' <<<"$live")
@@ -390,7 +503,7 @@ clean_gate(){ # fills why[] (refusals) and snote[] (shadow-only notes) for the c
 # so no new runner is needed); a permanent refusal falls back to a one-line COMMENT instead (the header above).
 only_pending(){
   [ ${#why[@]} -gt 0 ] && [ "${chk_red:-0}" = 0 ] || return 1
-  local w; for w in "${why[@]}"; do case "$w" in "checks not green: "*|"required checks not green: "*|"combined status pending"|"mergeable_state unstable while checks run"|"mergeable_state blocked while checks run") ;; *) return 1;; esac; done
+  local w; for w in ${why[@]+"${why[@]}"}; do case "$w" in "checks not green: "*|"required checks not green: "*|"combined status pending"|"mergeable_state unstable while checks run"|"mergeable_state blocked while checks run") ;; *) return 1;; esac; done
 }
 exp_why=""
 pending_expired(){ # true when the head's FIRST clean_pending row is older than PEND_H hours
@@ -412,14 +525,14 @@ shadow_verdict=""; shadow_pass=0; chk_red=0
 if [ "$approve_clean" = 1 ] || [ "$shadow_eval" = 1 ]; then
   # clean-sheet gate, re-read at call time on the exact head — the main session's decision is never trusted alone
   why=(); snote=(); chk_red=0; clean_gate
-  reasons=""; [ ${#why[@]} -gt 0 ] && { reasons=$(printf '%s; ' "${why[@]}"); reasons=${reasons%; }; }
+  reasons=""; [ ${#why[@]} -gt 0 ] && { reasons=$(printf '%s; ' ${why[@]+"${why[@]}"}); reasons=${reasons%; }; }
   if [ "$approve_clean" = 1 ]; then
     if [ -n "$reasons" ]; then
       if only_pending; then
         if pending_expired; then reasons="${exp_why:-checks still pending after ${PEND_H}h}; $reasons"   # permanent: the one-line COMMENT
         else
           # preview writes nothing; the submit line records the row (it refuses at this same gate before the --confirm check)
-          [ "$cmd" = submit ] && ledger_clean_pending
+          { [ "$cmd" = submit ] || [ "$cmd" = post ]; } && ledger_clean_pending
           echo "error: approve_on_clean gate refused on ${head:0:9} (clean_pending — checks still running, retried until ${PEND_H}h after the first refusal; submit records it): $reasons" >&2; exit 8
         fi
       fi
@@ -428,7 +541,7 @@ if [ "$approve_clean" = 1 ] || [ "$shadow_eval" = 1 ]; then
     echo "note: approve_on_clean gate passed on ${head:0:9} (clean sheet on this head, required checks green, dismiss stale reviews on, nothing unresolved, author is not the user)" >&2
   else
     if [ -z "$reasons" ]; then shadow_pass=1; shadow_verdict="would approve (clean)"; else shadow_verdict="would refuse: $reasons"; fi
-    [ ${#snote[@]} -gt 0 ] && shadow_verdict="$shadow_verdict ($(printf '%s; ' "${snote[@]}" | sed 's/; $//'))"
+    [ ${#snote[@]} -gt 0 ] && shadow_verdict="$shadow_verdict ($(printf '%s; ' ${snote[@]+"${snote[@]}"} | sed 's/; $//'))"
     echo "note: approve_on_clean shadow on ${head:0:9}: $shadow_verdict" >&2
   fi
 fi
@@ -446,22 +559,7 @@ fi
 # LEFT in a `-a,b` range. A file the listing gives no patch for (binary, too large) cannot be checked: noted, not refused
 # (GitHub's own 422 stays the backstop and posts nothing).
 patchmap=$(jq -sc 'add // [] | map({key: .filename, value: .patch}) | from_entries' <<<"$files_raw") || { echo "error: PR file list is not JSON" >&2; exit 10; }
-badanchors=$(jq -r --argjson pm "$patchmap" '
-  def hunks($p; $side): [$p | scan("(?m)^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@")
-    | if $side == "LEFT" then [(.[0]|tonumber), ((.[1] // "1")|tonumber)] else [(.[2]|tonumber), ((.[3] // "1")|tonumber)] end]
-    | to_entries | map({i: .key, a: .value[0], n: .value[1]});
-  def hix($n; $h): first($h[] | select($n >= .a and $n < (.a + .n)) | .i) // null;
-  [.comments | to_entries[] | .key as $i | .value as $c | ($pm[$c.path]) as $p | select($p != null)
-    | ($c.side // "RIGHT") as $s | ($c.start_side // "RIGHT") as $ss
-    | hix($c.line; hunks($p; $s)) as $e
-    | (if $c.start_line then hix($c.start_line; hunks($p; $ss)) else null end) as $b
-    | "comment \($i + 1) \($c.path):\($c.line)" as $at
-    | (if $e == null then "\($at) [\($s)] (line) is outside the patch" else empty end),
-      (if $c.start_line then
-         (if $b == null then "\($at) start_line \($c.start_line) [\($ss)] is outside the patch"
-          elif $e != null and $b != $e then "\($at) range \($c.start_line)-\($c.line) crosses hunks"
-          else empty end)
-       else empty end)] | join("; ")' "$req")
+badanchors=$(anchor_errors "$patchmap" "$req")
 [ -z "$badanchors" ] || { echo "error: inline anchor outside the file's patch (a line or start_line not inside a hunk on its own side of the diff, or a range whose two ends sit in different hunks; the order of a same-side range is the shape check's: GitHub would reject the whole review): $badanchors" >&2; exit 2; }
 nopatch=$(jq -r --argjson pm "$patchmap" '[.comments[].path | select($pm[.] == null)] | unique | join(", ")' "$req")
 
@@ -473,7 +571,7 @@ payload=$(jq -c --arg m "$marker" --arg f "$FOOTER" --arg h "$head" '
   | {commit_id: $h, event, body, comments}' "$req")
 digest=$(printf '%s' "$payload" | sha256sum | cut -c1-64)
 
-if [ "$cmd" = preview ]; then
+if [ "$cmd" = preview ] || [ "$cmd" = post ]; then
   echo "== review preview for $repo#$pr @ ${head:0:9} (base ${base:0:9})"
   # body rule (review-writing.md § Body): the body is empty or one line when inline comments carry the findings
   [ -z "$bodywarn" ] || echo "warning: $bodywarn — review-writing.md § Body" >&2
@@ -505,14 +603,15 @@ if [ "$cmd" = preview ]; then
   [ -z "$escaped" ] || echo "$escaped"
   echo "digest: $digest"
   [ "$shadow_eval" = 1 ] && echo "note: approve_on_clean is shadow — submit posts this COMMENT, then ledgers the gate's verdict: $shadow_verdict"
-  echo "submit with: submit-review.sh submit --repo $repo --pr $pr --head $head --request $req --confirm $digest"
-  exit 0
+  [ "$cmd" = post ] && confirm=$digest   # post: the digest just printed is the one submitted, in this run, on the gate above
+  [ "$cmd" = post ] || { echo "submit with: submit-review.sh submit --repo $repo --pr $pr --head $head --request $req --confirm $digest"; exit 0; }
 fi
 
 # 4. submit
 [ "$confirm" = "$digest" ] || { echo "error: --confirm does not match current digest $digest (request or head changed since preview)" >&2; exit 4; }
-if [ "$approve_clean" = 1 ]; then
-  # narrow the gate→POST race: re-read the head right before the POST (the payload pins commit_id to it too)
+if [ "$approve_clean" = 1 ] || [ "$cmd" = post ]; then
+  # narrow the gate→POST race: re-read the head right before the POST (the payload pins commit_id to it too). Every
+  # `post` run does it (COMMENT, --auto APPROVE, clean APPROVE): one run has no second process whose start re-reads it
   now_head=$(gh api "repos/$repo/pulls/$pr" 2>/dev/null | jq -er '.head.sha | strings' 2>/dev/null) \
     || { echo "error: cannot re-read the head of $repo#$pr before the POST; nothing posted" >&2; exit 10; }
   [ "$now_head" = "$head" ] || { echo "error: head moved ${head:0:9} -> ${now_head:0:9} between the gate and the POST; nothing posted" >&2; exit 3; }

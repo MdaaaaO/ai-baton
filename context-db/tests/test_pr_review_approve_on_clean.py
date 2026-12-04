@@ -78,7 +78,9 @@ PROTECTION = {"required_status_checks": {"strict": False, "contexts": ["lint"], 
 THREADS = {"data": {"repository": {"pullRequest": {"reviewThreads": {
     "pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [{"isResolved": True}]}}}}}
 SHEET = {"repo": REPO, "pr": 9, "head": HEAD, "recommend": "APPROVE-if-user-agrees", "needs": "nothing",
-         "unverified_traps": 0, "demoted": 0}
+         "unverified_traps": 0, "demoted": 0, "settled_unreadable": []}
+BUNDLE = {"manifest": {"repo": REPO, "pr": 9, "head": HEAD}, "files": [],
+          "coverage": {"files_listed": 1, "changed_files": 1, "files_complete": True, "unlisted": 0, "unreadable": [], "no_content": []}}
 LIST_SHEET = {**SHEET, "unverified_traps": [], "demoted": []}
 TRAPS = [{"trap": "timezone", "result": "n/a"}]
 FINDING = {"n": 1, "sev": "NIT", "class": "style", "path": "a.py", "line": 3, "side": "RIGHT",
@@ -149,12 +151,18 @@ class ApproveOnClean(unittest.TestCase):
         return str(p)
 
     def run_cmd(self, cmd, env, event="APPROVE", findings=None, comments=None, triage=True, sheet=None,
-                traps=None, extra=()):
+                traps=None, extra=(), bundle=None, skipped=""):
         req = self.tmp / "req.json"
         req.write_text(json.dumps({"event": event, "body": "Checked: nothing to flag.", "comments": comments or []}))
         args = ["bash", str(SUBMIT), cmd, "--repo", REPO, "--pr", PR, "--head", HEAD, "--request", str(req), "--auto-comment"]
         self.put("sheet.json", SHEET if sheet is None else sheet)
         self.put("traps.json", TRAPS if traps is None else traps)
+        self.put("bundle.json", BUNDLE if bundle is None else bundle)  # the coverage record the gate reads beside the triage (#783)
+        sk = self.ctx / "skipped.tsv"
+        if skipped is None:  # no rule-file rows at all: the gate must fail closed (#783)
+            sk.unlink(missing_ok=True)
+        else:
+            sk.write_text(skipped)
         if triage:
             args += ["--triage", self.put("triage.json", findings if findings is not None else [])]
         args += list(extra)
@@ -182,6 +190,36 @@ class ApproveOnClean(unittest.TestCase):
         r = self.run_cmd("preview", env, **kw)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("approve_on_clean gate passed", r.stderr)
+
+    # --- the coverage twins of the fixture: the same clean sheet, one unread case each (#783) ---
+
+    def cov(self, **kw):
+        return {**BUNDLE, "coverage": {**BUNDLE["coverage"], **kw}}
+
+    def test_the_clean_sheet_with_unread_files_never_approves_unattended(self):
+        self.config("live")
+        unr = {"path": "img.png", "reason": "no-patch"}
+        cases = (
+            ("no bundle.json", dict(bundle=UNSET), "no bundle.json beside the request"),
+            ("files_complete false", dict(bundle=self.cov(files_complete=False, unlisted=2)), "files_complete is not true"),
+            ("unreadable not settled", dict(bundle=self.cov(unreadable=[unr])), "img.png"),
+            ("sheet without the key", dict(sheet={k: v for k, v in SHEET.items() if k != "settled_unreadable"}),
+             "no settled_unreadable list"),
+            ("unread rule file", dict(skipped="repo-rules/CLAUDE.md\tsize: 900 bytes > bundle_blob_max_kb=1\n"),
+             "rule file(s) not read"),
+            ("no skipped.tsv", dict(skipped=None), "no skipped.tsv in the bundle"),
+        )
+        for name, kw, needle in cases:
+            with self.subTest(name):
+                r = self.submit(self.env(), **kw)
+                self.assertRefused(r, needle)
+
+    def test_an_unreadable_path_the_runner_settled_still_approves(self):
+        self.config("live")
+        unr = {"path": "img.png", "reason": "no-patch"}
+        r = self.submit(self.env(), bundle=self.cov(unreadable=[unr]), sheet={**SHEET, "settled_unreadable": ["img.png"]})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(self.post.read_text())["event"], "APPROVE")
 
     # --- accept ---
 

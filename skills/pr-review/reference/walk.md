@@ -22,10 +22,12 @@ RECOMMEND: COMMENT | REQUEST_CHANGES | APPROVE-if-user-agrees
 The `bot:` field is the `github.review_bot` verdict (omit it when that key is empty). An environment gate whose
 `systems.<x>` flag is false gets its one `<System> enrichment: n/a in this environment` line — never an improvised
 substitute. Order: STOP → WARN → NIT, file order within a severity. PR and tracker keys as clickable links
-(`tracker.url_template`); numbers in the table, not prose. The runner has already written the sheet to
-`$CTX/triage.json` (`[{n, sev, class, path, line, side, finding, evidence, comment, decision:null}]`) — print the
-overview from that file, never from the diff. The loop survives a compaction only if the decisions land in that
-file after every batch. A PR a human already approved with green checks gets a lighter touch (drop nits per the NIT floor;
+(`tracker.url_template`); numbers in the table, not prose. On first display print the block the runner returned,
+verbatim (`runner.md` § What comes back). The runner has already written the sheet to
+`$CTX/triage.json` (`[{n, sev, class, path, line, side, finding, evidence, comment, decision:null}]`), never read the diff.
+After a compaction the returned block is gone: rebuild the header from `manifest.json` (repo, pr, head, mode, author,
+title, sizes; the PR linked through `pr_meta.html_url`) and `sheet.json` (`lenses`, `wbd`, `note`, `recommend`), the
+table from `triage.json`. The loop survives a compaction only if the decisions land in that file after every batch. A PR a human already approved with green checks gets a lighter touch (drop nits per the NIT floor;
 in the body only on an interactive APPROVE under thread resolution, `review-writing.md` § Body rule 10).
 
 **5b. The loop** — `AskUserQuestion`, 4 findings per call, sheet order:
@@ -55,6 +57,11 @@ in the body only on an interactive APPROVE under thread resolution, `review-writ
   loop and lands in `FF` (fast follows) at the end.
 - After **each** batch: write the decisions into `$CTX/triage.json`, then ask the next batch in the same turn.
   Never post mid-loop — a GitHub review is one atomic POST (step 6).
+- **The decision schema** (each finding of `triage.json`): `decision` is `post | body | skip | ff | null`. `post` = the
+  inline comment as shown; `body` = Body only (one softened line in the 5c body draft, no anchor); `skip` = dropped; `ff`
+  = a redirect, recorded in `walk.json` `ff_redirects`; `null` = not walked yet, or a deep dive still pending. A rewrite
+  overwrites `comment` and raises an integer `v` (absent = 1, the `vN` of the header); a deep-dive answer goes in
+  `deep_dive` (its at most 10 lines, as printed). `post.sh --interactive` refuses a finding still `null`.
 
 **5c. Close the loop** — one last `AskUserQuestion`:
 - `question`: the counts (posted / body-only / skipped / deep-dived), the **body draft** in full, as `review-writing.md`
@@ -66,8 +73,13 @@ in the body only on an interactive APPROVE under thread resolution, `review-writ
   merge where reviews are required until re-reviewed or dismissed; APPROVE as an approval, counts toward required
   reviews while other gates still apply. APPROVE / REQUEST_CHANGES are never inferred (`scope.md`). A free-text answer is an
   edit of the body: redraft, show it, ask 5c again.
+- On the answer, write `$CTX/walk.json`: `{"event": "<the chosen event>", "body_draft": "<the body as shown>",
+  "ff_redirects": [{"n": <n>, "to": "<ask the author | open a ticket | …>"}]}` (its three keys; `ff_redirects` is `[]` when
+  nothing was redirected). With `triage.json` it is all a resumed session needs to post.
 - `--post` (or "review and post") skips 5b/5c **only** for a COMMENT with no STOP finding; the overview is still
-  printed.
+  printed. It records the decisions the walk would have: `post` for a finding with a `path` and `line`, `body` for one
+  without (the runner's draft body already carries its text), and `walk.json` with `COMMENT` and
+  the body of the runner's `request.draft.json`.
 
 ## 6. Post exactly one review
 
@@ -75,21 +87,31 @@ Before an interactive APPROVE with a NIT, read the base ruleset: `gh api --pagin
 (the call `submit-review.sh`'s approve_on_clean gate makes). A `pull_request` rule with `required_review_thread_resolution: true` puts
 the NIT in the body, not inline (`review-writing.md` § Body rule 10).
 
-Write `$CTX/request.json` (`{"event","body","comments":[{"path","line","side","body"}]}`; `line` is the line
-number in the **new** file for `RIGHT`, old file for `LEFT`; it must be inside a hunk of `diff.patch` or GitHub
-rejects the whole review — nothing half-posts). Then:
+`post.sh` builds `$CTX/request.json` from the walked decisions (event and body from `walk.json`, one inline comment per
+`post` finding, its `comment` at its `path`/`line`/`side`, and its `start_line`/`start_side` when the finding carries a range), checks every anchor against `diffs/` (`line` is the line
+number in the **new** file for `RIGHT`, old file for `LEFT`; it must be inside a hunk or GitHub rejects the whole
+review — nothing half-posts), and runs the preview:
 ```sh
-bash $BATON/skills/pr-review/scripts/submit-review.sh preview --repo <o/r> --pr <n> --head <full sha> --request $CTX/request.json
+bash $BATON/skills/pr-review/scripts/post.sh $CTX --interactive
 ```
 Show the preview (event, anchored comments, body, digest) — every item in it was approved in 5b/5c, so this is a
-last look, not a second triage. One `AskUserQuestion`: **Submit (Recommended)** · **Abort**. On Submit:
+last look, not a second triage. An exit 2 for an anchor or a shape names the comment: fix that finding's `line` or
+`comment` in `triage.json` (a changed text is a rewrite, re-presented as `vN` in a one-card 5b batch), then preview
+again; never submit around it. One `AskUserQuestion`: **Submit (Recommended)** · **Abort**. On Submit:
 ```sh
-bash $BATON/skills/pr-review/scripts/submit-review.sh submit … --confirm <digest>
+bash $BATON/skills/pr-review/scripts/post.sh $CTX --interactive --confirm <digest>
 ```
+It submits, then writes step 8's KB lines (`kb.json`, the runner's; drop a line whose finding the walk skipped before Submit), session-log line and self-assessment line, removes the bundle and
+prints `posted <event> <n> inline - <url> - KB +<n>` (exit 12: posted, the flush lines printed are still to write).
+The walk itself (5a–5c, the batches, the options, the 5c question) is unchanged. The post step at its end is not: it
+goes through `post.sh --interactive`, which needs the bundle's `sheet.json`, `bundle.json`, `triage.json` and manifest for
+the head under review, so a bundle made by an older runner is refused with one line that says to fetch again.
 The script refuses a closed/merged PR (set `PR_REVIEW_ALLOW_CLOSED=1` for a post-merge **COMMENT** with inline
 anchors; never APPROVE/REQUEST_CHANGES post-merge — a PR can merge mid-walk), an unattended COMMENT on the user's
 own PR (set `PR_REVIEW_ALLOW_OWN=1` only when the user asked for their own PRs to be reviewed; COMMENT only), a moved head, a digest mismatch, a
-path outside the diff, and a second submit of the same digest; it appends `reviewed` to the ledger and prints
+path outside the diff, an anchor outside its file's patch, a request the preview cannot show in full (a key or value
+outside its closed shapes), a lint-exempt path GitHub's file list does not hold, and a second submit of the same digest
+(the full list: its header); it appends `reviewed` to the ledger and prints
 `status: submitted · review <id> · url`. `uncertain` (exit 7) and `failed` (exit 6): the `submit-review.sh` header says what each means and what to do (a rejected request is usually a line outside a hunk). The body gets no footer (config `footer` is empty by owner
 decision — attribution text only costs the reader) and the marker `<!-- pr-review:v1 head=… base=… by=<login> -->`
 — that marker is how the next run knows the mode.

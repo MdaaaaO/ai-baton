@@ -13,7 +13,7 @@ only the sheet, the walk with the user, the post, and the KB write-back.
 | 1–4 snapshot · KB · review pass · verification (+ the modelling checks) | **`review-runner` child** — Opus `effort: medium`, ≤ 60 turns, no CLAUDE.md. The steps live only in `$BATON/agents/review-runner.md`; it works from the **bundle** `fetch-context.sh` writes plus the named exceptions in its § Contract | its return only: the 5a overview + `CTX:` / `NEEDS` / `NOTE:` lines (≤ 3K tokens) |
 | `--auto` trivial-PR pass | **`auto-runner` child** — Sonnet, ≤ 15 turns (`reference/auto-approve.md`) | `AUTO:` / `CTX:` / `NEEDS` lines |
 | `--unattended` auto-COMMENT pass (opt-in) | same `review-runner` child — no shortcut on the review itself | its return only, same as 1–4 |
-| 5 walk · 6 post · 7 replies | **main session** — AskUserQuestion needs the user; the post carries their login | `$CTX/triage.json`, `replies.draft.json`, `request.json` / `replies.json`, the script previews |
+| 5 walk · 6 post · 7 replies | **main session** — AskUserQuestion needs the user; the post carries their login | `$CTX/triage.json`, `walk.json`, `replies.draft.json`, `replies.json`, the preview `post.sh --interactive` prints, its one result line |
 | 5b deep dives | one-question `opus` `Agent` spawned from the main session | its ≤ 10-line answer |
 | 8 KB write-back | main session, sourced from `triage.json` `evidence` + the walk decisions | the KB's traps slice (any `##`/`###` heading containing "traps") |
 
@@ -52,7 +52,7 @@ fix in the script, not a prompt to repeat. A file left out on purpose is a line 
 ```
 Review-runner for <owner/repo>#<pr>. Flags: <--deep | none>. Mode is decided by fetch-context.sh.
 Follow your agent definition ($BATON/agents/review-runner.md): pr-review steps 1–4 only, write
-$CTX/triage.json (+ traps.json, sheet.json, ff.json), return the REVIEW SHEET block with CTX/NEEDS/NOTE lines
+$CTX/triage.json (+ traps.json, sheet.json, ff.json, request.draft.json, kb.json), return the REVIEW SHEET block with CTX/NEEDS/NOTE lines
 and nothing else. Do not post anything anywhere and do not ask questions.
 Run every live `gh` read as `$BATON/bin/kgh <args>`. An auth failure on one of those reads, or `kgh` exit 3 (its `gh-env` failed), is `NEEDS gh reauth`,
 not `unverified`.
@@ -64,7 +64,7 @@ Extra context from the queue: <pr-scan row: prio, why-now, size, human reviews, 
 
 | Returned line | Main session action |
 |---|---|
-| `REVIEW SHEET …` table | Print it verbatim as the 5a overview, then start the 5b loop from `$CTX/triage.json` |
+| `REVIEW SHEET …` table | Print it verbatim as the 5a overview on first display, then start the 5b loop from `$CTX/triage.json`. After a compaction the block is gone: `walk.md` § 5a rebuilds it from `manifest.json` and `sheet.json` |
 | `T<n> · <location> · <one line>` rows (`follow_up` / `replies_only`) | One per thread, from `$CTX/replies.draft.json`; step 7 walks that file |
 | `CTX: <path>` | Everything from here on reads `$CTX/triage.json` only — never `diff.patch`, `files.json`, `reviews.json`, `threads.json` |
 | `NEEDS datalake reauth` alone (the runner's early probe failed; no sheet, no `CTX:`) | Interactive: ask the user to `/mcp` reauth, then spawn the runner again for the same PR. `--unattended`: nobody can reauth, so append a `held` row with `"reason":"datalake_reauth"` for this head (the `ledger-append.sh` line of § `--unattended` step 2, reason changed): the head is then no spawn of a later tick (step 1's skip list), pr-scan shows it as "needs you (datalake reauth)", and the hold ends when the head moves or a person reviews it interactively |
@@ -115,37 +115,31 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
    login, for every prio, before it ever reaches the `C` gate; they take this path only when the user asked for
    reviews of their own PRs, each named by the session itself, with `PR_REVIEW_ALLOW_OWN=1` exported for the
    submit (COMMENT only — `SKILL.md` § Unattended auto-COMMENT path).
-2. **Decide from the sheet.** Read `$CTX/triage.json` (exactly as in the interactive path) for a STOP
-   finding (`scope.md` § Classify):
-   - **No STOP** → build `$CTX/request.json` with `event: "COMMENT"` (body per `review-writing.md` § Body:
-     the one-line scope line "Checked: <what>, <axis>." with no finding at all (an empty COMMENT is refused), empty when every finding is anchored, else one decision line or the unanchored findings only — no overview, no numbered findings, no FF pointers), preview with `submit-review.sh preview`, then submit
-     with `submit-review.sh submit … --auto-comment --confirm <digest>` — no `AskUserQuestion`, that is
-     the "no hand-off" this path exists for. The script re-runs its own gate at submit time (event must
-     be `COMMENT`, `auto_comment.mode` must be `live`, the live PR author must not be the login unless
-     `PR_REVIEW_ALLOW_OWN=1`, which admits a `COMMENT` only) and refuses otherwise. Ledger status `auto_commented`.
-     An exit 2 that names the body (over 300 characters beside inline comments, or "Not checked" next to a CI phrase) posts nothing and
-     writes no ledger row: move the unanchored body text into inline comments once and preview again; if it still refuses, append
+2. **Post: one script call.** `bash $BATON/skills/pr-review/scripts/post.sh $CTX` decides the event from
+   `triage.json`, `sheet.json` and the config, checks every anchor against `diffs/`, previews and submits in one
+   `submit-review.sh post` run (the clean gate runs once), appends the ledger, writes the KB, the session log and the
+   self-assessment line, removes the bundle and prints one line (`posted COMMENT 2 inline - <url> - KB +1`); relay that
+   line. The decision table, the inputs it reads (`request.draft.json` is the runner's draft) and its exits are the
+   `post.sh` header, the one home; this file keeps no copy. No `AskUserQuestion`: that is the "no hand-off" this path
+   exists for. The event is `COMMENT` (an empty one is refused), or on a clean sheet under `auto_comment.approve_on_clean`
+   `live` an `APPROVE` (2a); never REQUEST_CHANGES. What each submit exit means: the code table in the `submit-review.sh`
+   header (the `reply-threads.sh` header for step 7 replies), the one home of the codes.
+   - **An exit 2 that names the body** (over 300 characters beside inline comments, "Not checked" next to a CI phrase, or an
+     APPROVE body over 3 lines or 300 characters) posts nothing and writes no ledger row: beside inline comments, move the
+     unanchored body text of `request.draft.json` into inline comments once, each also an anchored finding in `triage.json`
+     (the draft must match its triage, the `post.sh` header), and run `post.sh` again; if it still refuses, or on an APPROVE body, append
      a `held` row with a `reason` for the head and leave the PR to the interactive walk (pr-scan labels it "needs you (body refused)"):
      `printf '%s\n' '{"repo":"<o/r>","pr":<n>,"head":"<sha>","status":"held","reason":"body_refused","ts":"<iso utc>"}' | bash $BATON/skills/pr-review/scripts/ledger-append.sh "${PR_REVIEW_HOME:-$(python3 $BATON/context-db/bin/kit_profile.py context)/state/pr-review}/ledger.jsonl"`
      (`ledger-append.sh` keeps an extra field such as `reason`, and refuses a row without a non-empty `repo`, a numeric `pr` and a
      non-empty `head`; its header lists its exits).
-   - **No STOP and a clean sheet** with `auto_comment.approve_on_clean` = `live` (2a): build `request.json`
-     with `event: "APPROVE"`, an empty `comments` array and a ≤3-line scope body ("Checked: <what>, <axis>.", `review-writing.md` § Body), preview, then
-     submit with `submit-review.sh submit … --auto-comment --triage $CTX/triage.json --confirm <digest>`.
-     The script re-reads the whole definition of **clean** (2a) on the exact `--head` and refuses (exit 8,
-     every reason on one line) otherwise. A refusal only because required checks are still running (nothing red, no
-     other reason; GitHub reports `mergeable_state` `unstable` or `blocked` meanwhile, which counts as the same cause) is ledgered
-     `clean_pending` for this head: `preview` writes nothing, so after a preview refusal that names `clean_pending` run the same
-     `submit … --confirm pending` line, which refuses at the same gate and records the row. The next tick runs the
-     gate again (`sheet.json` is bound to the head, so no new runner is spawned; a `clean_pending` row is not a skip). The bound on
-     the retry and the permanent refusals (dismiss stale reviews off, a red check, an unresolved thread, `dirty`/`behind`, a `blocked`
-     the pending checks do not explain) are defined in the `submit-review.sh` header; on a permanent refusal post the one-line `COMMENT`
-     above (`Checked: …`, no inline comment — the stated exception to the empty-body rule: the body is never empty).
-     What to do on each exit of a submit: the code table in the `submit-review.sh` header (the `reply-threads.sh` header for
-     step 7 replies), the one home of the codes; this file keeps no copy.
-     Never post a plain APPROVE by hand: that skips the required-check, dismiss-stale and thread checks. Under
-     `shadow` the `COMMENT` above is built and submitted as usual, with `--triage $CTX/triage.json` added.
-   - **Any STOP** → `on_stop` (config): `hold` (default) — post nothing; append ledger status `held` for
+   - **A `pending APPROVE` line** (the clean gate refused only because required checks are still running, `mergeable_state`
+     `unstable` or `blocked` meanwhile counting as the same cause; `submit-review.sh` wrote the `clean_pending` row) keeps the bundle: the next tick runs `post.sh` on it again (`sheet.json` is bound to the
+     head, so no new runner is spawned; a `clean_pending` row is not a skip). The bound on that retry and the permanent
+     refusals (dismiss stale reviews off, a red check, an unresolved thread, `dirty`/`behind`, a `blocked` the pending checks do
+     not explain) are the `submit-review.sh` header; on a permanent refusal `post.sh` posts the one-line `COMMENT` (the draft's
+     scope line, no inline comment). Never post a plain APPROVE by hand: that skips the required-check, dismiss-stale and thread checks.
+   - `sheet.json` `needs` gates only the APPROVE (the clean gate); a COMMENT posts whatever the sheet needs.
+   - **Any STOP** → `on_stop` (config): `hold` (default) — post nothing; `post.sh` appends ledger status `held` for
      this head (via `ledger-append.sh`, the same append path `shadow_comment` uses — see the exit table in its header)
      so the next tick does not spawn a runner on the same head again, then the row stays an ordinary queue row
      for the next interactive `pr-review` walk. `comment` — post the COMMENT review
@@ -156,16 +150,16 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
      back to `hold` when it sees that value — an open owner question, not a guess this skill makes.
 2a. **`approve_on_clean`** (`off` default · `shadow` · `live`, beside `auto_comment.mode`, which must be `live` for any
    post). The definition of a **clean** sheet, the three modes and every refusal (exit 8) are the header of
-   `$BATON/skills/pr-review/scripts/submit-review.sh`, the one home. The main session builds the request as in step 2
-   and reports the verdict line the script prints. `pr-scan` drops a head carrying `auto_approved_clean` (or the shadow
+   `$BATON/skills/pr-review/scripts/submit-review.sh`, the one home. `post.sh` builds the request (step 2; under `shadow` the COMMENT
+   carries `--triage`, so the gate's verdict is ledgered beside it) and the main session relays its line. `pr-scan` drops a head carrying `auto_approved_clean` (or the shadow
    COMMENT's `auto_commented`) and counts it in `done=`; a later push on an auto-approved head comes back as `re_review`,
    never `C`.
    A clean sheet presupposes settled coverage (settled as `review-runner.md` § What the bundle could not show defines it: no `APPROVE-if-user-agrees` over an unsettled `coverage.unreadable` or a
-   `files_complete` not `true`, nor over a rule file the runner did not read: `review-runner.md` step 2 is the one home of that cap); the script does not check the coverage yet, so the runner's text and its contract test are the guard.
+   `files_complete` not `true`, nor over a rule file the runner did not read: `review-runner.md` step 2 is the one home of that cap); the script checks the same coverage itself, from the bundle beside the triage and the sheet's `settled_unreadable` list (its header).
 3. **Modes** (same three-state shape as `auto_approve.mode`): `off` (default) — `pr-scan` still computes
    `.auto_comment.eligible` for visibility, nothing is spawned. `shadow` — the runner runs and the
-   decision is computed, nothing is posted; a would-COMMENT decision logs ledger `shadow_comment` and the
-   main session reports "would comment on `<repo>#<n>` — <one line>"; an `on_stop: hold` decision in
+   decision is computed, nothing is posted; a would-COMMENT decision logs ledger `shadow_comment` (`post.sh` writes it) and the
+   main session relays its `shadow COMMENT …` line; an `on_stop: hold` decision in
    shadow mode logs `held` too, same as live's hold (§ step 2) — a STOP finding is worth surfacing to the
    next interactive walk whether or not the path would actually have posted. `live` — posts for real, per
    step 2.
@@ -176,8 +170,8 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
    and `post_failed` (an exit 6, or with `"transient": true` an exit 10 after a refused POST, any `submit`: the gh `rc` and the first
    200 characters of the error; when the rows block the head, row-state.py 5d, pr-scan shows `needs you (post failed)` and starts
    neither unattended path on it), every row after the POST through
-   `ledger-append.sh`; by the main session via `ledger-append.sh` for `shadow_comment` and `held`).
-5. Step 8 KB write-back still runs for every row this path posts or shadow-decides.
+   `ledger-append.sh`; by `post.sh` via `ledger-append.sh` for `shadow_comment` and `held`, by the main session for a `held` row with a `reason`).
+5. Step 8 KB write-back still runs for every row this path posts or shadow-decides: `post.sh` writes it.
 6. Kill switch: `auto_comment.mode: off` (stops the whole path); `approve_on_clean: off` (back to `COMMENT`
    only). Never REQUEST_CHANGES on this path, and never APPROVE outside the clean-sheet gate (2a), whatever
    the sheet recommends.

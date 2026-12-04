@@ -7,6 +7,10 @@ own docs already say.
 
 Format: `- **<one-line rule>** — <how to check / why>. Verified on #<pr> (<date>).`
 
+The runner proposes these lines in `$CTX/kb.json` (`{"bullets": ["- **<rule>** — …"]}`, one line each, at most 500
+characters); `scripts/post.sh` inserts each under the first traps heading after the post and skips one whose bold rule
+is already in the file (its header). A line that needs more than one line, or an archive move, is written by hand.
+
 - Put traps under a `## ` or `### ` heading that contains "traps" (case-insensitive) — `## Repo-specific traps`
   (what `make new TYPE=pr-review` writes), `## Known traps`, `## Traps`. `fetch-context.sh` builds the runner's
   `kb-traps.md` from those headings plus any `## ` section whose title shares a word with a touched path. A KB with
