@@ -1528,6 +1528,7 @@ PR_REVIEW_ENUMS = {
     "auto_comment.mode": ("off", "shadow", "live"),
     "auto_comment.approve_on_clean": ("off", "shadow", "live"),
     "auto_comment.on_stop": ("hold", "comment", "request_changes"),
+    "walk.auto_dive": ("none", "warn", "all"),
 }
 
 
@@ -1550,6 +1551,60 @@ def config_enum_errors(cfg: dict) -> list[str]:
     if hrs is not None and (isinstance(hrs, bool) or not isinstance(hrs, (int, float)) or hrs <= 0):
         out.append(f"`auto_comment.approve_pending_hours` is {json.dumps(hrs)} — must be a positive number (hours)")
     return out
+
+
+_PLACEHOLDER = re.compile(r"<[^<>]+>")
+
+
+def _placeholder_walk(node: object, path: str):
+    """(dotted path, placeholder text) for every string under `node` that holds a `<...>` piece — lists, nested
+    objects and per-repo overrides alike; a key starting with `_` is a note, not a value."""
+    if isinstance(node, str):
+        found = _PLACEHOLDER.findall(node)
+        if found:
+            yield path, " ".join(found)
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            yield from _placeholder_walk(v, f"{path}[{i}]")
+    elif isinstance(node, dict):
+        for k, v in node.items():
+            if not str(k).startswith("_"):
+                yield from _placeholder_walk(v, f"{path}.{k}")
+
+
+def config_placeholders(cfg: dict) -> list[str]:
+    """One line per `<...>` piece left in any string under `auto_approve` (a half-edited `acme/<repo-a>` counts: the
+    real repo is then missing from `require_bot_review` and is approved without its bot review). The line names the
+    key and the placeholder text only. Nothing when `auto_approve.mode` is off or absent: a gate that is off reads none."""
+    mode = pr_review_key(cfg, "auto_approve.mode")
+    if not isinstance(mode, str) or mode == "off":
+        return []
+    return [f"`{path}` still holds the placeholder `{ph}` — replace it with the real value"
+            for path, ph in _placeholder_walk(pr_review_key(cfg, "auto_approve"), "auto_approve")]
+
+
+def config_date_warnings(cfg: dict, today: dt.date | None = None) -> list[str]:
+    """In shadow mode: a `shadow_review_due` that is a past date, or no YYYY-MM-DD date at all (a placeholder is
+    reported by `config_placeholders`). Nothing in any other mode."""
+    if pr_review_key(cfg, "auto_approve.mode") != "shadow":
+        return []
+    due = pr_review_key(cfg, "auto_approve.shadow_review_due")
+    if not isinstance(due, str) or _PLACEHOLDER.search(due):
+        return []
+    try:
+        d = dt.date.fromisoformat(due.strip()) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", due.strip()) else None
+    except ValueError:
+        d = None
+    if d is None:
+        return ["`auto_approve.shadow_review_due` is not a YYYY-MM-DD date — the shadow review reminder cannot fire"]
+    if d < (today or dt.date.today()):
+        return [f"`auto_approve.shadow_review_due` {d.isoformat()} is past — review the shadow run, then go live or move the date"]
+    return []
+
+
+def config_placeholder_warnings(cfg: dict, today: dt.date | None = None) -> list[str]:
+    """Every line of `config_placeholders` and `config_date_warnings`."""
+    return config_placeholders(cfg) + config_date_warnings(cfg, today)
 
 
 # keys a pr-review config.json no longer carries (#48): the scripts read them through `kit_profile.py review-facts`
@@ -1728,13 +1783,22 @@ def pr_review_config_check(r: Report) -> None:
             enum_bad = config_enum_errors(c) if isinstance(c, dict) else []
             for line in enum_bad:
                 r.add(ERR, "machine", f"pr-review config: unknown enum value: {line}")
+            ph_lines = config_placeholders(c) if isinstance(c, dict) else []
+            date_lines = config_date_warnings(c) if isinstance(c, dict) else []
+            ph_warn = ph_lines + date_lines
+            # live mode approves unattended: a placeholder there (an unlisted repo skips its bot review) is an error
+            live = isinstance(c, dict) and pr_review_key(c, "auto_approve.mode") == "live"
+            for line in ph_lines:
+                r.add(ERR if live else WARN, "machine", f"pr-review config: {line}")
+            for line in date_lines:
+                r.add(WARN, "machine", f"pr-review config: {line}")
             missing = kit_profile.review_facts_missing(kit_profile.review_facts(), ["login", "owner"])
             for line in missing:
                 r.add(WARN, "machine", f"pr-review: {line}")
             bad = [x for x in c.get("sweep_repos", []) if org and not x.startswith(org + "/")]
             if bad:
                 r.add(WARN, "machine", f"pr-review config `sweep_repos` outside `{org}/`: {', '.join(bad)}")
-            if not stale and not missing and not bad and not enum_bad:
+            if not stale and not missing and not bad and not enum_bad and not ph_warn:
                 r.add(OK, "machine", f"pr-review config holds tuning only; its facts resolve (`owner` = `{org}`)")
         except json.JSONDecodeError:
             r.add(ERR, "machine", "`.context/state/pr-review/config.json` is not valid JSON")
@@ -2269,7 +2333,7 @@ def main() -> int:
     ap.add_argument("--ci", action="store_true", help="CI mode: leak scan + env-store config only, against the checkout and the blank "
                                                        "store CI builds; nothing under .context/ is written; exit 2 on an error or a leak hit, else 0")
     ap.add_argument("--lint-config", action="store_true",
-                    help="lint the pr-review config's enums (auto_approve.mode, auto_comment.mode, approve_on_clean, on_stop): "
+                    help="lint the pr-review config's enums (auto_approve.mode, auto_comment.mode, approve_on_clean, on_stop, walk.auto_dive): "
                          "and the retry window approve_pending_hours: one line per bad value and exit 2, else exit 0 "
                          "(no config at all: a 'no config' line, exit 0)")
     a = ap.parse_args()
