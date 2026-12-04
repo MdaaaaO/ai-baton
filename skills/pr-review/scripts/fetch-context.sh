@@ -54,7 +54,8 @@ if [ -e "$out" ] || [ -L "$out" ]; then
   for d in head base diffs; do [ ! -L "$out/$d" ] || { echo "fetch-context.sh: $out/$d is a symlink: refusing to delete through it" >&2; exit 2; }; done
   owns(){ jq -e --arg r "$repo" --arg n "$pr" '.repo == $r and ((.pr|tostring) == $n)' "$1" >/dev/null 2>&1; }
   oldleft(){ jq -e --arg r "$repo" --arg n "$pr" '(.number|tostring) == $n and ((.base.repo.full_name // $r) == $r)' "$out/pr.json" >/dev/null 2>&1 && return 0
-    [ ! -s "$out/pr.json" ] && [ -z "$(ls -A "$out" | grep -vx -e errors.txt -e pr.json)" ]; }
+    [ ! -s "$out/pr.json" ] || return 1
+    local f; for f in "$out"/* "$out"/.[!.]* "$out"/..?*; do [ -e "$f" ] || [ -L "$f" ] || continue; case ${f##*/} in errors.txt|pr.json) ;; *) return 1;; esac; done; }
   if [ -n "$(ls -A "$out" 2>/dev/null)" ] && [ "$own_default" != 1 ] && ! owns "$out/manifest.json" && ! owns "$out/.bundle-owner" && ! oldleft; then
     echo "fetch-context.sh: --out '$out' is not a bundle of $repo#$pr (no matching .bundle-owner, manifest.json or pr.json): refusing to delete from it" >&2; exit 2
   fi
