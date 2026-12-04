@@ -138,8 +138,27 @@ for w in $LIST_WAITS; do [[ "$w" =~ ^[0-9]+$ ]] || { echo "error: --list-waits m
 
 # 1. validate shape
 jq -e 'type=="object" and (.event|IN("COMMENT","APPROVE","REQUEST_CHANGES")) and (.body|type=="string") and (.comments|type=="array")
-  and all(.comments[]; (.path|type=="string") and (.line|type=="number") and (.body|type=="string" and length>0) and ((.side // "RIGHT")|IN("LEFT","RIGHT")))' "$req" >/dev/null \
+  and all(.comments[]; (.path|type=="string") and (.line|type=="number") and (.body|type=="string" and length>0))' "$req" >/dev/null \
   || { echo "error: request shape invalid (event/body/comments[{path,line,side,body}])" >&2; exit 2; }
+# 1'. closed shapes: every value the preview prints is from a closed set or escaped, every key is one the preview shows,
+# so two different accepted requests never share a preview. side and start_side: LEFT or RIGHT (null = absent); line and
+# start_line: positive integers, start_line not after line; start_side without start_line is refused (the payload would drop
+# it silently); a key outside event/body/comments (top level) or path/line/side/start_line/start_side/body (comment) is refused,
+# never passed through silently. One error line, exit 2.
+shape_err=$(jq -r 'def pos: type=="number" and . == floor and . > 0; def sd: . == null or . == "LEFT" or . == "RIGHT";
+  [ ((keys - ["event","body","comments"])[] | "request key \(.) is not one the preview shows (event, body, comments)"),
+    (.comments | to_entries[] | .key + 1 as $n | .value as $c
+      | (($c | keys - ["path","line","side","start_line","start_side","body"])[] | "comment \($n): key \(.) is not one the preview shows (path, line, side, start_line, start_side, body)")),
+    (.comments | to_entries[] | .key + 1 as $n | .value as $c
+      | (if ($c.line | pos) then empty else "comment \($n): line must be a positive integer" end),
+        (if ($c.side | sd) then empty else "comment \($n): side must be LEFT or RIGHT" end),
+        (if ($c.start_side | sd) then empty else "comment \($n): start_side must be LEFT or RIGHT" end),
+        (if $c.start_line == null then (if $c.start_side != null then "comment \($n): start_side without start_line" else empty end)
+         elif ($c.start_line | pos) | not then "comment \($n): start_line must be a positive integer"
+         elif ($c.line | pos) and $c.start_line > $c.line then "comment \($n): start_line \($c.start_line) is after line \($c.line)"
+         else empty end)) ] | join("; ")' "$req" 2>/dev/null) || shape_err="request shape could not be read"
+shape_err=$(printf '%s' "$shape_err" | tr -d '\000-\037\177')
+[ -z "$shape_err" ] || { echo "error: request shape invalid: $shape_err" >&2; exit 2; }
 if [ "$(jq -r '.event' "$req")" = "COMMENT" ] && [ "$(jq -r '(.body|length)==0 and (.comments|length)==0' "$req")" = "true" ]; then echo "error: empty COMMENT review" >&2; exit 2; fi
 # 1a. body rule (review-writing.md § Body): "Checked and fine" is never posted, on any path
 if [ "$(jq -r '(.body | test("checked and fine"; "i"))' "$req")" = true ]; then
@@ -450,7 +469,7 @@ if [ "$cmd" = preview ]; then
     def mark($f; $n): if $n > 0 then "!! \($f) shown JSON-escaped (\($n) control characters):" else empty end;'
   jq -r "$vis"'
     .comments[] | mark("path"; .path|pcnt),
-      "  - \(.path|pvis):\(if .start_line then "\(.start_line)[\(.start_side)]-" else "" end)\(.line) [\(.side)]",
+      "  - \(.path|pvis):\(if .start_line then "\(.start_line)[\(.start_side // "RIGHT")]-" else "" end)\(.line) [\(.side)]",
       mark("comment"; .body|cnt), (.body | lines[] | "      " + .)' <<<"$payload"
   jq -r '.comments | to_entries[] | select((.value.body | length) > 350) | "warning: inline comment \(.key + 1) (\(.value.path):\(.value.line)) is \(.value.body | length) characters (soft cap about 350) — review-writing.md § Body"' <<<"$payload" >&2
   echo "-- body --"; jq -r "$vis"'mark("body"; .body|cnt), (.body | lines[] | "      " + .)' <<<"$payload"; echo "-- end body --"

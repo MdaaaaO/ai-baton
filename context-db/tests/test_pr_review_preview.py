@@ -111,7 +111,7 @@ class PreviewShowsWhatPosts(unittest.TestCase):
                   {"path": "a.txt", "line": 10, "side": "RIGHT", "body": "x"},                    # a LEFT-only number
                   {"path": "a.txt", "line": 12, "side": "LEFT", "body": "x"},                     # LEFT past -10,2
                   {"path": "a.txt", "line": 2, "side": "LEFT", "body": "x"},                      # RIGHT-only number
-                  {"path": "a.txt", "line": 2, "start_line": 9, "start_side": "RIGHT", "body": "x"},  # start_line out
+                  {"path": "a.txt", "line": 4, "start_line": 1, "start_side": "LEFT", "body": "x"},  # start_line out (LEFT has 10-11)
                   {"path": "a.txt", "line": 20, "body": "x"}):                                    # +20,0 holds no line
             r = self.preview([c])
             self.assertEqual(r.returncode, 2, f"{c}: {r.stdout}{r.stderr}")
@@ -136,7 +136,7 @@ class PreviewShowsWhatPosts(unittest.TestCase):
                        ({"path": "k.py", "line": 2, "start_line": 4, "body": "x"}, "after line"),
                        ({"path": "k.py", "line": 10, "body": "x"}, "outside the patch"),
                        ({"path": "k.py", "line": 23, "side": "LEFT", "body": "x"}, "outside the patch"),
-                       ({"path": "k.py", "line": 3, "start_line": 10, "body": "x"}, "outside the patch"),
+                       ({"path": "k.py", "line": 23, "start_line": 10, "body": "x"}, "outside the patch"),
                        ({"path": "k.py", "line": 22, "start_line": 3, "start_side": "LEFT", "side": "RIGHT", "body": "x"},
                         "crosses hunks")):
             r = self.preview([c], files=FILES2)
@@ -227,6 +227,91 @@ class PreviewShowsWhatPosts(unittest.TestCase):
                         self.assertEqual(digest, seen[out][1], f"{(p, c, b)!r} and {seen[out][0]!r} share a preview")
                     else:
                         seen[out] = ((p, c, b), digest)
+
+    def test_the_read_4_pair_is_refused_not_previewed(self):
+        bad = "RIGHT]-3 [RIGHT]\n      hello\n  - k.py:2[RIGHT"
+        for ss in (bad, "\x1b[2J", "right", "", 1, True, ["RIGHT"]):
+            r = self.preview([{"path": "k.py", "line": 4, "start_line": 2, "start_side": ss, "body": "world"}], files=FILES2)
+            self.assertEqual(r.returncode, 2, f"{ss!r}: {r.stdout}{r.stderr}")
+            self.assertEqual(r.stdout, "")
+            self.assertEqual(len(r.stderr.strip().splitlines()), 1, r.stderr)
+            self.assertIn("comment 1: start_side must be LEFT or RIGHT", r.stderr)
+            self.assertNotIn("\x1b", r.stderr)
+
+    def test_closed_shapes_are_refused_with_one_line_naming_comment_and_field(self):
+        ok = {"path": "k.py", "line": 4, "body": "x"}
+        cases = [
+            ({**ok, "side": "left"}, "comment 2: side must be LEFT or RIGHT"),
+            ({**ok, "side": 1}, "comment 2: side must be LEFT or RIGHT"),
+            ({**ok, "line": 0}, "comment 2: line must be a positive integer"),
+            ({**ok, "line": -3}, "comment 2: line must be a positive integer"),
+            ({**ok, "line": 2.5}, "comment 2: line must be a positive integer"),
+            ({**ok, "start_line": 0}, "comment 2: start_line must be a positive integer"),
+            ({**ok, "start_line": 1.5}, "comment 2: start_line must be a positive integer"),
+            ({**ok, "start_line": "2"}, "comment 2: start_line must be a positive integer"),
+            ({**ok, "start_line": 5}, "comment 2: start_line 5 is after line 4"),
+            ({**ok, "start_side": "RIGHT"}, "comment 2: start_side without start_line"),
+            ({**ok, "extra": 1}, "comment 2: key extra is not one the preview shows"),
+            ({**ok, "in_reply_to": 7}, "comment 2: key in_reply_to is not one the preview shows"),
+        ]
+        for c, why in cases:
+            for cmd in ("preview", "submit"):
+                req = self.tmp / "req.json"
+                req.write_text(json.dumps({"event": "COMMENT", "body": "", "comments": [ok, c]}))
+                args = [cmd] + (["--confirm", "0" * 64] if cmd == "submit" else [])
+                r = subprocess.run(["bash", str(SUBMIT), *args[:1], "--repo", REPO, "--pr", PR, "--head", HEAD,
+                                    "--request", str(req), *args[1:]], env=self.env(FILES2), capture_output=True, text=True, timeout=30)
+                self.assertEqual(r.returncode, 2, f"{c}: {r.stdout}{r.stderr}")
+                self.assertIn(why, r.stderr)
+                self.assertEqual(len(r.stderr.strip().splitlines()), 1, r.stderr)
+                self.assertEqual(r.stdout, "")
+        # a key at the top level that the preview does not show
+        req = self.tmp / "req.json"
+        req.write_text(json.dumps({"event": "COMMENT", "body": "b", "comments": [], "commit_id": "f" * 40}))
+        r = subprocess.run(["bash", str(SUBMIT), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD, "--request", str(req)],
+                           env=self.env(FILES2), capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("request key commit_id is not one the preview shows", r.stderr)
+
+    def test_null_and_absent_optional_fields_are_accepted_and_a_range_names_its_start_side(self):
+        r = self.preview([{"path": "k.py", "line": 4, "side": None, "start_line": 2, "start_side": None, "body": "x"}], files=FILES2)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("  - k.py:2[RIGHT]-4 [RIGHT]\n", r.stdout)
+        self.assertNotIn("null", r.stdout)
+        r = self.preview([{"path": "k.py", "line": 4, "start_line": None, "start_side": None, "body": "x"}], files=FILES2)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_no_two_accepted_requests_that_post_different_bytes_share_a_preview(self):
+        # vary every posted field of one comment; extra keys and bad closed-set values are refused, never previewed.
+        # A pair may share a preview only when it posts the same bytes (same digest): null/absent side and start_side.
+        seen, accepted = {}, 0
+        for line in (3, 4):
+            for side in (None, "RIGHT", "LEFT", "RIGHT]", "R\nIGHT"):
+                for start_line in (None, 2, 3, 4):
+                    for start_side in (None, "RIGHT", "LEFT", "RIGHT]-4 [RIGHT]\n      x\n  - k.py:2[RIGHT"):
+                        for extra in ({}, {"x": 1}):
+                            c = {"path": "k.py", "line": line, "body": "x", **extra}
+                            for k, v in (("side", side), ("start_line", start_line), ("start_side", start_side)):
+                                if v is not None:
+                                    c[k] = v
+                            r = self.preview([c], files=FILES2)
+                            bad = (extra or side not in (None, "RIGHT", "LEFT") or start_side not in (None, "RIGHT", "LEFT")
+                                   or (start_line is None and start_side is not None) or (start_line or 0) > line)
+                            if bad:
+                                self.assertEqual(r.returncode, 2, f"{c}: {r.stdout}{r.stderr}")
+                                continue
+                            if r.returncode != 0:  # an anchor outside the patch: refused with exit 2 before any preview
+                                self.assertEqual(r.returncode, 2, f"{c}: {r.stdout}{r.stderr}")
+                                continue
+                            accepted += 1
+                            digest = next(l.split()[-1] for l in r.stdout.splitlines() if l.startswith("digest:"))
+                            shown = r.stdout.split("digest:")[0]
+                            if shown in seen:
+                                self.assertEqual(digest, seen[shown][1], f"{c} and {seen[shown][0]} share a preview")
+                            else:
+                                seen[shown] = (c, digest)
+        self.assertGreater(accepted, 10)
+        self.assertGreater(len({d for _, d in seen.values()}), 5)
 
     def test_the_note_is_at_column_zero_only_for_a_text_with_a_control_character_and_counts_them(self):
         for where in ("comment", "body"):
