@@ -2,11 +2,11 @@
 name: pr-review
 description: "Reviews another's PR as the user: snapshot, trap KB, Opus pass, walks findings, posts one review, replies in threads, writes notes back to the KB and self-assessment; a trivial PR auto-approves via Sonnet. Use when reviewing a PR pr-scan surfaces or the user names; the user's own only on their explicit ask."
 metadata:
-  version: "59"
+  version: "60"
   updated: "2026-12-03"
   reviewed: "2026-11-04"
   facts: "systems.jira,systems.datalake,systems.slack,tracker.mcp_tools.search,datalake.mcp_tools.probe"
-argument-hint: "<owner/repo> <pr> [--deep] [--post] [--local]"
+argument-hint: "<owner/repo> <pr> [--deep] [--post] [--dive-all] [--local]"
 ---
 
 # pr-review — review a PR, post it as the user, grow the repo KB
@@ -41,7 +41,8 @@ steps 1–4 in-session, only in a session that exists for this one review.
 ## 5. Walk every finding with the user *(main session)*
 
 Print the 5a overview from `$CTX/triage.json` (STOP → WARN → NIT), then one `AskUserQuestion` per 4 findings —
-Post · Deep dive · Body only · Skip; free text = rewrite, re-presented as `vN`. Write the decisions into
+Post · Deep dive · Body only · Skip; free text = rewrite, re-presented as `vN`. `--dive-all` /
+`walk.auto_dive`: deep dives before the walk, `reference/walk.md` § 5b. Write the decisions into
 `triage.json` after every batch; never post mid-loop. Close with one question on the event and the full body
 draft. Template, options and rules: `reference/walk.md` § 5.
 
@@ -54,7 +55,7 @@ Details: `reference/walk.md` § 6.
 
 ## 7. Thread replies (follow_up / replies_only) *(main session)*
 
-Same loop as 5 over `threads.json`, decisions in `$CTX/replies.json`, preview and submit via
+Same loop as 5 over `$CTX/replies.draft.json` (the runner's thread drafts), decisions in `$CTX/replies.json`, preview and submit via
 `reply-threads.sh`; never resolve a thread we did not open. Details: `reference/walk.md` § 7.
 
 ## 8. Flush — the review is not done until the KB grew *(main session)*
