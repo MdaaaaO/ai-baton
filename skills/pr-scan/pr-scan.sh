@@ -34,8 +34,12 @@
 # does not move when a check run ends), is missing (null), or failed only on transient reasons (CI, unresolved threads, a human changes-request: each clears without `updatedAt` moving);
 # (2) the one threads GraphQL call for a row we already reviewed on this head or whose cached `threads.mine` is above 0
 # (a thread resolved without `updatedAt` moving must not leave a stale follow_up). A hit still takes an `--limit` slot.
-# Only a clean enrichment is cached (no failed or degraded call, no unparseable or errored trivial-check). A fingerprint of the
-# facts, the auto_approve settings and the checksums of this script and trivial-check.py drops every entry when one
+# Only a clean enrichment is cached (no failed or degraded call, no unparseable or errored trivial-check). A bot row the
+# bot rule drops (#865) keeps a smaller entry, `refused: true`: the pull and its gate result, written only when that result
+# is a refusal (not eligible, not transient, no error) or the gate did not apply. While `updatedAt` is unchanged it stands in
+# for the pull and the gate, so the row drops again with no gh call; it is never a full hit (no reviews, no threads), and
+# an eligible or transient result is never written to it. A fingerprint of the
+# facts, the whole auto_approve block and the checksums of this script and trivial-check.py drops every entry when one
 # changes; a changed fingerprint, an unreadable file or `--no-cache` means a full enrichment. Atomic rename.
 # Exits: 0 clean; 1 a gh call failed after its retry (errors=); 2 usage/config; 3 another sweep holds the lock
 # (`--brief` still prints NO-OP); 4 the ledger is not valid JSONL; 5 (--mark-only) no finished run;
@@ -240,7 +244,7 @@ threads_q1='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pu
 threads_q2='query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$c){pageInfo{hasNextPage endCursor} nodes{isResolved opener:comments(first:1){nodes{author{login}}} last:comments(last:1){nodes{author{login}}}}}}}}'
 # the enrichment cache (header): $OUT/cache.json is the one this sweep reads; $OUT/enrich.jsonl collects the entries it keeps
 CACHE_FILE=$ROOT/enrich-cache.json; : > "$OUT/enrich.jsonl"
-CACHE_FP=$(printf '%s' "v1|$ME|$OWNER|$BOTS|$(jq -c '.owner_teams // []' <<<"$FACTS")|$AUTO_MODE|$AUTO_BOTS|$AUTO_MAXF|$AUTO_MAXL|$(cksum < "$TRIVIAL")|$(cksum < "$0")" | cksum | cut -d' ' -f1)
+CACHE_FP=$(printf '%s' "v2|$ME|$OWNER|$BOTS|$(jq -c '.owner_teams // []' <<<"$FACTS")|$AUTO_MODE|$AUTO_BOTS|$AUTO_MAXF|$AUTO_MAXL|$(jq -c '.auto_approve // {}' "$CFG")|$(cksum < "$TRIVIAL")|$(cksum < "$0")" | cksum | cut -d' ' -f1)
 if [ "$NO_CACHE" = 0 ] && jq -e --arg fp "$CACHE_FP" '.fp==$fp and (.entries|type=="object")' "$CACHE_FILE" >/dev/null 2>&1; then
   cp "$CACHE_FILE" "$OUT/cache.json"
 else echo '{"entries":{}}' > "$OUT/cache.json"; fi
@@ -250,7 +254,13 @@ while IFS= read -r row; do
   [ "$n" -ge "$CAP" ] && { dropped_cap=$((dropped_cap+1)); continue; }
   rowupd=$(jq -r .updated <<<"$row")
   hit=$(jq -c --arg k "$key" --arg u "$rowupd" '.entries[$k] // empty | select(.updated==$u and .complete==true)' "$OUT/cache.json")
+  # a refused bot row (#865): the pull and a gate result that is a refusal and nothing else (or no result, where the gate
+  # did not apply); never a full hit, so a row it does not drop fetches its reviews and threads afresh
+  rhit=""
+  [ -n "$hit" ] || rhit=$(jq -c --arg k "$key" --arg u "$rowupd" '.entries[$k] // empty | select(.updated==$u and .refused==true and (.complete|not)
+    and (.auto==null or ((.auto|type)=="object" and .auto.eligible==false and .auto.transient==false and .auto.error==false)))' "$OUT/cache.json")
   if [ -n "$hit" ]; then pr=$(jq -c .pr <<<"$hit"); cache_hits=$((cache_hits+1))
+  elif [ -n "$rhit" ]; then pr=$(jq -c .pr <<<"$rhit"); cache_hits=$((cache_hits+1))
   else
     gh_json "pull $key" api "repos/$repo/pulls/$num" || { dropped_fail=$((dropped_fail+1)); continue; }
     pr=$RESP
@@ -264,7 +274,7 @@ while IFS= read -r row; do
   # trivial-PR auto-approve gate (owner decision 2026-09-19): cheap pre-filter on size, then trivial-check.py (deterministic).
   # Bot authors listed in auto_approve.bot_authors (dependabot/renovate) are kept ONLY when eligible; other bots drop.
   # Auto-approve is scoped to PRs the user was asked to review (direct or via github.owner_teams) — sweep rows never run the gate.
-  auto='null'; [ -n "$hit" ] && auto=$(jq -c .auto <<<"$hit")
+  auto='null'; [ -n "$hit" ] && auto=$(jq -c .auto <<<"$hit"); [ -n "$rhit" ] && auto=$(jq -c .auto <<<"$rhit")
   gate=0
   if [ "$AUTO_MODE" != off ] && [ "$src" != sweep ] && [ "$(jq -r .changed_files <<<"$pr")" -le "$AUTO_MAXF" ] && [ "$(jq -r '.additions+.deletions' <<<"$pr")" -le $((AUTO_MAXL*4)) ]; then gate=1; fi
   # a row the gate does not apply to in THIS sweep (now a sweep row, auto_approve off, over the size pre-filter) never carries a
@@ -274,7 +284,7 @@ while IFS= read -r row; do
   # seen as a sweep row), or failed only on transient reasons (`transient`: CI, unresolved threads, a human changes-request; each can clear without `updatedAt` moving); any other cached result stands
   rerun=0
   if [ "$gate" = 1 ]; then
-    if [ -z "$hit" ]; then rerun=1
+    if [ -z "$hit" ] && [ -z "$rhit" ]; then rerun=1
     elif [ "$(jq -r 'if .==null then "yes" elif (.eligible // false) or (.transient // false) then "yes" else "no" end' <<<"$auto")" = yes ]; then rerun=1; fi
   fi
   if [ "$rerun" = 1 ]; then
@@ -286,7 +296,16 @@ while IFS= read -r row; do
     [ "$(jq -r '.error // false' <<<"$auto")" = true ] && { FAILS=$((FAILS+1)); echo "FAIL trivial-check $key: $(jq -r '.reasons[0] // ""' <<<"$auto")" >> "$ERR"; }
   fi
   if in_list "$author" "$BOTS"; then
-    if in_list "$author" "$AUTO_BOTS" && [ "$(jq -r '.eligible // false' <<<"$auto")" = true ]; then :; else dropped_bot=$((dropped_bot+1)); continue; fi
+    if in_list "$author" "$AUTO_BOTS" && [ "$(jq -r '.eligible // false' <<<"$auto")" = true ]; then :; else
+      # keep the refusal for the next sweep (#865): the pull and the gate result, only when that result is a clean refusal
+      # (not eligible, not transient, no error) or the gate did not apply (null); an eligible or transient result is
+      # never kept here, so this entry can only drop a row, never let one through
+      if [ "$NO_CACHE" = 0 ] && { [ "$gate" = 0 ] || [ "$auto" != null ]; } \
+         && jq -e '.==null or (.eligible==false and .transient==false and .error==false)' >/dev/null <<<"$auto"; then
+        jq -c --arg k "$key" --arg u "$rowupd" --argjson auto "$auto" '{key:$k, updated:$u, refused:true, pr:., auto:$auto}' <<<"$pr" >> "$OUT/enrich.jsonl"
+      fi
+      dropped_bot=$((dropped_bot+1)); continue
+    fi
   fi
   head=$(jq -r .head.sha <<<"$pr")
   # reviews: a failed fetch degrades the row (humans unknown, never dropped as done/approved) instead of hiding the PR
@@ -327,10 +346,14 @@ while IFS= read -r row; do
   has(){ jq -e --arg s "$1" 'map(.status) | index($s)' >/dev/null <<<"$lset"; }
   # the one rule for "a post on this head ended uncertain" (submit-review.sh exit 7, any event): neither unattended path
   # (A: auto-approve, C: auto-comment) starts again on it; it is read AFTER the enrichment cache entry was written, so the cache never holds it
-  post_uncertain=0; has uncertain && post_uncertain=1
+  # a posted row on this head (`reviewed`, `auto_commented`, `auto_approved_clean`: row-state.py's POSTED) or our review listed
+  # on it wins over both `uncertain` and `post_failed` (row-state.py 5c, 5d): a person who posted from the walk clears them
+  posted=0; { has reviewed || has auto_commented || has auto_approved_clean || [ "$my_head" = "$head" ]; } && posted=1
+  post_uncertain=0; [ "$posted" = 0 ] && has uncertain && post_uncertain=1
   # the same for a post GitHub refused, row `post_failed` (row-state.py 5d is the rule): one row without `transient` (exit 6, a
   # person fixes the request) or three transient rows (exit 10 after a 401, 429 or rate limit) block the head; fewer block nothing
-  pf=$(jq -r 'map(select(.status=="post_failed")) | (map(select(.transient==true)) | length) as $t
+  pf=""
+  [ "$posted" = 1 ] || pf=$(jq -r 'map(select(.status=="post_failed")) | (map(select(.transient==true)) | length) as $t
     | if length > $t then "post failed" elif $t >= 3 then "post failed 3 times (transient)" else "" end' <<<"$lset")
   post_failed=0; [ -n "$pf" ] && post_failed=1
   # a transient row below the limit is no status of the head: it reads as if absent (not needs-you, still pending auto work)

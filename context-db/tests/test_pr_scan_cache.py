@@ -3,6 +3,10 @@
 `gh api` call (the list/search calls stay); a changed `updatedAt` enriches that PR afresh; an A-row (trivial-check
 eligible) re-runs trivial-check every sweep, because `updatedAt` does not move when a check run ends.
 
+A bot row the bot rule drops on a clean refusal (#865) keeps a `refused` entry: the next sweep with the same `updatedAt`
+drops it again with no `gh` call; the entry never holds an eligible or transient result and never serves as a full hit.
+`TrivialCheckRefusesEarly` runs trivial-check.py alone: a refusal the pull gives costs that one call.
+
 A stub `gh` logs every call; a per-candidate call is one whose first word is `api`. No network. Stdlib unittest.
 Run: make -C context-db test."""
 from __future__ import annotations
@@ -10,12 +14,14 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
 PR_SCAN = KIT / "skills" / "pr-scan" / "pr-scan.sh"
+TRIVIAL = KIT / "skills" / "pr-review" / "scripts" / "trivial-check.py"
 OWNER = "acme"
 REPO = "acme/widgets"
 ME = "tester"
@@ -64,12 +70,12 @@ exit 0
 """
 
 
-def pr_json(updated: str) -> dict:
+def pr_json(updated: str, author: str = "alice", requested: bool = True) -> dict:
     return {
-        "user": {"login": "alice"}, "draft": False, "updated_at": updated, "state": "open",
+        "user": {"login": author}, "draft": False, "updated_at": updated, "state": "open",
         "head": {"sha": HEAD}, "base": {"ref": "main"}, "additions": 3, "deletions": 1, "changed_files": 1,
         "html_url": f"https://example.test/{REPO}/pull/{PR_NUM}", "title": f"pr {PR_NUM}",
-        "requested_reviewers": [{"login": ME}], "requested_teams": [],
+        "requested_reviewers": [{"login": ME}] if requested else [], "requested_teams": [] if requested else [{"slug": "infra"}],
     }
 
 
@@ -78,9 +84,12 @@ def sweep_json(updated: str) -> list:
              "author": {"login": "alice"}, "headRefOid": HEAD}]
 
 
-def direct_json(updated: str) -> list:
+def direct_json(updated: str, author: str = "alice") -> list:
     return [{"repository": {"nameWithOwner": REPO}, "number": PR_NUM, "updatedAt": updated, "isDraft": False,
-             "author": {"login": "alice"}}]
+             "author": {"login": author}}]
+
+
+BOT = "dependabot[bot]"
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
@@ -98,10 +107,10 @@ class EnrichmentCache(unittest.TestCase):
         self.log = self.tmp / "gh.log"
         self.scanout = self.tmp / "scanout"
 
-    def set_auto(self, mode: str):
+    def set_auto(self, mode: str, bot_authors=()):
         self.state_dir.joinpath("config.json").write_text(json.dumps({
             "sweep_repos": [REPO], "days": 36500, "max_rows": 8, "enrich_cap": 40, "deep_lines": 600, "footer": "",
-            "auto_approve": {"mode": mode, "bot_authors": [], "classes": ["docs"], "docs_globs": ["*.md"],
+            "auto_approve": {"mode": mode, "bot_authors": list(bot_authors), "classes": ["docs"], "docs_globs": ["*.md"],
                              "max_files": 10, "max_lines": 200},
             "auto_comment": {"mode": "off", "prios": [1], "max_per_tick": 3},
         }))
@@ -284,6 +293,165 @@ class EnrichmentCache(unittest.TestCase):
         self.assertEqual(self.run_scan().returncode, 0)
         self.assertTrue(self.cache_path().is_file())
         self.assertFalse((self.scanout / "enrich-cache.json").exists())
+
+    # --- a refused bot row (#865) ---
+
+    def bot_env(self, updated=T1, requested=False, **extra) -> dict:
+        """A direct row by a listed bot; `requested=False`: the user is not in its review scope (a team not in owner_teams)."""
+        return {"STUB_DIRECT_JSON": json.dumps(direct_json(updated, BOT)),
+                "STUB_PR_JSON": json.dumps(pr_json(updated, BOT, requested)), **extra}
+
+    def set_bots(self):
+        self.tmp.joinpath("ws", ".context", "reference", "env", "config.json").write_text(json.dumps(
+            {"github": {"org": OWNER, "bots": [BOT], "review_bot": "", "sandbox_token_prefix": ""}}))
+
+    def entry(self):
+        return json.loads(self.cache_path().read_text())["entries"].get(f"{REPO}#{PR_NUM}")
+
+    def summary(self) -> str:
+        return (self.scanout / "latest" / "summary.txt").read_text()
+
+    def test_a_refused_bot_row_runs_no_trivial_check_on_the_next_sweep(self):
+        self.set_bots(); self.set_auto("shadow", [BOT])
+        r1 = self.run_scan(T1, True, **self.bot_env())
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        calls = self.api_calls()
+        # pr-scan's pull, then trivial-check's pull alone: the scope refusal returns before any other read
+        self.assertEqual(calls, [f"api repos/{REPO}/pulls/{PR_NUM}"] * 2, calls)
+        self.assertIn("dropped(bots=1 ", self.summary())
+        entry = self.entry()
+        self.assertEqual((entry["refused"], entry["auto"]["eligible"], entry["auto"]["transient"]), (True, False, False), entry)
+        self.assertNotIn("complete", entry)
+        self.assertIn("not in the user's review scope", " ".join(entry["auto"]["reasons"]))
+        r2 = self.run_scan(T1, True, **self.bot_env())   # same updatedAt
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertEqual(self.api_calls(), [])   # no pull, no trivial-check (every call it makes is an `api` call)
+        self.assertIn("dropped(bots=1 ", self.summary())
+        self.assertIn(" cache_hits=1 ", self.summary())
+        self.assertEqual(json.loads((self.scanout / "latest" / "queue.json").read_text()), [])
+
+    def test_a_refused_bot_row_is_read_again_when_its_updated_at_moves(self):
+        self.set_bots(); self.set_auto("shadow", [BOT])
+        self.assertEqual(self.run_scan(T1, True, **self.bot_env()).returncode, 0)
+        r = self.run_scan(T2, True, **self.bot_env(T2, requested=True))   # a review request moved updatedAt
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertGreaterEqual(len([c for c in self.api_calls() if "/check-runs" in c]), 1, self.api_calls())
+        self.assertTrue(self.row()["auto"]["eligible"], self.row()["auto"])   # now in scope: the bot row is an A-row
+
+    def test_a_transient_refusal_is_not_kept_and_the_row_becomes_eligible(self):
+        self.set_bots(); self.set_auto("shadow", [BOT])
+        r1 = self.run_scan(T1, True, **self.bot_env(requested=True, STUB_CI="pending"))
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        self.assertIn("dropped(bots=1 ", self.summary())
+        self.assertIsNone(self.entry())   # a refusal CI can clear without updatedAt moving is never kept
+        r2 = self.run_scan(T1, True, **self.bot_env(requested=True))   # CI ended, updatedAt unmoved
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertTrue(self.row()["auto"]["eligible"], self.row()["auto"])
+
+    def test_a_refused_entry_holding_an_eligible_result_is_never_read(self):
+        self.set_bots(); self.set_auto("shadow", [BOT])
+        self.assertEqual(self.run_scan(T1, True, **self.bot_env()).returncode, 0)
+        cache = json.loads(self.cache_path().read_text())
+        for flip in ({"eligible": True}, {"transient": True}, {"error": True}):
+            with self.subTest(flip=flip):
+                e = cache["entries"][f"{REPO}#{PR_NUM}"]
+                e["auto"] = {**e["auto"], "eligible": False, "transient": False, "error": False, **flip}
+                self.cache_path().write_text(json.dumps(cache))
+                r = self.run_scan(T1, True, **self.bot_env())
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(self.api_calls(), [f"api repos/{REPO}/pulls/{PR_NUM}"] * 2, self.api_calls())   # read afresh
+                self.assertIn("dropped(bots=1 ", self.summary())
+
+    def test_a_refused_entry_is_never_a_full_hit_for_a_row_it_does_not_drop(self):
+        self.set_bots(); self.set_auto("shadow", [BOT])
+        self.assertEqual(self.run_scan(T1, True, **self.bot_env()).returncode, 0)
+        cache = json.loads(self.cache_path().read_text())
+        e = cache["entries"][f"{REPO}#{PR_NUM}"]
+        e["pr"] = pr_json(T1)   # the same entry, now for a person's PR: the bot rule no longer drops it
+        e["auto"] = None
+        self.cache_path().write_text(json.dumps(cache))
+        r = self.run_scan(T1, True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        calls = self.api_calls()
+        self.assertEqual(len(self.mine_calls(calls)), 1, calls)   # pr-scan's own threads read
+        self.assertEqual(len([c for c in calls if "/reviews?per_page=100" in c]), 2, calls)   # pr-scan's and trivial-check's
+        self.assertTrue(self.row()["auto"]["eligible"], self.row()["auto"])
+        self.assertTrue(self.entry()["complete"])
+
+    def test_a_bot_row_outside_the_gate_is_kept_refused_with_no_result(self):
+        self.set_bots(); self.set_auto("shadow", [BOT])
+        big = pr_json(T1, BOT, False); big["changed_files"] = 40   # over the size pre-filter: the gate does not run
+        env = self.bot_env(STUB_PR_JSON=json.dumps(big))
+        self.assertEqual(self.run_scan(T1, True, **env).returncode, 0)
+        self.assertEqual(self.api_calls(), [f"api repos/{REPO}/pulls/{PR_NUM}"])
+        self.assertIsNone(self.entry()["auto"])
+        self.assertEqual(self.run_scan(T1, True, **env).returncode, 0)
+        self.assertEqual(self.api_calls(), [])
+        self.assertIn("dropped(bots=1 ", self.summary())
+
+    def test_a_changed_auto_approve_block_drops_a_refused_entry(self):
+        self.set_bots(); self.set_auto("shadow", [BOT])
+        self.assertEqual(self.run_scan(T1, True, **self.bot_env()).returncode, 0)
+        cfg = json.loads(self.state_dir.joinpath("config.json").read_text())
+        cfg["auto_approve"]["classes"] = ["docs", "patch-bump"]   # a key the old fingerprint did not read
+        self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
+        self.assertEqual(self.run_scan(T1, True, **self.bot_env()).returncode, 0)
+        self.assertEqual(len(self.api_calls()), 2, self.api_calls())
+
+
+@unittest.skipUnless(shutil.which("bash"), "bash needed")
+class TrivialCheckRefusesEarly(unittest.TestCase):
+    """trivial-check.py alone: a refusal the pull gives (here: review scope) costs that one `gh` call (#865)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kit-trivial-early-test."))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.bin = self.tmp / "bin"; self.bin.mkdir()
+        gh = self.bin / "gh"; gh.write_text(GH_STUB); gh.chmod(0o755)
+        env_dir = self.tmp / "ws" / ".context" / "reference" / "env"; env_dir.mkdir(parents=True)
+        env_dir.joinpath("config.json").write_text(json.dumps(
+            {"github": {"org": OWNER, "bots": [], "review_bot": "", "sandbox_token_prefix": "", "owner_teams": ["core"]}}))
+        self.home = self.tmp / "home"; self.home.mkdir()
+        self.home.joinpath("config.json").write_text(json.dumps({"auto_approve": {
+            "mode": "shadow", "classes": ["docs"], "docs_globs": ["*.md"], "max_files": 10, "max_lines": 200}}))
+        self.log = self.tmp / "gh.log"; self.log.write_text("")
+
+    def check(self, pr: dict) -> dict:
+        self.log.write_text("")
+        env = {k: v for k, v in os.environ.items() if k not in ("PR_WATCH_BOT_LOGIN",)}
+        env.update(PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", CONTEXT_ROOT=str(self.tmp / "ws" / ".context"),
+                   PR_REVIEW_HOME=str(self.home), WORKSPACE_GITHUB_LOGIN=ME, STUB_LOG=str(self.log),
+                   STUB_PR_JSON=json.dumps(pr))
+        r = subprocess.run([sys.executable, str(TRIVIAL), REPO, str(PR_NUM)], env=env, capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return json.loads(r.stdout)
+
+    def test_a_pr_outside_the_review_scope_costs_one_gh_call(self):
+        out = self.check(pr_json(T1, "alice", requested=False))
+        self.assertEqual(self.log.read_text().splitlines(), [f"api repos/{REPO}/pulls/{PR_NUM}"])
+        self.assertFalse(out["eligible"])
+        self.assertIsNone(out["class"])
+        self.assertEqual(out["reasons"], ["not in the user's review scope (requested: @infra)"])
+
+    def test_every_refusal_from_the_pull_alone_returns_after_it(self):
+        for name, change in (("draft", {"draft": True}), ("state", {"state": "closed"}),
+                             ("own", {"user": {"login": ME}}), ("max_files", {"changed_files": 11}),
+                             ("base", {"base": {"ref": "dev", "repo": {"default_branch": "main"}}})):
+            with self.subTest(name=name):
+                out = self.check({**pr_json(T1), **change})
+                self.assertEqual(len(self.log.read_text().splitlines()), 1, self.log.read_text())
+                self.assertFalse(out["eligible"])
+                self.assertEqual(len(out["reasons"]), 1, out["reasons"])
+
+    def test_a_pr_in_scope_still_gets_every_read(self):
+        for pr in (pr_json(T1), {**pr_json(T1, requested=False), "requested_teams": [{"slug": "core"}]}):
+            with self.subTest(pr=pr["requested_teams"]):
+                out = self.check(pr)
+                calls = self.log.read_text()
+                for read in ("/files", "/reviews", "graphql", "/check-runs", "/status"):
+                    self.assertIn(read, calls)
+                self.assertTrue(out["eligible"], out)
 
 
 if __name__ == "__main__":

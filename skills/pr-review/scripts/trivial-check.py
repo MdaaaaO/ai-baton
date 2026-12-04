@@ -4,7 +4,9 @@ Deterministic eligibility gate for the trivial-PR auto-approve path (owner decis
 Reads .context/state/pr-review/config.json `auto_approve` (PR_REVIEW_HOME overrides the dir). Prints one JSON object:
   {"eligible": bool, "class": "docs"|"patch-bump"|null, "reasons": [...], "packages": [...],
    "head": sha, "lines": n, "files": n, "ci": "...", "bot": "...", "threads_open": n}
-`reasons` lists every failed gate (empty when eligible). Exit 0 always unless the API fails — then
+`reasons` lists every failed gate (empty when eligible), except that a refusal the pull alone gives (head moved,
+state, draft, base, own PR, review scope, max_files) returns at once: one `gh` call, no files, reviews, threads or
+CI reads, and `class` null (#865). Exit 0 always unless the API fails — then
 {"eligible": false, "error": true, "reasons": [...]} and exit 1 (callers must treat error=true as NOT eligible).
 `--head SHA` refuses (reason "head moved") when the live head differs — submit-review.sh --auto passes the reviewed head.
 `--head SHA` / `--head=SHA` with an empty or non-40-hex value (an unset shell variable in the caller), a
@@ -289,6 +291,11 @@ def main():
         res["reasons"].append("not in the user's review scope (requested: " + ", ".join(req_users + ["@"+t for t in req_teams]) + ")")
     res["files"] = p["changed_files"]
     if p["changed_files"] > AA.get("max_files", 10): res["reasons"].append(f"files {p['changed_files']} > max_files")
+    # a refusal from the pull alone is final for this read (#865): the next read cannot clear it unless the PR
+    # changes (and its `updatedAt` with it), so return before the files, reviews, threads and CI reads.
+    # It only ever refuses sooner: `eligible` stays false and `class` null.
+    if res["reasons"]:
+        print(json.dumps(res, ensure_ascii=False)); return
     files = gh(f"repos/{repo}/pulls/{pr}/files?per_page=100", paginate=True)
     excl = AA.get("exclude_globs", []); man_g = AA.get("manifest_globs", []); lock_g = AA.get("lock_globs", [])
     paths = [f["filename"] for f in files]

@@ -736,6 +736,61 @@ class AutoCommentGate(ScanHarness, unittest.TestCase):
         self.assertTrue(row["auto"]["eligible"], row["auto"])
         self.assertIn(" auto=1 ", r.stdout)
 
+    # --- a posted row on the head wins over `uncertain` and `post_failed` on both gates (row-state.py 5c, 5d): a person
+    # who posted from the interactive walk cleared the head. A follow-up row (an author reply in our thread) is the one
+    # that still carries an A result after such a post ---
+
+    def _scan_posted(self, ledger: list, reviews=None):
+        self.write_config(prios=[1], max_per_tick=2)
+        cfg = json.loads(self.state_dir.joinpath("config.json").read_text())
+        cfg["auto_approve"] = {"mode": "live", "bot_authors": [], "max_files": 10, "max_lines": 200}
+        self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
+        self.write_ledger([{"repo": REPO, "pr": 503, "ts": "2026-01-01T00:00:00Z", **e} for e in ledger])
+        env = self.env(
+            use_py_shim=True,
+            STUB_DIRECT_JSON=json.dumps([direct_entry(503, "alice", "2026-01-03T00:00:00Z")]),
+            STUB_PR_503_JSON=json.dumps(pr_json(503, "alice", "a" * 40)),
+            STUB_REVIEWS_503_JSON=json.dumps(reviews or []),
+            STUB_GRAPHQL_503_JSON=json.dumps(follow_up_threads(ME, "alice")),
+        )
+        r = self.run_scan(env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return self.row(503)
+
+    def test_a_posted_row_on_the_head_clears_post_failed_on_the_a_and_c_gates(self):
+        head = "a" * 40
+        row = self._scan_posted([{"head": head, "status": "post_failed", "event": "APPROVE", "rc": 1, "error": "HTTP 422"},
+                                 {"head": head, "status": "reviewed", "event": "COMMENT", "review_id": 9}])
+        self.assertEqual(row["kind"], "follow_up", row)
+        self.assertNotIn("post failed on this head", row["auto"]["reasons"], row["auto"])
+        self.assertEqual(row["auto_comment"]["reason"], "follow-up")
+        self.assertEqual(row["ledger"], "reviewed")
+
+    def test_our_review_listed_on_the_head_clears_uncertain_on_the_a_gate(self):
+        head = "a" * 40
+        row = self._scan_posted([{"head": head, "status": "uncertain", "event": "APPROVE"}],
+                                reviews=[my_review("COMMENTED", head, 5031)])
+        self.assertEqual(row["kind"], "follow_up", row)
+        self.assertNotIn("post uncertain on this head", row["auto"]["reasons"], row["auto"])
+
+    def test_a_posted_row_on_an_older_head_leaves_post_failed_blocking(self):
+        head, old = "a" * 40, "b" * 40
+        row = self._scan_posted([{"head": head, "status": "post_failed", "event": "APPROVE", "rc": 1, "error": "HTTP 422"},
+                                 {"head": old, "status": "reviewed", "event": "COMMENT", "review_id": 9}])
+        self.assertEqual(row["kind"], "new", row)
+        self.assertFalse(row["auto"]["eligible"], row["auto"])
+        self.assertIn("post failed on this head", row["auto"]["reasons"])
+        self.assertEqual(row["auto_comment"], {"eligible": False, "reason": "post failed"})
+        self.assertEqual(row["state"], "post_failed")
+
+    def test_a_posted_row_on_an_older_head_leaves_uncertain_blocking(self):
+        head, old = "a" * 40, "b" * 40
+        row = self._scan_posted([{"head": head, "status": "uncertain", "event": "APPROVE"},
+                                 {"head": old, "status": "auto_commented", "event": "COMMENT", "review_id": 9}])
+        self.assertFalse(row["auto"]["eligible"], row["auto"])
+        self.assertIn("post uncertain on this head", row["auto"]["reasons"])
+        self.assertEqual(row["auto_comment"], {"eligible": False, "reason": "uncertain"})
+
 
 def my_review(state: str, head: str, review_id: int) -> dict:
     return {"id": review_id, "user": {"login": ME}, "state": state, "body": "", "commit_id": head}
