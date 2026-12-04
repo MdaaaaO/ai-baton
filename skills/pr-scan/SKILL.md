@@ -2,7 +2,7 @@
 name: pr-scan
 description: "Review-queue sweep: direct and team requests, then open PRs minus bots, drafts and seen heads. A script renders the <=8-row brief or NO-OP in one call, no fork; hand a row to `pr-review`. Use when sweeping the queue, often armed with `/loop 2h /pr-scan` (`--monitor`, `--fork` options)."
 metadata:
-  version: "39"
+  version: "40"
   updated: "2026-12-04"
   reviewed: "2026-12-03"
   facts: "github.display_names"

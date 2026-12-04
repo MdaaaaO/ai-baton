@@ -4,13 +4,18 @@ is judged by base/<path>, fetched once). A 404 is one `absent` row in skipped.ts
 no file; no repo-rules row is counted as a touched file's skip. Stub `gh` on PATH, no network.
 Run: make -C context-db test T=test_pr_review_repo_rules."""
 from __future__ import annotations
+import json
 import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_pr_review_scripts as base_tests  # noqa: E402  (the module, so its own cases are not collected here)
+import test_pr_scan_auto_comment as scan_tests  # noqa: E402  (ditto: its ScanHarness, not its cases)
+import test_pr_scan_row_state as row_tests  # noqa: E402
 
 FILE = {"filename": "a.txt", "status": "added", "changes": 1, "additions": 1, "deletions": 0}
 
@@ -113,6 +118,84 @@ class RepoRules(unittest.TestCase):
         moved["head"]["sha"] = "c" * 40
         out = self.fetch([FILE], {"STUB_PR_JSON": base_tests.json.dumps(moved)})
         self.assertFalse((out / "repo-rules" / "OLD.md").exists())
+
+
+HEAD = "a" * 40
+
+
+class DatalakeReauthHold(unittest.TestCase):
+    """The unattended `held` row with `reason: datalake_reauth` (runner.md, the early probe): row-state.py labels it for what it
+    is, and it stays a hold, `needs_you`, as `body_refused` is."""
+
+    def label(self, reasons):
+        tmp = Path(tempfile.mkdtemp(prefix="kit-853-rowstate."))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        q = tmp / "queue.json"
+        q.write_text(json.dumps([{"repo": row_tests.REPO, "pr": 701, "head": HEAD, "kind": "new", "auto_comment": {"eligible": False}, "mine": None}]))
+        rows = [{"repo": row_tests.REPO, "pr": 701, "head": HEAD, "status": "held", "ts": "2026-12-04T00:00:00Z",
+                 **({"reason": r} if r else {})} for r in reasons]
+        lg = tmp / "ledger.jsonl"
+        lg.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        r = subprocess.run([sys.executable, str(row_tests.ROW_STATE), "--queue", str(q), "--ledger", str(lg)],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = json.loads(r.stdout)[0]
+        self.assertEqual((out["state"], out["section"]), ("needs_you", "Needs you"), out)
+        return out["state_label"]
+
+    def test_only_datalake_reauth_holds_read_as_datalake_reauth_and_stay_needs_you(self):
+        self.assertEqual(self.label(["datalake_reauth"]), "needs you (datalake reauth)")
+        self.assertEqual(self.label(["datalake_reauth", "datalake_reauth"]), "needs you (datalake reauth)")
+
+    def test_a_mix_of_hold_reasons_is_stop_and_the_two_known_reasons_alone_keep_their_label(self):
+        self.assertEqual(self.label(["body_refused"]), "needs you (body refused)")
+        # one rule for every mix: a label other than STOP only when every hold on the head has that one reason
+        self.assertEqual(self.label(["datalake_reauth", "body_refused"]), "needs you (STOP)")
+        self.assertEqual(self.label(["datalake_reauth", None]), "needs you (STOP)")
+        self.assertEqual(self.label(["datalake_reauth", "something_else"]), "needs you (STOP)")
+        self.assertEqual(self.label([None]), "needs you (STOP)")
+
+    def test_answer_format_lists_the_label_with_what_the_person_does(self):
+        text = (Path(__file__).resolve().parents[2] / "skills" / "pr-scan" / "reference" / "answer-format.md").read_text()
+        self.assertIn("| `needs you (datalake reauth)` | Needs you | `datalake reauth` |", text)
+        self.assertIn("reauth the datalake MCP", text)
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
+class DatalakeReauthHoldBlocksUnattended(scan_tests.ScanHarness, unittest.TestCase):
+    """Both unattended gates of pr-scan.sh read `held` by status, so a datalake_reauth hold stops the A (approve) and C (comment)
+    paths on that head like any other hold; a new head is not held."""
+
+    def scan(self, ledger_head, reason="datalake_reauth"):
+        self.write_config(prios=[1], max_per_tick=2)
+        cfg = json.loads(self.state_dir.joinpath("config.json").read_text())
+        cfg["auto_approve"] = {"mode": "live", "bot_authors": [], "max_files": 10, "max_lines": 200}
+        self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
+        self.write_ledger([{"repo": scan_tests.REPO, "pr": 504, "head": ledger_head, "status": "held", "reason": reason,
+                            "ts": "2026-12-04T00:00:00Z"}])
+        env = self.env(
+            use_py_shim=True,
+            STUB_DIRECT_JSON=json.dumps([scan_tests.direct_entry(504, "alice", "2026-01-03T00:00:00Z")]),
+            STUB_PR_504_JSON=json.dumps(scan_tests.pr_json(504, "alice", HEAD)),
+            STUB_REVIEWS_504_JSON="[]",
+        )
+        r = self.run_scan(env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return self.row(504), r
+
+    def test_the_hold_refuses_the_approve_and_the_comment_gate_and_reads_needs_you_with_its_label(self):
+        row, r = self.scan(HEAD)
+        self.assertFalse(row["auto"]["eligible"], row["auto"])
+        self.assertEqual(row["auto"]["reasons"], ["held on this head"])
+        self.assertEqual(row["auto_comment"], {"eligible": False, "reason": "held"})
+        self.assertIn(" auto=0 ", r.stdout)
+        self.assertEqual((row["state"], row["section"], row["state_label"]),
+                         ("needs_you", "Needs you", "needs you (datalake reauth)"))
+
+    def test_a_new_head_is_not_held(self):
+        row, _ = self.scan("b" * 40)
+        self.assertTrue(row["auto"]["eligible"], row["auto"])
+        self.assertTrue(row["auto_comment"]["eligible"], row["auto_comment"])
 
 
 if __name__ == "__main__":

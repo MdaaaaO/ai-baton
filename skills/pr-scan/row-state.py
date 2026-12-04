@@ -11,8 +11,12 @@ Precedence (first match wins), per row:
   2. kind == done, our APPROVE stands on this head        -> watching (you approved)
   3. kind == done, our REQUEST_CHANGES stands on it       -> watching (you requested changes)
   4. kind == done otherwise (a review the kit posted)     -> handled this tick
-  5. a `held` ledger entry on this exact head             -> needs_you (STOP), or (body refused)
-      when every such entry carries `reason: body_refused` (the unattended COMMENT body was refused twice)
+  5. a `held` ledger entry on this exact head             -> needs_you (STOP), or (body refused) when every such
+      entry carries `reason: body_refused` (the unattended COMMENT body was refused twice), or (datalake reauth) when
+      every one carries `reason: datalake_reauth` (the runner's early probe failed; nobody could reauth). Any other
+      mix, two known reasons together included, or any entry with another or no reason, stays (STOP): the label
+      is a safe default, one STOP finding among the holds must not hide behind a milder label. State and section
+      are `needs_you` for all three; pr-scan.sh reads `held` by status alone, so every hold blocks the unattended paths
   5b. a `clean_pending` ledger entry on this head, nothing posted on it -> new (approve pending checks): the
       approve_on_clean gate refused only because required checks were still running; the next tick runs
       the gate again on the same head (sheet.json is bound to it), no new runner
@@ -168,6 +172,10 @@ def derive_state(row, ledger_rows):
         # a hold whose only cause is a refused review body (`reason: body_refused`, runner.md § 2) is no STOP finding
         if all(e.get("reason") == "body_refused" for e in held):
             return "needs_you", SECTION_NEEDS_YOU, "needs you (body refused)"
+        # likewise a hold whose only cause is a failed datalake probe (`reason: datalake_reauth`, runner.md): the person
+        # reauths the datalake MCP, then reviews; a mix of the two known reasons stays (STOP), as does any other reason
+        if all(e.get("reason") == "datalake_reauth" for e in held):
+            return "needs_you", SECTION_NEEDS_YOU, "needs you (datalake reauth)"
         return "needs_you", SECTION_NEEDS_YOU, "needs you (STOP)"
     if any(e.get("status") == "uncertain" for e in cur) and not posted_cur:
         return "uncertain", SECTION_NEEDS_YOU, "needs you (post uncertain)"
