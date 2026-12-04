@@ -34,7 +34,7 @@
 # (an unregistered pane may be the user's own terminal), never to an owner with any active row, and never to
 # this script's own ancestry — printing KILLED / KILL FAILED per owner; exit 1 when a kill failed, else 0. The
 # heartbeats then end the rows on their own (final stats written) within a minute. Before each SIGTERM it writes one
-# notice to the owner's terminal (`ps -o tty=`): the session, when its row ended, SIGTERM / exit code 143, no work lost,
+# notice to the owner's terminal (`ps -o tty=`; only when the owner is in that terminal's foreground group, written non-blocking): the session, when its row ended, SIGTERM / exit code 143, no work lost,
 # the pane may be closed — and logs `NOTIFIED <names> owner=<pid>`, or `NOTICE SKIPPED <names> owner=<pid>` (no
 # terminal, or the write failed) just before the KILLED line; a skipped notice never stops the kill.
 # Leases: list mode names what a sweep would free ("would free", no write); --kill frees them.
@@ -109,24 +109,32 @@ ended_hm() {
 }
 
 # notify_owner <owner> <names>: one notice on the owner's controlling terminal; 0 when written, 1 when there is no
-# terminal (`?`, `??`, `-`, empty), it is not writable, or the write failed or timed out. Never fatal to a caller.
+# terminal (`?`, `??`, `-`, empty), the owner is not in that terminal's foreground process group (another process
+# owns the pane), the device is not writable, or the write would block or failed. The write is opened O_NONBLOCK and
+# O_NOCTTY by python3 (no `timeout` binary needed), so a stopped or hung terminal skips the notice at once and the
+# sweep never waits on it. Never fatal to a caller.
 notify_owner() {
-  local owner=$1 nms=$2 tty dev nm hm="" rest=$2 when msg
+  local owner=$1 nms=$2 tty dev nm hm="" rest=$2 when msg grp tpg pg word=session
   tty=$(ps -o tty= -p "$owner" 2>/dev/null | tr -d ' ')
   case "$tty" in ''|'?'|'??'|'-') return 1;; /*) dev=$tty;; *) dev=/dev/$tty;; esac
   [ -w "$dev" ] || return 1
+  grp=$(ps -o tpgid=,pgid= -p "$owner" 2>/dev/null | tr -s ' ' | sed 's/^ //;s/ $//')
+  tpg=${grp% *}; pg=${grp#* }
+  case "$tpg" in ''|*[!0-9]*) return 1;; esac
+  [ "$tpg" = "$pg" ] || return 1
   while [ -n "$rest" ] && [ -z "$hm" ]; do
     nm=${rest%%,*}
     if [ "$nm" = "$rest" ]; then rest=""; else rest=${rest#*,}; fi
     hm=$(ended_hm "$nm")
   done
+  nms=$(printf %s "$nms" | tr -cd '[:alnum:]._,-')   # a name is data: no control bytes reach the terminal
+  case "$nms" in *,*) word=sessions;; esac
   if [ -n "$hm" ]; then when="did its handoff at ${hm}Z"; else when="did its handoff"; fi
-  msg=$(printf 'ai-baton: session %s %s.\nThe daily sweep ends this process now (SIGTERM, exit code 143).\nNo work is lost. You can close this pane.\n' "$nms" "$when")
-  if command -v timeout >/dev/null 2>&1; then
-    timeout 3 sh -c 'printf "%s\n" "$1" > "$2"' sh "$msg" "$dev" 2>/dev/null
-  else
-    { printf '%s\n' "$msg" > "$dev"; } 2>/dev/null
-  fi
+  msg=$(printf 'ai-baton: %s %s %s.\nThe daily sweep ends this process now (SIGTERM, exit code 143).\nNo work is lost. You can close this pane.\n' "$word" "$nms" "$when")
+  python3 -c 'import os, sys
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+data = (sys.argv[2] + "\n").encode()
+sys.exit(0 if os.write(fd, data) == len(data) else 1)' "$dev" "$msg" 2>/dev/null
 }
 
 # Pass 1 — every mapped log, in glob order: its owner, its name, whether its heartbeat loop still runs.

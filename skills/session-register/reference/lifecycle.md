@@ -87,7 +87,7 @@ loop ends the row itself) or `UNMAPPED` (no start line), then a summary; exit 3 
 sends SIGTERM, and only to `ZOMBIE` owners — never to an unmapped, stale, reused or unregistered pid (an unregistered
 pane may be the user's own terminal), never to an owner with any active row, and never to this script's own ancestry;
 the heartbeats then end the rows on their own, final stats written, within a minute. Before each SIGTERM it writes one
-notice to the owner's terminal, so the pane says why the process ends: the session, when its row ended, that the daily
+notice to the owner's terminal (written non-blocking, and only when the owner is in that terminal's foreground group, so a hung terminal or a pane another process owns never holds the sweep), so the pane says why the process ends: the session, when its row ended, that the daily
 sweep ends it now (SIGTERM, exit code 143), that no work is lost and that the pane can be closed; the log gets
 `NOTIFIED <names> owner=<pid>`, or `NOTICE SKIPPED …` when the owner has no terminal or the write fails, and the kill
 goes ahead either way. `kit-health` § 4 runs the list
