@@ -2,7 +2,7 @@
 name: pr-scan
 description: "Review-queue sweep: direct and team requests, then open PRs minus bots, drafts and seen heads. A script renders the <=8-row brief or NO-OP in one call, no fork; hand a row to `pr-review`. Use when sweeping the queue, often armed with `/loop 2h /pr-scan` (`--monitor`, `--fork` options)."
 metadata:
-  version: "36"
+  version: "37"
   updated: "2026-12-03"
   reviewed: "2026-12-03"
   facts: "github.display_names"
@@ -12,8 +12,9 @@ argument-hint: "[--monitor [--every SECONDS] | --fork] [--days N] [--limit N (en
 # pr-scan — the user's review queue in one shell call
 
 Working directory: the workspace root. Config `.context/state/pr-review/config.json`; ledger
-`.context/state/pr-review/ledger.jsonl`. The sweep is read-only on GitHub and on the ledger; its one write is marking
-the rows a brief printed (`surfaced` rows through `ledger-append.sh`).
+`.context/state/pr-review/ledger.jsonl`. The sweep is read-only on GitHub and on the ledger; its one write is `--mark`,
+through `ledger-append.sh`, on the rows a brief printed (`surfaced`) and the unseen rows past `max_rows` it announced
+(`announced`; `reference/answer-format.md` § NO-OP and § Template 4 hold the rule).
 
 `pr-scan.sh --brief` does the whole tick in shell: it sweeps, renders the brief (`brief.py`, layout and column rules in
 `reference/answer-format.md`) or prints the single word `NO-OP`, and with `--mark` marks exactly the rows it printed.
@@ -160,6 +161,6 @@ reports eligibility in the `**AUTO-COMMENT**` line; the scan never spawns a runn
 
 ## Skip / tune (the user's call, main session executes)
 
-- Skip a PR for its current head: append `{"repo":"<org>/x","pr":N,"head":"<sha>","status":"skipped","ts":"…"}` to the ledger.
+- Skip a PR for its current head: `printf '%s\n' '{"repo":"<o/r>","pr":<n>,"head":"<sha>","status":"skipped","ts":"<iso utc>"}' | bash $BATON/skills/pr-review/scripts/ledger-append.sh "${PR_REVIEW_HOME:-$(python3 $BATON/context-db/bin/kit_profile.py context)/state/pr-review}/ledger.jsonl"` (the sweep's own ledger path, one locked writer, never a bare `>>`; exit 0 appended, 1 bad JSON and nothing written, 3 lock busy so retry, 4 directory or write failure).
 - Change repos, freshness window, bot list, or row cap: edit `.context/state/pr-review/config.json`.
 - Change the cadence: `/loop 4h /pr-scan`, or re-arm the Monitor with `--every <seconds>` (`--every 14400` for 4 hours).

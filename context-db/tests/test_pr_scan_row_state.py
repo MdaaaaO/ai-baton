@@ -180,6 +180,65 @@ class RowStateSections(unittest.TestCase):
         self.assertEqual(by_pr[609]["section"], "Handled this tick")  # no ledger event to stand in for it
         self.assertIn("600006", by_pr[606]["state_label"])            # review id off the row when the ledger has none
 
+    HELD = '{"repo":"a/b","pr":2,"head":"h","status":"held"}'
+
+    def test_each_unusable_ledger_line_is_reported_with_number_and_reason_then_the_run_fails_closed(self):
+        self.ledger_path.write_text('7\n' + self.HELD + '\n{"repo":"a/b","pr":3,"status":"held"}\nnot json\n')
+        r = self.run_raw()
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, "")
+        lines = [ln for ln in r.stderr.splitlines() if "skipped ledger line" in ln]
+        self.assertEqual(len(lines), 3, r.stderr)
+        self.assertIn("line 1 ", lines[0])
+        self.assertIn("line 3 ", lines[1])
+        self.assertIn("without head", lines[1])
+        self.assertIn("line 4 ", lines[2])
+
+    def test_an_array_line_holding_a_held_row_never_lets_the_head_read_as_new(self):
+        self.queue_path.write_text(json.dumps([{"repo": "a/b", "pr": 1, "head": "abc", "kind": "new"}]))
+        self.ledger_path.write_text('[{"repo":"a/b","pr":1,"head":"abc","status":"held"}]\n')
+        r = self.run_raw()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, "")
+        self.assertIn("line 1", r.stderr)
+
+    def test_a_scalar_line_fails_closed(self):
+        self.ledger_path.write_text("7\n")
+        r = self.run_raw()
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, "")
+
+    def test_an_object_without_head_fails_closed(self):
+        self.ledger_path.write_text('{"repo":"a/b","pr":1,"status":"held"}\n')
+        r = self.run_raw()
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("without head", r.stderr)
+
+    def test_a_clean_ledger_is_unchanged_and_silent(self):
+        r = self.run_raw()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stderr, "")
+        self.assertEqual(len(json.loads(r.stdout)), len(QUEUE))
+
+    def test_a_glued_line_is_read_whole_with_one_note_and_keeps_its_head_from_looking_new(self):
+        self.queue_path.write_text(json.dumps([{"repo": "a/b", "pr": 5, "head": "h5", "kind": "new"}]))
+        self.ledger_path.write_text('{"repo":"a/b","pr":5,"head":"h5","status":"held"}{"repo":"x/y","pr":9,"head":"z"}\n')
+        r = self.run_raw()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len([ln for ln in r.stderr.splitlines() if ln.strip()]), 1, r.stderr)
+        self.assertEqual(json.loads(r.stdout)[0]["state"], "needs_you")
+
+    def test_invalid_utf8_in_the_ledger_does_not_crash(self):
+        self.ledger_path.write_bytes(b'{"repo":"a/b","pr":1,"head":"h","note":"\xff"}\n')
+        r = self.run_raw()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def run_raw(self):
+        return subprocess.run(
+            [sys.executable, str(ROW_STATE), "--queue", str(self.queue_path), "--ledger", str(self.ledger_path)],
+            capture_output=True, text=True, timeout=30,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
