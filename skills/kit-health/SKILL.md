@@ -2,8 +2,8 @@
 name: kit-health
 description: "Audits the kit on this machine: frontmatter versioning, env-value leaks, env-store coverage, wiring, an engine smoke; `lint` mode checks the store. Run after `make claude_sync`, monthly, when a skill misbehaves, or to lint the store."
 metadata:
-  version: "91"
-  updated: "2026-12-02"
+  version: "92"
+  updated: "2026-12-03"
   reviewed: "2026-11-04"
   facts: "aws.profile kit-health"
 user-invocable: true

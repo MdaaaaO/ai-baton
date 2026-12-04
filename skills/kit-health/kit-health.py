@@ -1528,6 +1528,7 @@ PR_REVIEW_ENUMS = {
     "auto_comment.mode": ("off", "shadow", "live"),
     "auto_comment.approve_on_clean": ("off", "shadow", "live"),
     "auto_comment.on_stop": ("hold", "comment", "request_changes"),
+    "walk.auto_dive": ("none", "warn", "all"),
 }
 
 
@@ -1549,6 +1550,34 @@ def config_enum_errors(cfg: dict) -> list[str]:
     hrs = pr_review_key(cfg, "auto_comment.approve_pending_hours")
     if hrs is not None and (isinstance(hrs, bool) or not isinstance(hrs, (int, float)) or hrs <= 0):
         out.append(f"`auto_comment.approve_pending_hours` is {json.dumps(hrs)} — must be a positive number (hours)")
+    return out
+
+
+def config_placeholder_warnings(cfg: dict, today: dt.date | None = None) -> list[str]:
+    """One line per `<...>` placeholder left in `decided`, `shadow_review_due` or a `require_bot_review` entry of
+    the auto_approve block, and one for a `shadow_review_due` date already past while `mode` is `shadow` (#861).
+    Nothing when `auto_approve.mode` is off or absent: a gate that is off reads none of them."""
+    mode = pr_review_key(cfg, "auto_approve.mode")
+    if not isinstance(mode, str) or mode == "off":
+        return []
+    out = []
+    ph = re.compile(r"^\s*<.*>\s*$")
+    for key in ("decided", "shadow_review_due"):
+        val = pr_review_key(cfg, f"auto_approve.{key}")
+        if isinstance(val, str) and ph.match(val):
+            out.append(f"`auto_approve.{key}` is still the placeholder {json.dumps(val)} — set the real value")
+    reqs = pr_review_key(cfg, "auto_approve.require_bot_review")
+    for ent in reqs if isinstance(reqs, list) else []:
+        if isinstance(ent, str) and ph.match(ent):
+            out.append(f"`auto_approve.require_bot_review` entry {json.dumps(ent)} is still a placeholder — name a real repo")
+    due = pr_review_key(cfg, "auto_approve.shadow_review_due")
+    if mode == "shadow" and isinstance(due, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", due.strip()):
+        try:
+            d = dt.date.fromisoformat(due.strip())
+        except ValueError:
+            return out
+        if d < (today or dt.date.today()):
+            out.append(f"`auto_approve.shadow_review_due` {due} is past — review the shadow run, then go live or move the date")
     return out
 
 
@@ -1728,13 +1757,16 @@ def pr_review_config_check(r: Report) -> None:
             enum_bad = config_enum_errors(c) if isinstance(c, dict) else []
             for line in enum_bad:
                 r.add(ERR, "machine", f"pr-review config: unknown enum value: {line}")
+            ph_warn = config_placeholder_warnings(c) if isinstance(c, dict) else []
+            for line in ph_warn:
+                r.add(WARN, "machine", f"pr-review config: {line}")
             missing = kit_profile.review_facts_missing(kit_profile.review_facts(), ["login", "owner"])
             for line in missing:
                 r.add(WARN, "machine", f"pr-review: {line}")
             bad = [x for x in c.get("sweep_repos", []) if org and not x.startswith(org + "/")]
             if bad:
                 r.add(WARN, "machine", f"pr-review config `sweep_repos` outside `{org}/`: {', '.join(bad)}")
-            if not stale and not missing and not bad and not enum_bad:
+            if not stale and not missing and not bad and not enum_bad and not ph_warn:
                 r.add(OK, "machine", f"pr-review config holds tuning only; its facts resolve (`owner` = `{org}`)")
         except json.JSONDecodeError:
             r.add(ERR, "machine", "`.context/state/pr-review/config.json` is not valid JSON")

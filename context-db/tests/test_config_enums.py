@@ -109,6 +109,56 @@ class ConfigEnums(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("unknown enum value", r.stdout)
 
+    def test_walk_auto_dive_is_an_enum(self):
+        kh = load()
+        for v in ("none", "warn", "all"):
+            with self.subTest(v=v):
+                self.assertEqual(kh.config_enum_errors({"walk": {"auto_dive": v}}), [])
+        found = kh.config_enum_errors({"walk": {"auto_dive": "some"}})
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("walk.auto_dive", found[0])
+
+    def test_a_placeholder_in_a_live_gate_warns_once_each_and_off_is_quiet(self):
+        kh = load()
+        day = kh.dt.date(2026, 12, 3)
+        cfg = {"auto_approve": {"mode": "shadow", "decided": "<YYYY-MM-DD>", "shadow_review_due": "<YYYY-MM-DD>",
+                                "require_bot_review": ["<org>/<repo-a>", "acme/real"]}}
+        self.assertEqual(len(kh.config_placeholder_warnings(cfg, day)), 3, kh.config_placeholder_warnings(cfg, day))
+        cfg["auto_approve"]["mode"] = "live"
+        self.assertEqual(len(kh.config_placeholder_warnings(cfg, day)), 3)
+        cfg["auto_approve"]["mode"] = "off"
+        self.assertEqual(kh.config_placeholder_warnings(cfg, day), [])
+        self.assertEqual(kh.config_placeholder_warnings({}, day), [])
+
+    def test_a_past_shadow_review_due_warns_and_a_future_one_does_not(self):
+        kh = load()
+        day = kh.dt.date(2026, 12, 3)
+        def cfg(due, mode="shadow"):
+            return {"auto_approve": {"mode": mode, "decided": "2026-01-01", "shadow_review_due": due}}
+        past = kh.config_placeholder_warnings(cfg("2026-12-02"), day)
+        self.assertEqual(len(past), 1, past)
+        self.assertIn("past", past[0])
+        self.assertEqual(kh.config_placeholder_warnings(cfg("2026-12-03"), day), [])
+        self.assertEqual(kh.config_placeholder_warnings(cfg("2027-01-01"), day), [])
+        self.assertEqual(kh.config_placeholder_warnings(cfg("2026-12-02", "off"), day), [])
+
+    def test_the_full_run_section_warns_on_the_kits_own_example(self):
+        kh = load()
+        with tempfile.TemporaryDirectory(prefix="kit-enums-test.") as tmp:
+            d = Path(tmp) / ".context" / "state" / "pr-review"
+            d.mkdir(parents=True)
+            (d / "config.json").write_text((KIT / "pr-review" / "config.example.json").read_text(encoding="utf-8"))
+            old = kh.CTX
+            kh.CTX = Path(tmp) / ".context"
+            try:
+                r = kh.Report()
+                kh.pr_review_config_check(r)
+            finally:
+                kh.CTX = old
+        text = "\n".join(r.lines)
+        self.assertEqual(text.count("is still the placeholder"), 2, text)
+        self.assertIn("require_bot_review", text)
+
 
 if __name__ == "__main__":
     unittest.main()
