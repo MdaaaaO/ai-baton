@@ -33,7 +33,10 @@
 # --kill sends SIGTERM to the ZOMBIE owners only — never to an unmapped, stale, reused, dead or unregistered pid
 # (an unregistered pane may be the user's own terminal), never to an owner with any active row, and never to
 # this script's own ancestry — printing KILLED / KILL FAILED per owner; exit 1 when a kill failed, else 0. The
-# heartbeats then end the rows on their own (final stats written) within a minute.
+# heartbeats then end the rows on their own (final stats written) within a minute. Before each SIGTERM it writes one
+# notice to the owner's terminal (`ps -o tty=`): the session, when its row ended, SIGTERM / exit code 143, no work lost,
+# the pane may be closed — and logs `NOTIFIED <names> owner=<pid>`, or `NOTICE SKIPPED <names> owner=<pid>` (no
+# terminal, or the write failed) just before the KILLED line; a skipped notice never stops the kill.
 # Leases: list mode names what a sweep would free ("would free", no write); --kill frees them.
 # Standby rows: the same split — list mode prints "would retire <name>" for a `standby` row past its `expires`
 # (`swarm.standby_hours`), --kill retires it; each is followed by `owns: <tickets, PRs>`.
@@ -96,6 +99,34 @@ try:
 except ValueError:
     sys.exit(0)
 print(max(0, int((d.datetime.now(d.timezone.utc) - t).total_seconds() // 60)))' "$v" 2>/dev/null
+}
+
+# ended_hm <name>: the HH:MM of the live row's `ended_at:` (UTC), '' when it has none or it does not parse.
+ended_hm() {
+  local v
+  v=$(sed -n '2,/^---$/{s/^ended_at:[[:space:]]*//p;}' "$CTX/sessions/$1.md" 2>/dev/null | head -n 1 | tr -d '"'"'"' ')
+  case "$v" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) v=${v#*T}; echo "${v%:*}";; esac
+}
+
+# notify_owner <owner> <names>: one notice on the owner's controlling terminal; 0 when written, 1 when there is no
+# terminal (`?`, `??`, `-`, empty), it is not writable, or the write failed or timed out. Never fatal to a caller.
+notify_owner() {
+  local owner=$1 nms=$2 tty dev nm hm="" rest=$2 when msg
+  tty=$(ps -o tty= -p "$owner" 2>/dev/null | tr -d ' ')
+  case "$tty" in ''|'?'|'??'|'-') return 1;; /*) dev=$tty;; *) dev=/dev/$tty;; esac
+  [ -w "$dev" ] || return 1
+  while [ -n "$rest" ] && [ -z "$hm" ]; do
+    nm=${rest%%,*}
+    if [ "$nm" = "$rest" ]; then rest=""; else rest=${rest#*,}; fi
+    hm=$(ended_hm "$nm")
+  done
+  if [ -n "$hm" ]; then when="did its handoff at ${hm}Z"; else when="did its handoff"; fi
+  msg=$(printf 'ai-baton: session %s %s.\nThe daily sweep ends this process now (SIGTERM, exit code 143).\nNo work is lost. You can close this pane.\n' "$nms" "$when")
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 3 sh -c 'printf "%s\n" "$1" > "$2"' sh "$msg" "$dev" 2>/dev/null
+  else
+    { printf '%s\n' "$msg" > "$dev"; } 2>/dev/null
+  fi
 }
 
 # Pass 1 — every mapped log, in glob order: its owner, its name, whether its heartbeat loop still runs.
@@ -162,6 +193,8 @@ for ((i = 0; i < total; i++)); do
   fi
   zombies=$((zombies+1))
   if [ "$kill_mode" = 1 ]; then
+    if notify_owner "$owner" "$anames"; then echo "NOTIFIED $anames owner=$owner"
+    else echo "NOTICE SKIPPED $anames owner=$owner"; fi
     if kill -TERM "$owner" 2>/dev/null; then echo "KILLED $anames owner=$owner comm=$comm row=$rows"
     else failed=$((failed+1)); echo "KILL FAILED $anames owner=$owner comm=$comm row=$rows"; fi
   else
