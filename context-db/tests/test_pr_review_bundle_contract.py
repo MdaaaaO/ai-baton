@@ -74,6 +74,12 @@ class BundleContract(unittest.TestCase):
         self.assertRegex(flat, r"not read in full[^.]*at most 3 paths")
         self.assertIn("not reviewed:", norm(self.ref), "runner.md's NOTE row does not carry the not-reviewed lines to the walk")
 
+    def test_auto_runner_falls_back_on_a_file_the_bundle_could_not_show(self):
+        flat = norm(AUTO_RUNNER.read_text(encoding="utf-8"))
+        for needle in ("coverage.files_complete", "coverage.unreadable", "`no-patch`", "`skipped.tsv`",
+                       "AUTO: fallback — bundle cannot show every touched file"):
+            self.assertIn(needle, flat, f"auto-runner.md lost its coverage fallback: {needle}")
+
     def test_the_generated_bundle_note_does_not_forbid_the_allowed_live_read(self):
         fetch = (KIT / "skills" / "pr-review" / "scripts" / "fetch-context.sh").read_text(encoding="utf-8")
         note = re.search(r'note: "([^"]*)"', fetch).group(1)

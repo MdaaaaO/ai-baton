@@ -228,9 +228,9 @@ class FetchContextStub(unittest.TestCase):
 
     def test_flaky_blob_recovers_after_retries_and_gone_blob_is_recorded_skipped(self):
         files = [
-            {"filename": "flaky.txt", "status": "added", "changes": 1, "additions": 1, "deletions": 0},
+            {"filename": "flaky.txt", "status": "added", "changes": 1, "additions": 1, "deletions": 0, "patch": "@@ -0,0 +1 @@\n+x"},
             {"filename": "gone.txt", "status": "added", "changes": 1, "additions": 1, "deletions": 0},
-            {"filename": "ok.txt", "status": "added", "changes": 1, "additions": 1, "deletions": 0},
+            {"filename": "ok.txt", "status": "added", "changes": 1, "additions": 1, "deletions": 0, "patch": "@@ -0,0 +1 @@\n+x"},
         ]
         r, out = self.run_fetch(files)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -240,6 +240,7 @@ class FetchContextStub(unittest.TestCase):
         skipped = (out / "skipped.tsv").read_text()
         self.assertIn("gone.txt", skipped)
         self.assertIn("fetch-failed", skipped)
+        self.assertEqual(skipped.count("gone.txt"), 1)   # gone.txt has no patch either: the fetch-failed row stays its one row (#843)
         self.assertNotIn("flaky.txt", skipped)  # it recovered — not a skip
         bundle = json.loads((out / "bundle.json").read_text())
         self.assertEqual(bundle["bundle"]["skipped_detail"], str(out / "skipped.tsv"))

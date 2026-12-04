@@ -97,11 +97,11 @@ class FreshBundle(unittest.TestCase):
     # --- #852: bundle_max_kb counts every touched file ---
 
     def test_a_big_modified_and_a_big_added_file_are_skipped_with_a_size_row(self):
-        files = [row("mod.py", "modified", changes=9000), row("add.py", "added", changes=9000), row("small.py")]
+        files = [row("mod.py", "modified", changes=9000), row("add.py", "added", changes=9000), dict(row("small.py"), patch="@@ -1 +1 @@\n-a\n+b")]
         r, out = self.run_fetch(files)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         rows = {ln.split("\t")[0]: ln.split("\t")[1] for ln in (out / "skipped.tsv").read_text().splitlines()}
-        self.assertEqual(sorted(rows), ["add.py", "mod.py"])
+        self.assertEqual(sorted(rows), ["add.py", "mod.py"])   # mod.py and add.py also have no patch: the size row stays the one row (#843)
         for reason in rows.values():
             self.assertTrue(reason.startswith("size: ~"), reason)
         self.assertEqual(self.tree(out / "head"), ["small.py"])

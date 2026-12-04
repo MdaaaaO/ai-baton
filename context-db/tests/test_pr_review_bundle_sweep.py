@@ -158,6 +158,17 @@ class BundleCoverage(unittest.TestCase):
         self.assertIn("no-patch 1", r.stdout)
         self.assertIn("unreadable: 2 (img.png, lock/uv.lock)", r.stdout)
 
+    def test_a_big_file_without_patch_keeps_its_size_row_only_and_stays_unreadable(self):
+        big = file_row("huge.yaml", changes=9000)
+        del big["patch"]
+        r, out = self.run_fetch([big, file_row("a.py")], extra_env=self.pr_with_changed(2))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rows = [ln.split("\t") for ln in (out / "skipped.tsv").read_text().splitlines()]
+        self.assertEqual([x[0] for x in rows], ["huge.yaml"])
+        self.assertTrue(rows[0][1].startswith("size: "), rows)
+        cov = json.loads((out / "bundle.json").read_text())["coverage"]
+        self.assertEqual([u["path"] for u in cov["unreadable"]], ["huge.yaml"])
+
     def test_more_changed_files_than_listed_is_files_complete_false_and_said_in_the_summary(self):
         r, out = self.run_fetch([file_row("a.py"), file_row("b.py"), file_row("c.py")], extra_env=self.pr_with_changed(3500))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

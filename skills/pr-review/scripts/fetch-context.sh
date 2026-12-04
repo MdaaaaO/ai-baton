@@ -15,7 +15,8 @@
 # Base blobs come from the merge base of base and head (manifest.json merge_base), or from base.sha when the compare call fails.
 # Coverage (manifest.json and bundle.json `coverage`): files_listed vs pr_meta.changed_files (files_complete is false when the list is shorter, or
 # changed_files is unknown), and `unreadable` = every listed file GitHub sent no `patch` for (binary, or a diff too large), with a reason.
-# Such a file gets one `no-patch` row in skipped.tsv (when no other row names it) and a null `diff` in bundle.json. Recording only: nothing here
+# One row per file: a glob, cap, size or fetch-failed row wins, the `no-patch` row is added only when none of them names the file (the
+# file stays in coverage.unreadable either way). Such a file gets one `no-patch` row in skipped.tsv (when no other row names it) and a null `diff` in bundle.json. Recording only: nothing here
 # changes what is deleted or when bundle.json is written.
 # Prints the manifest summary; the SKILL tells the model what to do with it.
 set -uo pipefail
