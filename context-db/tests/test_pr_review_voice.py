@@ -1,0 +1,137 @@
+"""#872: the runner drafts in the workspace's own wording.
+fetch-context.sh copies config.json `voice_file` (a path from the workspace root) to `$CTX/voice.md`, 30 lines at most, and writes
+none when the key is unset; a bad or unreadable path is one line in errors.txt and exit 0. A head move also removes the files the
+runner, the walk and post.sh wrote for the old head. `submit-review.sh preview` warns on stderr, with `max_sentence_words` set, when a
+sentence is longer, and changes nothing else. Stub `gh` on PATH in a temp dir, never GitHub.
+Run: make -C context-db test T=test_pr_review_voice."""
+from __future__ import annotations
+import json
+import shutil
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_pr_review_scripts as base_tests  # noqa: E402  (the module, so its own cases are not collected here)
+import test_pr_review_preview as preview_tests  # noqa: E402
+
+FILE = {"filename": "a.txt", "status": "added", "changes": 1, "additions": 1, "deletions": 0}
+
+
+def words(n: int) -> str:
+    return " ".join(f"word{i}" for i in range(n)) + "."
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
+class VoiceFile(unittest.TestCase):
+    def setUp(self):
+        self.h = base_tests.FetchContextStub("run_fetch")
+        self.h.setUp()
+        self.addCleanup(shutil.rmtree, self.h.tmp, True)
+        self.ws = self.h.tmp / "ws"
+        (self.ws / "rules").mkdir()
+        (self.ws / "rules" / "voice.md").write_text("".join(f"rule line {i}\n" for i in range(1, 41)))
+
+    def cfg(self, **kw):
+        self.h.state_dir.joinpath("config.json").write_text(json.dumps({"bundle_max_files": 60, "bundle_max_kb": 200, **kw}))
+
+    def fetch(self, extra=None):
+        r, out = self.h.run_fetch([FILE], extra_env=extra)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return out
+
+    def test_set_writes_at_most_30_lines_and_unset_writes_none_or_removes_the_old_one(self):
+        self.cfg(voice_file="rules/voice.md")
+        out = self.fetch()
+        lines = (out / "voice.md").read_text().splitlines()
+        self.assertEqual((len(lines), lines[0], lines[-1]), (30, "rule line 1", "rule line 30"))
+        self.assertNotIn("voice", (out / "errors.txt").read_text())
+        self.cfg(voice_file=None)  # unset again: the file of the earlier fetch is removed
+        out = self.fetch()
+        self.assertFalse((out / "voice.md").exists())
+        self.assertNotIn("voice", (out / "errors.txt").read_text())
+
+    def test_a_short_file_is_copied_whole(self):
+        (self.ws / "rules" / "voice.md").write_text("plain words\nshort sentences\n")
+        self.cfg(voice_file="rules/voice.md")
+        self.assertEqual((self.fetch() / "voice.md").read_text(), "plain words\nshort sentences\n")
+
+    def test_a_bad_value_is_one_errors_line_no_file_and_exit_0(self):
+        outside = self.h.tmp / "outside.md"
+        outside.write_text("not the workspace\n")
+        (self.ws / "rules" / "link.md").symlink_to(outside)
+        (self.ws / "rules" / "dir").mkdir()
+        for value in ("rules/missing.md", str(outside), "rules/link.md", 7):
+            self.cfg(voice_file=value)
+            out = self.fetch()
+            self.assertFalse((out / "voice.md").exists(), value)
+            err = [ln for ln in (out / "errors.txt").read_text().splitlines() if "voice_file" in ln]
+            self.assertEqual(len(err), 1, (value, err))
+
+    def test_a_head_move_removes_what_was_written_for_the_old_head(self):
+        mine = ("triage.json", "sheet.json", "traps.json", "ff.json", "impact.json",
+                "request.draft.json", "walk.json", "kb.json", "request.json", "post.log")
+        out = self.fetch()
+        for n in mine:
+            (out / n).write_text("[]")
+        out = self.fetch()  # the same head keeps them
+        self.assertTrue(all((out / n).exists() for n in mine))
+        moved = json.loads(base_tests.PR_JSON)
+        moved["head"]["sha"] = "c" * 40
+        out = self.fetch({"STUB_PR_JSON": json.dumps(moved)})
+        self.assertEqual([n for n in mine if (out / n).exists()], [])
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
+class SentenceWarning(unittest.TestCase):
+    def setUp(self):
+        self.p = preview_tests.PreviewShowsWhatPosts("preview")
+        self.p.setUp()
+        self.addCleanup(shutil.rmtree, self.p.tmp, True)
+        self.cfgfile = self.p.tmp / "ws" / ".context" / "state" / "pr-review" / "config.json"
+
+    def run_preview(self, comments, body="", **cfg):
+        self.cfgfile.write_text(json.dumps({"footer": "", "auto_approve": {"mode": "off"}, **cfg}))
+        req = self.p.tmp / "req.json"
+        req.write_text(json.dumps({"event": "COMMENT", "body": body, "comments": comments}))
+        import subprocess
+        return subprocess.run(["bash", str(preview_tests.SUBMIT), "preview", "--repo", preview_tests.REPO, "--pr", preview_tests.PR,
+                               "--head", preview_tests.HEAD, "--request", str(req)], env=self.p.env(preview_tests.FILES),
+                              capture_output=True, text=True, timeout=30)
+
+    def voice_lines(self, r):
+        return [ln for ln in r.stderr.splitlines() if "voice" in ln]
+
+    def test_warns_once_on_a_30_word_sentence_and_exits_0_with_the_output_unchanged(self):
+        c = [{"path": "a.txt", "line": 1, "body": "Short one. " + words(30)}, {"path": "a.txt", "line": 2, "body": "Fine."}]
+        base = self.run_preview(c)
+        r = self.run_preview(c, max_sentence_words=25)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.voice_lines(r), ["warning: voice: 1 sentence(s) over 25 words (comment 1 (a.txt:1))"])
+        self.assertEqual(r.stdout, base.stdout, "the preview on stdout, digest included, is byte-identical")
+        self.assertEqual([ln for ln in r.stderr.splitlines() if "voice" not in ln], base.stderr.splitlines())
+
+    def test_no_warning_at_the_limit_in_code_or_when_the_key_is_unset(self):
+        at_limit = {"path": "a.txt", "line": 1, "body": words(25)}
+        code = {"path": "a.txt", "line": 2, "body": "```\n" + words(40) + "\n```\nand `" + words(40) + "` end."}
+        r = self.run_preview([at_limit, code], max_sentence_words=25)
+        self.assertEqual((r.returncode, self.voice_lines(r)), (0, []), r.stderr)
+        long_c = [{"path": "a.txt", "line": 1, "body": words(60)}]
+        for cfg in ({}, {"max_sentence_words": None}):
+            r = self.run_preview(long_c, **cfg)
+            self.assertEqual((r.returncode, self.voice_lines(r)), (0, []), r.stderr)
+            self.assertNotIn("voice", r.stdout)
+
+    def test_the_body_and_a_list_item_count_and_a_bad_value_warns_without_refusing(self):
+        r = self.run_preview([{"path": "a.txt", "line": 1, "body": "- " + words(30) + "\n- ok"}], body=words(30), max_sentence_words=25)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.voice_lines(r), ["warning: voice: 2 sentence(s) over 25 words (body, comment 1 (a.txt:1))"])
+        for bad in (0, -3, 2.5, "25", True):
+            r = self.run_preview([{"path": "a.txt", "line": 1, "body": words(60)}], max_sentence_words=bad)
+            self.assertEqual(r.returncode, 0, (bad, r.stderr))
+            self.assertEqual(len(self.voice_lines(r)), 1, (bad, r.stderr))
+            self.assertIn("digest:", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

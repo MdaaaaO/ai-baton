@@ -187,6 +187,8 @@ AUTOC_MODE=$(jq -r '.auto_comment.mode // "off"' "$ROOT/config.json")
 APPROVE_CLEAN=$(jq -r '.auto_comment.approve_on_clean // "off" | if type=="object" then (.mode // "off") else . end | if type=="string" then . else tojson end' "$ROOT/config.json")
 # the clean_pending retry window, hours (a positive number; anything else reads as the 6 h default)
 PEND_H=$(jq -r '.auto_comment.approve_pending_hours | if type=="number" and . > 0 then . else 6 end' "$ROOT/config.json")
+# max_sentence_words (#872): the preview's sentence-length warning (unset: no check; a bad value: one warning there, no refusal, no exit change)
+MAXW=$(jq -r 'if (.max_sentence_words // null) == null then "unset" else .max_sentence_words as $v | if ($v | type) == "number" and $v >= 1 and $v == ($v | floor) then ($v | floor | tostring) else "bad" end end' "$ROOT/config.json" 2>/dev/null) || MAXW=unset
 TRIVIAL=$(dirname "$0")/trivial-check.py
 mkdir -p "$ROOT/.submitted"; find "$ROOT/.submitted" -mindepth 1 -maxdepth 1 -type d -mtime +"$RET" -exec rm -rf {} + 2>/dev/null
 usage(){ echo "usage: submit-review.sh preview|submit|post --repo O/R --pr N --head SHA --request FILE [--confirm DIGEST] [--auto] [--auto-comment [--triage FILE]] [--list-waits \"S1 S2 S3\"]" >&2; exit 2; }
@@ -597,6 +599,18 @@ if [ "$cmd" = preview ] || [ "$cmd" = post ]; then
       "  - \(.path|pvis):\(if .start_line then "\(.start_line)[\(.start_side // "RIGHT")]-" else "" end)\(.line) [\(.side)]",
       mark("comment"; .body|cnt), (.body | lines[] | "      " + .)' <<<"$payload"
   jq -r '.comments | to_entries[] | select((.value.body | length) > 350) | "warning: inline comment \(.key + 1) (\(.value.path):\(.value.line)) is \(.value.body | length) characters (soft cap about 350) — review-writing.md § Body"' <<<"$payload" >&2
+  # voice (#872): config.json max_sentence_words set -> one stderr line when a sentence of the body or an inline comment is longer. Prose only (fenced and
+  # inline code is skipped); a warning, never a refusal: stdout, the digest and every exit code are as without it. A value that is no whole number >= 1 is
+  # one warning and no check. Unset: nothing printed.
+  if [ "$MAXW" != unset ]; then
+    case $MAXW in
+      bad) echo "warning: voice: max_sentence_words in $ROOT/config.json must be a whole number, 1 or more (a JSON number): sentence length not checked" >&2;;
+      *) jq -r --argjson max "$MAXW" 'def prose: gsub("(?s)```.*?```"; " ") | gsub("(?s)```.*$"; " ") | gsub("`[^`]*`"; " ");
+          def longs: prose | [split("(?<=[.!?])\\s+|\\n[ \\t]*\\n|\\n[ \\t]*([-*]|[0-9]+\\.)[ \\t]+"; null)[] | [splits("\\s+") | select(test("[A-Za-z0-9]"))] | select(length > $max)] | length;
+          [(.body | longs) as $n | select($n > 0) | {w: "body", n: $n}] + [.comments | to_entries[] | (.value.body | longs) as $n | select($n > 0) | {w: "comment \(.key + 1) (\(.value.path):\(.value.line))", n: $n}]
+          | if length == 0 then empty else "warning: voice: \(map(.n) | add) sentence(s) over \($max) words (\(map(.w) | join(", ")))" end' "$req" >&2 || echo "warning: voice: sentence length could not be checked" >&2;;
+    esac
+  fi
   echo "-- body --"; jq -r "$vis"'mark("body"; .body|cnt), (.body | lines[] | "      " + .)' <<<"$payload"; echo "-- end body --"
   escaped=$(jq -r "$vis"'([.comments[] | .path|pcnt] | add // 0) as $p | ([.comments[] | .body|cnt] | add // 0) as $c | (.body|cnt) as $b
     | if $p + $c + $b > 0 then "!! shown JSON-escaped in this preview: \($p + $c + $b) control characters (\($p) in paths, \($c) in inline comments, \($b) in the body); the posted text and the digest are unchanged" else empty end' <<<"$payload")

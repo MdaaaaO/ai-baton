@@ -35,6 +35,8 @@
 # (a path test only: a repo with `models/` at its root is not covered; the runner still judges BI tables and reshaping SQL).
 # Readers of the two additions: agents/review-runner.md (repo-rules/, skipped.tsv rows, modelling) and the tests (test_pr_review_repo_rules.py, test_pr_review_bundle_contract.py);
 # trivial-check.py, auto-runner, row-state.py and pr-scan.sh read neither.
+# voice.md (#872): with config.json voice_file set (a path from the workspace root), the first 30 lines of that file, for agents/review-runner.md step 6 (the
+# only reader; auto-runner does not draft inline text) and removed by post.sh with the rest of the bundle. Unset: no file. A bad or unreadable path: one line in errors.txt, exit 0, no file.
 # Prints the manifest summary; the SKILL tells the model what to do with it.
 set -uo pipefail
 FILES_CAP=3000   # the files API lists at most this many files: a list this long may be cut, so never complete
@@ -111,11 +113,32 @@ head=$(jq -r .head.sha "$out/pr.json"); base=$(jq -r .base.sha "$out/pr.json"); 
 # a runner sheet written for another head (or for an unknown one: no manifest) is stale — remove it, so the
 # approve_on_clean gate (submit-review.sh) can never read an old clean sheet as this head's
 if [ "$prev_head" != "$head" ]; then
-  stale=$(cd "$out" && ls triage.json sheet.json traps.json ff.json impact.json 2>/dev/null | tr '\n' ' ')
+  stale=$(cd "$out" && ls triage.json sheet.json traps.json ff.json impact.json request.draft.json walk.json kb.json request.json post.log 2>/dev/null | tr '\n' ' ')
   # the bundle belongs to a head too: a bundle.json is the mark of a COMPLETE bundle, so it goes first
   rm -f "$out/bundle.json" "$out/bundle.json.tmp"; rm -rf "$out/head" "$out/base" "$out/diffs" "$out/repo-rules"
-  [ -z "$stale" ] || { (cd "$out" && rm -f triage.json sheet.json traps.json ff.json impact.json); echo "note: head ${prev_head:0:9} -> ${head:0:9}: removed the stale runner sheet (${stale% })" >&2; }
+  [ -z "$stale" ] || { (cd "$out" && rm -f triage.json sheet.json traps.json ff.json impact.json request.draft.json walk.json kb.json request.json request.json.tmp post.log); echo "note: head ${prev_head:0:9} -> ${head:0:9}: removed the stale runner sheet (${stale% })" >&2; }
 fi
+# voice.md (#872): the workspace's own wording rule, the first 30 lines of config.json voice_file (a path from the workspace root), for
+# the runner to read before it writes a `comment`. Removed on every fetch (so unsetting the key leaves no file), written only when the key is
+# set. A bad value (not a string, absolute, a `..` part, outside the workspace, not a readable file) is one line in errors.txt, no voice.md,
+# and the exit stays 0: a review that needs no wording is never refused, and nothing unattended rests on this file.
+rm -f "$out/voice.md" "$out/voice.md.tmp"
+VF=$(jq -r 'if (.voice_file // null) == null or .voice_file == "" then "u:" elif (.voice_file | type) == "string" then "s:" + .voice_file else "b:" end' "$ROOT/config.json" 2>/dev/null) || VF="b:"
+case $VF in
+  u:) ;;
+  s:*)
+    vp=${VF#s:}; ws=$(dirname "$CTX")
+    case "/$vp/" in /\/*|*/../*) vf_why="must be a path from the workspace root, not absolute and with no .. part";; *) vf_why="";; esac
+    if [ -z "$vf_why" ]; then
+      vreal=$(python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$ws/$vp" 2>/dev/null); wreal=$(python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$ws" 2>/dev/null)
+      case "$vreal/" in "$wreal"/?*) ;; *) vf_why="resolves outside the workspace";; esac
+    fi
+    if [ -z "$vf_why" ] && ! { [ -f "$vreal" ] && [ -r "$vreal" ]; }; then vf_why="is not a readable file"; fi
+    if [ -n "$vf_why" ]; then echo "voice_file in $ROOT/config.json ($vp) $vf_why: no voice.md" >> "$ERR"
+    elif head -n 30 "$vreal" 2>/dev/null | head -c 8192 > "$out/voice.md.tmp" && mv "$out/voice.md.tmp" "$out/voice.md"; then :
+    else rm -f "$out/voice.md.tmp"; echo "voice_file in $ROOT/config.json ($vp) could not be read: no voice.md" >> "$ERR"; fi;;
+  *) echo "voice_file in $ROOT/config.json must be a string, a path from the workspace root: no voice.md" >> "$ERR";;
+esac
 pages "repos/$repo/pulls/$pr/files?per_page=100" > "$out/files.json" || fail "cannot fetch the file list"
 get "repos/$repo/pulls/$pr" -H 'Accept: application/vnd.github.diff' > "$out/diff.patch" || { echo "diff fetch failed (huge PR?) — per-file patches in files.json/diffs/ still apply" >> "$ERR"; : > "$out/diff.patch"; }
 pages "repos/$repo/pulls/$pr/reviews?per_page=100" > "$out/reviews.json" || fail "cannot fetch reviews — mode would be wrong"
