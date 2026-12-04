@@ -97,7 +97,7 @@ case $bot_rc in
   *) fail "bot-verdict.sh failed: $(head -1 "$bot_err")" ;;
 esac
 rm -f "$bot_err"
-# the merge base of base and head (#850): a base that moved on since the branch was cut would show its own newer changes as
+# the merge base of base and head: a base that moved on since the branch was cut would show its own newer changes as
 # this PR's deletions. One compare call; a failure is a line in errors.txt and the base blobs come from base.sha.
 merge_base=""
 if [ "$bundle" = 1 ]; then
@@ -121,7 +121,7 @@ jq -n --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg base "$base
 # ---- bundle: the files at head and base, per-file patches, KB traps — fetched once, in parallel, by shell ----
 bundled_head=0; bundled_base=0; skipped=0
 if [ "$bundle" = 1 ]; then
-  # a fetch for a new head keeps nothing of an earlier one (#849): files that left the PR, and a blob that fails now
+  # a fetch for a new head keeps nothing of an earlier one: files that left the PR, and a blob that fails now
   # must not show the content of an older head
   rm -rf "$out/head" "$out/base" "$out/diffs"; mkdir -p "$out/head" "$out/base" "$out/diffs"
   : > "$out/skipped.tsv"
@@ -166,7 +166,7 @@ if [ "$bundle" = 1 ]; then
   BLOBERR=$(mktemp -d "${TMPDIR:-/tmp}/fetch-blob-errors.XXXXXX") || fail "cannot create a temp dir for the blob fetch errors"
   BLOBSKIP=$(mktemp -d "${TMPDIR:-/tmp}/fetch-blob-skips.XXXXXX") || fail "cannot create a temp dir for the blob size skips"; i=0; n=0; CONC=${PR_REVIEW_FETCH_CONCURRENCY:-6}
   spawn(){ "$@" & n=$((n+1)); [ $((n % CONC)) -eq 0 ] && wait; }
-  # the optional previous_filename is the LAST field: read with a tab IFS drops an empty field in the middle and shifts the rest (#852)
+  # the optional previous_filename is the LAST field: read with a tab IFS drops an empty field in the middle and shifts the rest
   while IFS=$'\t' read -r status size path prev; do
     globhit=""
     while IFS= read -r g; do
