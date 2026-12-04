@@ -24,6 +24,7 @@ import datetime as _dt
 import json
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 SECTIONS = ("Needs you", "New — not started", "Handled this tick", "Follow-up — manual", "Watching")
@@ -35,6 +36,8 @@ BOT = {"green": "🟢", "yellow": "🟡", "red": "🔴"}
 DASH = "–"
 TITLE_MAX = 45
 TITLE_MIN = 8
+NAME_MIN = 8
+NAME_MAX = 12   # the author name is cut to this only when the title at TITLE_MIN still leaves the row too wide
 WIDTH_MAX = 95   # a rendered table row stays within this many characters, link targets left out
 TABLE_HEAD = ("| # | PR | Prio | Why now | Size | Humans · Thr · Bot | Author · Title | State |\n"
               "|--:|----|------|---------|-----:|:--:|----|----|")
@@ -75,8 +78,10 @@ def mmdd(iso) -> str:
 
 
 def width(line: str) -> int:
-    """Characters a rendered row takes: a `[text](url)` link counts as `[text]` (the target is not drawn)."""
-    return len(re.sub(r"\]\([^)]*\)", "]", line))
+    """Terminal columns a rendered row takes: a `[text](url)` link counts as `[text]` (the target is not drawn), a wide
+    character (an emoji, CJK) as 2."""
+    text = re.sub(r"\]\([^)]*\)", "]", line)
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
 
 
 def prio_cell(row: dict) -> str:
@@ -89,11 +94,22 @@ def prio_cell(row: dict) -> str:
     return s
 
 
+# a label no prefix rule shortens well (answer-format.md § State short forms)
+STATE_SHORT = {"approve pending checks (retry gate)": "pending checks"}
+
+
 def state_cell(row: dict) -> str:
-    """`.state_label` less what its section title already says: the text in its parentheses, else the label."""
+    """`.state_label` less what its section title already says. The label's lead word (`needs you`, `new`, `handled`,
+    `follow-up`, `watching`) is dropped only when it is the section's own; else the label stays whole, `(x)` read as `x`."""
     label = str(row.get("state_label") or "?")
-    m = re.fullmatch(r"[^()]*\((.*)\)", label)
-    return m.group(1) if m else label
+    if label in STATE_SHORT:
+        return STATE_SHORT[label]
+    m = re.fullmatch(r"([^()]*?) \((.*)\)", label)
+    if not m:
+        return label
+    lead, section = m.group(1).lower(), str(row.get("section") or "").lower()
+    # `follow-up` is never dropped: its short form would equal a `new` one in another section
+    return m.group(2) if lead != "follow-up" and section.startswith(lead) else f"{m.group(1)} {m.group(2)}"
 
 
 def team_slug(t: str) -> str:
@@ -133,24 +149,29 @@ def humans_cell(row: dict) -> str:
     return f"{h} · {t} · {BOT.get(row.get('bot'), DASH)}"
 
 
-def author_cell(row: dict, names: dict, limit: int = TITLE_MAX) -> str:
+def author_cell(row: dict, names: dict, limit: int = TITLE_MAX, name_max=None) -> str:
     login = str(row.get("author", ""))
+    name = names.get(login) or login
+    if name_max and len(name) > name_max:
+        name = name[:name_max - 1] + "…"
     title = " ".join(str(row.get("title", "")).split())
     if len(title) > limit:
         title = title[:limit] + "…"
-    return f"{names.get(login) or login} · {title}"
+    return f"{name} · {title}"
 
 
 def row_line(i: int, row: dict, names: dict, owner_teams: list, bare: bool = False) -> str:
     """One table row. The title is cut as far as it takes to stay within WIDTH_MAX (never under TITLE_MIN)."""
     line = ""
-    for limit in range(TITLE_MAX, TITLE_MIN - 1, -1):
-        cells = [str(i), link(row, bare), prio_cell(row), why_now(row, owner_teams),
-                 f"{row.get('lines')}/{row.get('files')}", humans_cell(row), author_cell(row, names, limit),
-                 state_cell(row)]
-        line = "| " + " | ".join(cell(c) for c in cells) + " |"
-        if width(line) <= WIDTH_MAX:
-            break
+    # the title shrinks first (to TITLE_MIN); a name over NAME_MAX is cut next, then the title goes on to 1, then the name to NAME_MIN
+    for name_max, floor in ((None, TITLE_MIN), (NAME_MAX, 1), (NAME_MIN, 1)):
+        for limit in range(TITLE_MAX, floor - 1, -1):
+            cells = [str(i), link(row, bare), prio_cell(row), why_now(row, owner_teams),
+                     f"{row.get('lines')}/{row.get('files')}", humans_cell(row),
+                     author_cell(row, names, limit, name_max), state_cell(row)]
+            line = "| " + " | ".join(cell(c) for c in cells) + " |"
+            if width(line) <= WIDTH_MAX:
+                return line
     return line
 
 
@@ -200,6 +221,7 @@ def render(queue: list, summary: dict, errors: list, names: dict, max_rows: int,
            out_dir: str, trailer: bool, owner_teams: list = ()) -> tuple[str, list]:
     """Returns (text, printed rows). NO-OP prints no row."""
     if num(summary, "new") == 0 and num(summary, "hidden_new") == 0 and num(summary, "pending_auto") == 0:
+        # hidden_needs alone never wakes: those rows were surfaced before, and marking the printed rows cannot clear it
         return "NO-OP", []
     shown = queue[:max_rows]
     by_section = {s: [] for s in SECTIONS}
@@ -223,6 +245,8 @@ def render(queue: list, summary: dict, errors: list, names: dict, max_rows: int,
     hidden = num(summary, "hidden_new")
     if hidden:
         out.append(f"+{hidden} more new rows beyond max_rows")
+    if num(summary, "hidden_needs"):
+        out.append(f"+{num(summary, 'hidden_needs')} more rows that need you beyond max_rows")
     out.append(auto_line(shown, summary))
     out.append(auto_comment_line(shown, summary))
     if errors:

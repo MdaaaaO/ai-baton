@@ -24,9 +24,13 @@ Real markdown, no code fence, so the terminal draws the tables. Nothing before t
    row-state step failed, so `errors` is not 0) goes in **New — not started** with State `?`. A blank line follows each.
 3. The rows are the shown rows `.[:max_rows]` of `queue.json`; the sections group them, they never re-rank which rows
    made the cut. These are the printed rows, written to `printed.json`.
-4. With `hidden_new` above 0 in the summary (unseen rows `max_rows` cut; `pr-scan.sh` shows unseen rows before
-   surfaced ones, so this needs more unseen rows than `max_rows`), the line `+<n> more new rows beyond max_rows`
-   follows the sections.
+4. With `hidden_new` above 0 in the summary (unseen rows `max_rows` cut), the line `+<n> more new rows beyond
+   max_rows` follows the sections; with `hidden_needs` above 0 (rows already surfaced that need the user and `max_rows`
+   cut), so does `+<n> more rows that need you beyond max_rows`. `pr-scan.sh` fills the `max_rows` slots in this order,
+   each group in rank order: unseen rows that need the user (a follow-up, a hold or an uncertain post, a prio 1 to 3
+   row), surfaced rows that need the user, other unseen rows, other surfaced rows; only a first group longer than
+   `max_rows` cuts a row that needs the user, and the two counters then name every hidden row of that kind. A hidden row
+   is never printed, so never marked. `hidden_needs` alone is not a reason to print: the rows were surfaced already.
 5. Trailing lines: `**Auto** (<auto_mode>) · …`, `**AUTO-COMMENT** (<auto_comment_mode>) · …`, then
    `**Errors** · …` only when `errors.txt` has lines, then `**Next** · …`, then the `MARK` trailer. `--brief --mark`
    has marked the run already and prints no trailer.
@@ -52,8 +56,7 @@ Same meaning in every section.
   Assessment on this head (`🟢`/`🟡`/`🔴`, `–` if none).
 - `Author · Title` — first name from the profile's `github.display_names` map, otherwise the login verbatim · title cut
   to at most 45 characters plus `…`, and shorter where § Width asks.
-- `State` — the text in the parentheses of `.state_label` (the section title says the rest): `review #123456`, `STOP`,
-  `auto`, `manual`, `you approved`; a label with no parentheses verbatim.
+- `State` — the short form of `.state_label` (§ State short forms).
 - A cell never wraps: whitespace runs fold to one space and a `|` is escaped as `\|`.
 - `**Auto**` — each shown `.auto.eligible` row as `[repo#n](url) <class> (<packages>) · threads <n> · bot <verdict>`,
   comma-joined, or `none`: the gate's facts the queue holds (no CI state: `queue.json` carries none).
@@ -64,13 +67,37 @@ Same meaning in every section.
 - `**Next**` — `` `/pr-review <org>/<repo> <pr>` for the row you pick · errors <n> ``.
 - `MARK` — `MARK — run: bash $BATON/skills/pr-scan/pr-scan.sh --mark-only --run '<out dir>'` with the run dir.
 
+## State short forms
+
+A label's lead word is dropped when it is the lead word of the section it sits in (the title says it), except
+`follow-up`, which stays so no short form repeats; otherwise the
+label stays whole with its parentheses read as words. One table, and no two states share a short form
+(`test_pr_scan_brief.py` holds it):
+
+| `.state_label` | Section | State cell |
+|----------------|---------|------------|
+| `needs you (author replied)` | Needs you | `author replied` |
+| `needs you (body refused)` | Needs you | `body refused` |
+| `needs you (STOP)` | Needs you | `STOP` |
+| `needs you (post uncertain)` | Needs you | `post uncertain` |
+| `new (auto)` | New — not started | `auto` |
+| `new (manual)` | New — not started | `manual` |
+| `follow-up (auto)` | New — not started | `follow-up auto` |
+| `follow-up (manual)` | Follow-up — manual | `follow-up manual` |
+| `approve pending checks (retry gate)` | New — not started | `pending checks` |
+| `handled (review #<id>)` | Handled this tick | `review #<id>` |
+| `handled` | Handled this tick | `handled` |
+| `watching (you approved)` | Watching | `you approved` |
+| `watching (you requested changes)` | Watching | `you requested changes` |
+
 ## Width
 
-A rendered table row is at most 95 characters wide, a `[text](url)` link counted as `[text]` (the target is not
-drawn; a wider table shows as stacked cards). `brief.py` holds it by the cells above (the prio number without its word,
+A rendered table row is at most 95 terminal columns wide, a `[text](url)` link counted as `[text]` (the target is not
+drawn) and an emoji or CJK character as 2; a wider table shows as stacked cards. `brief.py` holds it by the cells above (the prio number without its word,
 short Why now clauses, the parenthesised State, the repo moved to the section title when the section has one) and
-last by the title: it is cut to the longest of 45 characters that fits, never under 8. Cells other than the title are
-never cut, so a row with very long cells can pass 95. The worked example's rows all fit, and
+last by the title: it is cut to the longest of 45 characters that fits, never under 8 while the name can give way.
+A name over 12 characters is cut to 12 only when the title at 8 still leaves the row over 95, and the title then shrinks
+on to 1, then the name to 8. Cells other than the title and the name are never cut, so a row with very long other cells can pass 95. The worked example's rows all fit, and
 `context-db/tests/test_pr_scan_brief.py` asserts it.
 
 ## Worked example
@@ -86,7 +113,7 @@ file shows it as text:
 **Needs you** · widgets
 | # | PR | Prio | Why now | Size | Humans · Thr · Bot | Author · Title | State |
 |--:|----|------|---------|-----:|:--:|----|----|
-| 1 | [#12](https://github.com/acme/widgets/pull/12) | 2 | replied in 1 | 592/2 | APP · 1 · 🟢 | Alice · Migrate the … | author replied |
+| 1 | [#12](https://github.com/acme/widgets/pull/12) | 2 | replied in 1 | 592/2 | APP · 1 · 🟢 | Alice · Migrate the… | author replied |
 
 **New — not started**
 | # | PR | Prio | Why now | Size | Humans · Thr · Bot | Author · Title | State |
@@ -103,7 +130,7 @@ none
 **Watching** · widgets
 | # | PR | Prio | Why now | Size | Humans · Thr · Bot | Author · Title | State |
 |--:|----|------|---------|-----:|:--:|----|----|
-| 4 | [#44](https://github.com/acme/widgets/pull/44) | 6 ‼ | your review | 901/14 | – · 2 · 🔴 | erin · Refactor the ex… | you approved |
+| 4 | [#44](https://github.com/acme/widgets/pull/44) | 6 ‼ | your review | 901/14 | – · 2 · 🔴 | erin · Refactor the e… | you approved |
 
 **Auto** (shadow) · [gadgets#7](https://github.com/acme/gadgets/pull/7) patch-bump (left-pad 1.0.0→1.0.1) · threads 0 · bot –
 **AUTO-COMMENT** (shadow) · [gadgets#7](https://github.com/acme/gadgets/pull/7)

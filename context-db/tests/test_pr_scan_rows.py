@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -22,7 +23,16 @@ STUB = GH_STUB.replace(
     '  */reviews\\?per_page=100) num=${path%/reviews*}; num=${num##*/}; var="STUB_REVIEWS_${num}"; printf \'%s\\n\' "${!var:-[]}" ;;')
 STUB = STUB.replace("--review-requested=*) printf '[]\\n'; exit 0 ;;",
                     "--review-requested=*) printf '%s\\n' \"${STUB_TEAM_JSON:-[]}\"; exit 0 ;;")
+STUB = STUB.replace("if [ \"$1\" = pr ] && [ \"$2\" = list ]; then printf '[]\\n'; exit 0; fi",
+                    "if [ \"$1\" = pr ] && [ \"$2\" = list ]; then printf '%s\\n' \"${STUB_SWEEP_JSON:-[]}\"; exit 0; fi")
 RE_REVIEW_PR = 109
+
+
+def sweep_entry(num: int) -> dict:
+    """A recent open PR of the sweep repo (the sweep drops anything not updated within `days`)."""
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    return {"number": num, "updatedAt": now, "isDraft": False, "author": {"login": "alice", "is_bot": False},
+            "headRefOid": f"{num:040d}"}
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
@@ -35,6 +45,7 @@ class UnseenRowsAreShownFirst(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.assertIn("STUB_REVIEWS_", STUB)
         self.assertIn("STUB_TEAM_JSON", STUB)
+        self.assertIn("STUB_SWEEP_JSON", STUB)
         self.bin = self.tmp / "bin"; self.bin.mkdir()
         gh = self.bin / "gh"; gh.write_text(STUB); gh.chmod(0o755)
         env_dir = self.tmp / "ws" / ".context" / "reference" / "env"; env_dir.mkdir(parents=True)
@@ -43,25 +54,31 @@ class UnseenRowsAreShownFirst(unittest.TestCase):
         self.state = self.tmp / "ws" / ".context" / "state" / "pr-review"; self.state.mkdir(parents=True)
         self.out = self.tmp / "scanout"
 
-    def config(self, max_rows: int):
+    def config(self, max_rows: int, sweep: bool = False):
         self.state.joinpath("config.json").write_text(json.dumps({
-            "sweep_repos": [], "days": 14, "max_rows": max_rows, "enrich_cap": 40, "deep_lines": 600,
+            "sweep_repos": [REPO] if sweep else [], "days": 14, "max_rows": max_rows, "enrich_cap": 40, "deep_lines": 600,
             "auto_approve": {"mode": "off", "bot_authors": []},
             "auto_comment": {"mode": "off", "prios": [1], "max_per_tick": 3}}))
 
-    def surface(self, nums):
+    def surface(self, nums, held=()):
+        """A `surfaced` ledger row for each of nums, and a `held` one (a STOP finding: needs the user) for held."""
         lines = [json.dumps({"repo": REPO, "pr": n, "head": f"{n:040d}", "status": "surfaced",
                              "ts": "2026-01-01T00:00:00Z", "src": "direct", "kind": "new", "auto": False})
                  for n in nums]
+        lines += [json.dumps({"repo": REPO, "pr": n, "head": f"{n:040d}", "status": "held", "ts": "2026-01-01T00:00:01Z"})
+                  for n in held]
         self.state.joinpath("ledger.jsonl").write_text("\n".join(lines) + "\n")
 
-    def sweep(self, nums, max_rows: int):
-        self.config(max_rows)
+    def sweep(self, nums, max_rows: int, sweep_nums=()):
+        self.config(max_rows, bool(sweep_nums))
         env = {k: v for k, v in os.environ.items() if k not in ("CONTEXT_ROOT", "PR_REVIEW_HOME", "PR_SCAN_OUT")}
         env.update(PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", CONTEXT_ROOT=str(self.tmp / "ws" / ".context"),
                    PR_SCAN_OUT=str(self.out), WORKSPACE_GITHUB_LOGIN=ME,
                    STUB_DIRECT_JSON=json.dumps([direct_entry(n) for n in nums if n != RE_REVIEW_PR]),
-                   STUB_TEAM_JSON=json.dumps([direct_entry(n) for n in nums if n == RE_REVIEW_PR]))
+                   STUB_TEAM_JSON=json.dumps([direct_entry(n) for n in nums if n == RE_REVIEW_PR]),
+                   STUB_SWEEP_JSON=json.dumps([sweep_entry(n) for n in sweep_nums]))
+        for n in sweep_nums:
+            env[f"STUB_PR_{n}_JSON"] = json.dumps({**pr_json(n), "updated_at": sweep_entry(n)["updatedAt"]})
         for n in nums:
             env[f"STUB_PR_{n}_JSON"] = json.dumps(pr_json(n))
         # the 9th PR is a team request with our earlier review on another head: a re_review, prio 2
@@ -97,6 +114,35 @@ class UnseenRowsAreShownFirst(unittest.TestCase):
         self.assertEqual(sum(1 for r in queue[:3] if r["surfaced"]), 2)
         self.assertIn(" new=1 hidden_new=0 ", summary)
         self.assertEqual(re.findall(r"hidden_new=(\d+)", summary), ["0"])
+
+    def test_a_surfaced_row_that_needs_the_user_is_not_pushed_off_by_unseen_sweep_rows(self):
+        # W1 of the review: max_rows 8, one surfaced held row (needs you), one surfaced direct row, nine unseen
+        # sweep rows. Fails on 791fe80, where the 8 shown rows were all unseen sweep rows.
+        held, direct, sweepers = 201, 202, tuple(range(211, 220))
+        self.surface((held, direct), held=(held,))
+        queue, summary = self.sweep((direct,), 8, sweep_nums=(held,) + sweepers)
+        first = [r["pr"] for r in queue[:8]]
+        self.assertIn(held, first, first)
+        self.assertIn(direct, first, first)
+        self.assertEqual(sum(1 for r in queue[:8] if not r["surfaced"]), 6)
+        self.assertIn(" new=6 hidden_new=3 hidden_needs=0 ", summary)
+
+    def test_all_rows_unseen_keep_the_rank_order_and_a_second_sweep_agrees(self):
+        # ties stay stable: the same input ranks the same way twice
+        queue, summary = self.sweep(self.PRS, 4)
+        again, _ = self.sweep(self.PRS, 4)
+        self.assertEqual([r["pr"] for r in queue], [r["pr"] for r in again])
+        prios = [r["prio"] for r in queue[:4]]
+        self.assertEqual(prios, sorted(prios))
+        self.assertIn(" hidden_new=5 hidden_needs=0 ", summary)
+
+    def test_more_rows_that_need_the_user_than_max_rows_are_counted_in_hidden_needs(self):
+        # surfaced direct rows all need the user: 8 of them, 3 slots -> 5 hidden, none marked, none lost from the summary
+        self.surface(self.SURFACED)
+        queue, summary = self.sweep(self.SURFACED, 3)
+        self.assertEqual(len(queue), 8)
+        self.assertTrue(all(r["surfaced"] for r in queue[:3]))
+        self.assertIn(" new=0 hidden_new=0 hidden_needs=5 ", summary)
 
 
 if __name__ == "__main__":

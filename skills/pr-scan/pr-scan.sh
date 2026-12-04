@@ -402,18 +402,24 @@ fi
 
 # 4. rank + present — `new` and `auto` are counted over the SHOWN rows, which are exactly the rows --mark-only records
 # The SHOWN rows (`.[:max_rows]`) are chosen first: every C-eligible row (it already holds a max_per_tick slot, so the
-# runner must get it, whatever auto_comment.prios holds), then the UNSEEN rows (not surfaced yet, not `done`) in rank order,
-# then the surfaced rows, up to max_rows — so an unseen row never hides below the cut behind rows already surfaced. queue.json is that
+# runner must get it, whatever auto_comment.prios holds), then in rank order (a stable sort): the unseen rows that need the
+# user, the surfaced rows that need the user, the other unseen rows, the other surfaced rows, up to max_rows — so an unseen
+# row never hides behind surfaced rows, and a surfaced row that needs the user never loses its slot to an unseen sweep row.
+# A row hidden by the cut is never marked (`--mark` records `.[:max_rows]`). queue.json is that
 # shown set in prio order (the printed table), followed by the rows cut off, so every `.[:$m]` reader stays right.
 # If more eligible rows than max_rows exist (max_per_tick > max_rows) the first max_rows of them in slot order (candidates
 # order, the order the slots were handed out: direct and team rows oldest first-surfaced then oldest `updatedAt`; sweep rows
 # newest-updated first) are shown and the
 # others are cut; pending_auto below still counts them, so the tick never reads NO-OP while they wait.
-jq -s --argjson m "$MAXROWS" 'def rk: sort_by([.prio, (if (.auto_comment.eligible // false) then 0 else 1 end), (.updated|explode|map(-.))]);
+# NEED_DEF is the one place that says which rows need the user: a follow-up (an author replied), a row held or left
+# uncertain by a post, a direct or team request or a re-review (prio 1 to 3); a `done` row never does. Both the cut
+# below and `hidden_needs` read it.
+NEED_DEF='def need: .kind != "done" and (.prio <= 3 or .kind == "follow_up" or ((.ledger // "") | IN("held","uncertain")));'
+jq -s --argjson m "$MAXROWS" "$NEED_DEF"' def rk: sort_by([.prio, (if (.auto_comment.eligible // false) then 0 else 1 end), (.updated|explode|map(-.))]);
   . as $in | rk as $all
   | ([$in[] | select(.auto_comment.eligible // false)][:$m]) as $e
   | ([$all[] | select((.auto_comment.eligible // false) | not)]) as $r
-  | ([$r[] | select((.surfaced|not) and .kind!="done")] + [$r[] | select(((.surfaced|not) and .kind!="done") | not)]) as $ordered
+  | ($r | sort_by(if (need and ((.surfaced|not))) then 0 elif need then 1 elif ((.surfaced|not) and .kind!="done") then 2 else 3 end)) as $ordered
   | ($ordered[:($m - ($e|length))]) as $rs
   | (($e + $rs) | rk) as $shown
   | $shown + [$all[] | select(. as $x | ($shown | index([$x]) | not))]' "$OUT/candidates.jsonl" > "$OUT/queue.json"
@@ -427,7 +433,9 @@ else
 fi
 shown=$(jq --argjson m "$MAXROWS" '.[:$m] | length' "$OUT/queue.json"); cand=$(jq length "$OUT/queue.json")
 newc=$(jq --argjson m "$MAXROWS" '[.[:$m][] | select((.surfaced|not) and .kind!="done")] | length' "$OUT/queue.json")
-# hidden_new: unseen rows past max_rows (only when there are more of them than slots), `done` rows aside
+# hidden_new: unseen rows past max_rows (only when the rows that need the user and the unseen ones fill every slot), `done`
+# rows aside; hidden_needs: surfaced rows that need the user past max_rows (the first group alone exceeded max_rows)
+hiddenneeds=$(jq --argjson m "$MAXROWS" "$NEED_DEF"' [.[$m:][] | select(need and .surfaced)] | length' "$OUT/queue.json")
 hiddennew=$(jq --argjson m "$MAXROWS" '[.[$m:][] | select((.surfaced|not) and .kind!="done")] | length' "$OUT/queue.json")
 autoc=$(jq --argjson m "$MAXROWS" '[.[:$m][] | select(.auto.eligible // false)] | length' "$OUT/queue.json")
 autocmt=$(jq --argjson m "$MAXROWS" '[.[:$m][] | select(.auto_comment.eligible // false)] | length' "$OUT/queue.json")
@@ -446,7 +454,7 @@ if [ "$QUIET" = 0 ]; then
     | awk -F'\t' '{printf "%-4s %-28s %-10s %-4s %-18s %-9s %-7s %-14s %-24s %s\n",$1,$2,$3,$4,$5,$6,$7,$8,$9,$10}'
   echo "-- * = not surfaced before on this head; ! = over deep threshold ($DEEP lines); A = trivial-PR auto-approve eligible (mode=$AUTO_MODE); C = unattended auto-COMMENT eligible (mode=$AUTOC_MODE); ? = review state unavailable (see errors); LINES/F = added+deleted / files; HUMANS = last state per human reviewer; STATE = brief section (SKILL.md § Answer)"
 fi
-SUMMARY="summary: union=$total candidates=$cand shown=$shown new=$newc hidden_new=$hiddennew auto=$autoc auto_mode=$AUTO_MODE auto_comment=$autocmt auto_comment_mode=$AUTOC_MODE pending_auto=$pendauto dropped(bots=$dropped_bot draft=$dropped_draft stale>${DAYS}d=$dropped_stale done=$dropped_done skipped=$dropped_skip approved=$dropped_approved cap=$dropped_cap failed=$dropped_fail) degraded=$degraded cache_hits=$cache_hits errors=$FAILS retries=$RETRIES out=$OUT"
+SUMMARY="summary: union=$total candidates=$cand shown=$shown new=$newc hidden_new=$hiddennew hidden_needs=$hiddenneeds auto=$autoc auto_mode=$AUTO_MODE auto_comment=$autocmt auto_comment_mode=$AUTOC_MODE pending_auto=$pendauto dropped(bots=$dropped_bot draft=$dropped_draft stale>${DAYS}d=$dropped_stale done=$dropped_done skipped=$dropped_skip approved=$dropped_approved cap=$dropped_cap failed=$dropped_fail) degraded=$degraded cache_hits=$cache_hits errors=$FAILS retries=$RETRIES out=$OUT"
 printf '%s\n' "$SUMMARY" > "$OUT/summary.txt"
 if [ "$BRIEF" = 1 ]; then
   # stdout carries the brief alone (or NO-OP); the summary line goes to stderr, where pr-scan-monitor.sh reads out= from it

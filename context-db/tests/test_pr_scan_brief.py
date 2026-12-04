@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -75,6 +76,12 @@ def fixture_rows() -> list[dict]:
 FIXTURE_SUMMARY = ("summary: union=40 candidates=5 shown=4 new=2 auto=1 auto_mode=shadow auto_comment=1 "
                    "auto_comment_mode=shadow pending_auto=1 dropped(bots=33 draft=1 stale>14d=0 done=9 skipped=0 "
                    "approved=2 cap=0 failed=0) degraded=1 errors=0 retries=0 out=/x")
+
+
+def columns(line: str) -> int:
+    """Terminal columns of a table row, link targets left out, wide characters as 2 (the rule of answer-format.md § Width)."""
+    text = re.sub(r"\]\([^)]*\)", "]", line)
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
 
 
 def documented_example() -> str:
@@ -145,22 +152,66 @@ class BriefRendersTheDocumentedTemplate(unittest.TestCase):
         rows = [ln for ln in documented_example().splitlines() if ln.startswith("| ")]
         self.assertGreaterEqual(len(rows), 7)   # 4 rows and 3 table heads
         for ln in rows:
-            w = len(re.sub(r"\]\([^)]*\)", "]", ln))
-            self.assertLessEqual(w, 95, f"{w} wide: {ln}")
+            self.assertLessEqual(columns(ln), 95, f"{columns(ln)} wide: {ln}")
 
     def test_a_long_title_is_cut_to_keep_the_row_within_95(self):
         rows = fixture_rows()
         rows[0]["title"] = "Z" * 200
         r = self.render(rows, FIXTURE_SUMMARY)
         line = next(ln for ln in r.stdout.splitlines() if ln.startswith("| 1 |"))
-        self.assertLessEqual(len(re.sub(r"\]\([^)]*\)", "]", line)), 95, line)
+        self.assertLessEqual(columns(line), 95, line)
         self.assertIn("…", line)
+
+    def test_a_cjk_title_and_a_long_login_stay_within_95_terminal_columns(self):
+        # N1/N2 of the review: wide characters count 2; a long name gives way before the row overflows
+        rows = fixture_rows()
+        rows[0]["title"] = "中文标题" * 20
+        rows[1].update(repo="acme/widgets", url=URL.format("widgets", 12345), author="some-very-long-login-name", lines=1234, files=12, pr=12345,
+                       humans=[{"login": "a", "state": "APPROVED"}, {"login": "b", "state": "COMMENTED"}])
+        r = self.render(rows, FIXTURE_SUMMARY)
+        data = [ln for ln in r.stdout.splitlines() if re.match(r"\| \d \|", ln)]
+        self.assertEqual(len(data), 4)
+        for ln in data:
+            self.assertLessEqual(columns(ln), 95, f"{columns(ln)}: {ln}")
+
+    def test_no_two_states_share_a_short_form_and_the_doc_lists_each(self):
+        # W2 of the review: every label row-state.py makes, in the section it puts it in
+        states = [("needs you (author replied)", "Needs you"), ("needs you (body refused)", "Needs you"),
+                  ("needs you (STOP)", "Needs you"), ("needs you (post uncertain)", "Needs you"),
+                  ("new (auto)", "New — not started"), ("new (manual)", "New — not started"),
+                  ("follow-up (auto)", "New — not started"), ("follow-up (manual)", "Follow-up — manual"),
+                  ("approve pending checks (retry gate)", "New — not started"),
+                  ("handled (review #7)", "Handled this tick"), ("handled", "Handled this tick"),
+                  ("watching (you approved)", "Watching"), ("watching (you requested changes)", "Watching")]
+        sys.path.insert(0, str(SCAN_DIR))
+        import brief
+        forms = [brief.state_cell({"state_label": lb, "section": sec}) for lb, sec in states]
+        self.assertEqual(len(set(forms)), len(forms), forms)
+        doc = ANSWER_FORMAT.read_text()
+        for (lb, _), form in zip(states, forms):
+            if "#7" in lb:
+                continue   # the doc writes the id as <id>
+            self.assertIn(f"| `{lb}` |", doc)
+            self.assertIn(f"| `{form}` |", doc)
+
+    def test_a_follow_up_auto_row_in_new_keeps_its_meaning(self):
+        rows = fixture_rows()
+        rows[1]["state_label"] = "follow-up (auto)"
+        r = self.render(rows, FIXTURE_SUMMARY)
+        line = next(ln for ln in r.stdout.splitlines() if ln.startswith("| 2 |"))
+        self.assertTrue(line.endswith("| follow-up auto |"), line)
+
+    def test_hidden_needs_prints_its_line_and_alone_is_not_a_wake(self):
+        summary = FIXTURE_SUMMARY.replace(" new=2 ", " new=0 hidden_needs=2 ").replace(" pending_auto=1 ", " pending_auto=0 ")
+        self.assertEqual(self.render(fixture_rows(), summary).stdout, "NO-OP\n")
+        r = self.render(fixture_rows(), FIXTURE_SUMMARY.replace(" new=2 ", " new=2 hidden_needs=2 "))
+        self.assertIn("\n+2 more rows that need you beyond max_rows\n", r.stdout)
 
     def test_answer_format_states_the_width_rule(self):
         # DW-5 (#867): the rule is in the doc; the example equal to the output is the test above
         text = ANSWER_FORMAT.read_text()
         self.assertIn("## Width", text)
-        self.assertIn("at most 95 characters wide", text)
+        self.assertIn("at most 95 terminal columns wide", text)
 
     def test_pending_auto_alone_is_not_noop(self):
         summary = FIXTURE_SUMMARY.replace(" new=2 ", " new=0 ")
