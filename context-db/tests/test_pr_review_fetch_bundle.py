@@ -273,6 +273,49 @@ class FreshBundle(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertEqual((d / "base" / "mine.txt").read_text(), "keep")
 
+    def old_leftover(self, d, number=None):
+        """A dir as the pre-marker script leaves it after a failed fetch: errors.txt, and pr.json (empty, or the PR's own)."""
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "errors.txt").write_text("FAIL gh api repos/x/pulls/9 (rc=1)\nFATAL: cannot fetch repos/x/pulls/9 (see errors.txt)\n")
+        if number is None:
+            (d / "pr.json").write_text("")
+        else:
+            (d / "pr.json").write_text(json.dumps({"number": number, "base": {"repo": {"full_name": base_tests.REPO}}}))
+
+    def test_a_dir_a_failed_old_fetch_left_is_taken_over_through_out(self):
+        for name, number in (("empty", None), ("named", int(base_tests.PR))):
+            with self.subTest(pr_json=name):
+                d = self.h.tmp / f"old-{name}"
+                self.old_leftover(d, number)
+                r = self.fetch_at(d)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertTrue((d / "bundle.json").exists())
+                self.assertTrue((d / ".bundle-owner").exists())
+
+    def test_a_dir_a_failed_old_fetch_left_is_taken_over_on_the_default_path(self):
+        scratch = self.h.tmp / "scr"
+        env = self.fetch_env([row("a.py")], {"KIT_SCRATCH": str(scratch)})
+        base = subprocess.run(["python3", str(base_tests.KIT / "context-db" / "bin" / "kit_profile.py"), "scratch", "pr-review"],
+                              env=env, capture_output=True, text=True, timeout=60).stdout.strip()
+        d = Path(base) / base_tests.REPO.replace("/", "_") / base_tests.PR
+        self.old_leftover(d)
+        (d / "stray.txt").write_text("left by the old run")
+        r = subprocess.run(["bash", str(base_tests.FETCH), base_tests.REPO, base_tests.PR], env=env, capture_output=True,
+                           text=True, timeout=60, cwd=str(self.h.tmp))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((d / "bundle.json").exists())
+        self.assertTrue((d / ".bundle-owner").exists())
+
+    def test_a_pr_json_of_another_pr_is_refused_and_untouched(self):
+        d = self.h.tmp / "old-other"
+        self.old_leftover(d, int(base_tests.PR) + 1)
+        (d / "base").mkdir()
+        (d / "base" / "mine.txt").write_text("keep")
+        r = self.fetch_at(d)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual((d / "base" / "mine.txt").read_text(), "keep")
+        self.assertEqual(sorted(p.name for p in d.iterdir()), ["base", "errors.txt", "pr.json"])
+
     # --- a blob failing on one side drops the other too; the summary names the baseline ---
 
     def test_one_failing_side_of_a_rename_drops_both_sides(self):

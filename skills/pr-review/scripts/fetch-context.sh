@@ -9,9 +9,9 @@
 # or `git show`: head/<path> and base/<path> for every touched file, diffs/<path>.patch, checks+statuses,
 # kb-traps.md (repo KB traps sections + sections matching touched paths), bundle.json (per-file stats, unresolved
 # threads with their last comment). A fetch rebuilds head/, base/ and diffs/ from nothing: a file of an earlier head is never kept.
-# Deletes only head/, base/, diffs/ of a dir holding this repo+PR's manifest.json or .bundle-owner (one JSON line {repo,pr}, written on first entry
-# before any network call, so a first fetch that dies is retried, not refused; never the completeness mark, that is bundle.json).
-# A non-empty dir with neither, one naming another repo or PR, or a symlinked head/base/diffs, is refused.
+# Deletes only head/, base/, diffs/ of a dir this script owns: the default path, or one with this repo+PR's .bundle-owner ({repo,pr}, written on
+# entry before any network call; never the completeness mark, that is bundle.json), manifest.json or pr.json (a failed pre-marker fetch).
+# A non-empty --out dir with none of them, one naming another repo or PR, or a symlinked head/base/diffs, is refused.
 # Base blobs come from the merge base of base and head (manifest.json merge_base), or from base.sha when the compare call fails.
 # Prints the manifest summary; the SKILL tells the model what to do with it.
 set -uo pipefail
@@ -41,18 +41,27 @@ BLOBKB=$(jq -r 'if has("bundle_blob_max_kb") then .bundle_blob_max_kb else 256 e
 case $BLOBKB in bad|''|*[!0-9]*) echo "fetch-context.sh: bundle_blob_max_kb in $ROOT/config.json must be a whole number of KB, 1 or more (a JSON number, not a string)" >&2; exit 2;; esac
 SKIPGLOBS=$(jq -r '(.bundle_skip_globs // ["package-lock.json","pnpm-lock.yaml","yarn.lock","*.lock","go.sum","*.min.*","*.snap","*/__snapshots__/*","*.generated.*","*_pb2.py","*.pb.go"]) | if type=="array" and all(.[]; type=="string") then .[] else error("bundle_skip_globs must be a list of strings") end' "$ROOT/config.json" 2>&1) \
   || { echo "fetch-context.sh: bundle_skip_globs in $ROOT/config.json must be a list of strings ($(printf '%s' "$SKIPGLOBS" | head -1))" >&2; exit 2; }
-repo=${1:?usage: fetch-context.sh <owner/repo> <pr> [--out DIR] [--no-bundle]}; pr=${2:?pr number}; shift 2; out=""; bundle=1
+repo=${1:?usage: fetch-context.sh <owner/repo> <pr> [--out DIR] [--no-bundle]}; pr=${2:?pr number}; shift 2; out=""; bundle=1; own_default=0
 while [ $# -gt 0 ]; do case $1 in --out) out=$2; shift 2;; --no-bundle) bundle=0; shift;; *) echo "unknown arg $1" >&2; exit 2;; esac; done
-if [ -z "$out" ]; then base=$(python3 "$(dirname "$0")/../../../context-db/bin/kit_profile.py" scratch pr-review) && [ -n "$base" ] || { echo "error: cannot resolve the snapshot dir (kit_profile.py scratch failed)" >&2; exit 2; }; out="$base/${repo//\//_}/$pr"; fi
+if [ -z "$out" ]; then base=$(python3 "$(dirname "$0")/../../../context-db/bin/kit_profile.py" scratch pr-review) && [ -n "$base" ] || { echo "error: cannot resolve the snapshot dir (kit_profile.py scratch failed)" >&2; exit 2; }; out="$base/${repo//\//_}/$pr"; own_default=1; fi
 # the bundle dirs are deleted below: never with an empty, root or relative-climbing out dir
 case $out in ""|/|.|..|*/..|*/../*|*/.) echo "fetch-context.sh: --out '$out' is not a usable snapshot directory" >&2; exit 2;; esac
-# a non-empty dir that is not this repo+PR's own bundle is refused before any write or network call; so is a symlinked head/base/diffs
+# a non-empty dir that is not this repo+PR's own bundle is refused before any write or network call; so is a symlinked head/base/diffs.
+# Owned = the computed default path (no --out), or a .bundle-owner / manifest.json naming this repo+PR, or what a failed fetch of the
+# pre-marker script left (a pr.json naming this repo+PR, or only errors.txt and an empty pr.json); one naming another repo or PR is refused.
 if [ -e "$out" ] || [ -L "$out" ]; then
+  [ ! -L "$out" ] || { echo "fetch-context.sh: $out is a symlink: refusing to use it" >&2; exit 2; }
   for d in head base diffs; do [ ! -L "$out/$d" ] || { echo "fetch-context.sh: $out/$d is a symlink: refusing to delete through it" >&2; exit 2; }; done
   owns(){ jq -e --arg r "$repo" --arg n "$pr" '.repo == $r and ((.pr|tostring) == $n)' "$1" >/dev/null 2>&1; }
-  if [ -n "$(ls -A "$out" 2>/dev/null)" ] && ! owns "$out/manifest.json" && ! owns "$out/.bundle-owner"; then
-    echo "fetch-context.sh: --out '$out' is not a bundle of $repo#$pr (no matching manifest.json or .bundle-owner): refusing to delete from it" >&2; exit 2
+  oldleft(){ jq -e --arg r "$repo" --arg n "$pr" '(.number|tostring) == $n and ((.base.repo.full_name // $r) == $r)' "$out/pr.json" >/dev/null 2>&1 && return 0
+    [ ! -s "$out/pr.json" ] && [ -z "$(ls -A "$out" | grep -vx -e errors.txt -e pr.json)" ]; }
+  if [ -n "$(ls -A "$out" 2>/dev/null)" ] && [ "$own_default" != 1 ] && ! owns "$out/manifest.json" && ! owns "$out/.bundle-owner" && ! oldleft; then
+    echo "fetch-context.sh: --out '$out' is not a bundle of $repo#$pr (no matching .bundle-owner, manifest.json or pr.json): refusing to delete from it" >&2; exit 2
   fi
+  # a marker or manifest naming ANOTHER repo or PR is never overridden, not even on the default path
+  for f in manifest.json .bundle-owner; do
+    if [ -s "$out/$f" ] && jq -e . "$out/$f" >/dev/null 2>&1 && ! owns "$out/$f"; then echo "fetch-context.sh: $out/$f names another repo or PR: refusing" >&2; exit 2; fi
+  done
 fi
 mkdir -p "$out"; jq -cn --arg r "$repo" --argjson n "$pr" '{repo:$r,pr:$n}' > "$out/.bundle-owner" || { echo "fetch-context.sh: cannot write $out/.bundle-owner" >&2; exit 2; }
 ERR=$out/errors.txt; : > "$ERR"
