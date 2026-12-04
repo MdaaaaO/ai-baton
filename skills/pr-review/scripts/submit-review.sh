@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # submit-review.sh preview|submit --repo O/R --pr N --head SHA --request FILE [--confirm DIGEST] [--auto] [--auto-comment [--triage FILE]] [--list-waits "S1 S2 S3"]
 # request FILE: {"event":"COMMENT|APPROVE|REQUEST_CHANGES","body":"…","comments":[{"path":"…","line":N,"side":"RIGHT","body":"…"}]}
-# preview: validates and writes nothing (not even the ledger), injects the snapshot marker (no footer — owner decision 2026-09-19: attribution text only costs the reader), prints the exact payload and its digest.
+# preview: validates and writes nothing (not even the ledger), injects the snapshot marker (no footer — owner decision 2026-09-19: attribution text only costs the reader), prints the exact payload and its digest:
+#          every inline comment in full (path:line [side], then each body line indented 6 spaces), and a warning for one over 350 characters.
+#          --confirm proves "the request and head are unchanged since preview", not "a person read it": the person reads the preview.
 # submit:  refuses unless --confirm matches the digest, the live head still equals --head, and this
 #          digest has not been submitted before; posts ONE review atomically (GitHub rejects the whole
 #          review with 422 if any comment cannot be anchored, so nothing half-lands); verifies afterwards.
 # exits (the one table of this script's codes; reference/runner.md points here, every caller branches on them):
 #   0 posted (or preview ok)
-#   2 request or config refused (shape, lint, body rule, flags, a bad --list-waits, a path outside the diff)
+#   2 request or config refused (shape, lint, body rule, flags, a bad --list-waits, a path outside the diff, an inline
+#      anchor outside its file's patch: the one error line names each; a file with no patch in the listing is not checked)
 #   3 the head moved, or the PR is closed: re-fetch the context and re-review the delta; nothing posted
 #   4 --confirm does not match the digest
 #   5 this digest was already submitted: the lock stays and a second submit never POSTs (names the lock and the review id)
@@ -135,8 +138,27 @@ for w in $LIST_WAITS; do [[ "$w" =~ ^[0-9]+$ ]] || { echo "error: --list-waits m
 
 # 1. validate shape
 jq -e 'type=="object" and (.event|IN("COMMENT","APPROVE","REQUEST_CHANGES")) and (.body|type=="string") and (.comments|type=="array")
-  and all(.comments[]; (.path|type=="string") and (.line|type=="number") and (.body|type=="string" and length>0) and ((.side // "RIGHT")|IN("LEFT","RIGHT")))' "$req" >/dev/null \
+  and all(.comments[]; (.path|type=="string") and (.line|type=="number") and (.body|type=="string" and length>0))' "$req" >/dev/null \
   || { echo "error: request shape invalid (event/body/comments[{path,line,side,body}])" >&2; exit 2; }
+# 1'. closed shapes: every value the preview prints is from a closed set or escaped, every key is one the preview shows,
+# so two different accepted requests never share a preview. side and start_side: LEFT or RIGHT (null = absent); line and
+# start_line: positive integers, start_line not after line on the same side (the one order rule; a cross-side range is ordered by GitHub, not by us); start_side without start_line is refused (the payload would drop
+# it silently); a key outside event/body/comments (top level) or path/line/side/start_line/start_side/body (comment) is refused,
+# never passed through silently. One error line, exit 2.
+shape_err=$(jq -r 'def pos: type=="number" and . == floor and . > 0; def sd: . == null or . == "LEFT" or . == "RIGHT";
+  [ ((keys - ["event","body","comments"])[] | "request key \(.) is not one the preview shows (event, body, comments)"),
+    (.comments | to_entries[] | (.key + 1) as $n | .value as $c
+      | (($c | keys - ["path","line","side","start_line","start_side","body"])[] | "comment \($n): key \(.) is not one the preview shows (path, line, side, start_line, start_side, body)")),
+    (.comments | to_entries[] | (.key + 1) as $n | .value as $c
+      | (if ($c.line | pos) then empty else "comment \($n): line must be a positive integer" end),
+        (if ($c.side | sd) then empty else "comment \($n): side must be LEFT or RIGHT" end),
+        (if ($c.start_side | sd) then empty else "comment \($n): start_side must be LEFT or RIGHT" end),
+        (if $c.start_line == null then (if $c.start_side != null then "comment \($n): start_side without start_line" else empty end)
+         elif ($c.start_line | pos) | not then "comment \($n): start_line must be a positive integer"
+         elif ($c.line | pos) and ($c.start_side // "RIGHT") == ($c.side // "RIGHT") and $c.start_line > $c.line then "comment \($n): start_line \($c.start_line) is after line \($c.line)"
+         else empty end)) ] | join("; ")' "$req" 2>/dev/null) || shape_err="request shape could not be read"
+shape_err=$(printf '%s' "$shape_err" | tr -d '\000-\037\177')
+[ -z "$shape_err" ] || { echo "error: request shape invalid: $shape_err" >&2; exit 2; }
 if [ "$(jq -r '.event' "$req")" = "COMMENT" ] && [ "$(jq -r '(.body|length)==0 and (.comments|length)==0' "$req")" = "true" ]; then echo "error: empty COMMENT review" >&2; exit 2; fi
 # 1a. body rule (review-writing.md § Body): "Checked and fine" is never posted, on any path
 if [ "$(jq -r '(.body | test("checked and fine"; "i"))' "$req")" = true ]; then
@@ -392,6 +414,28 @@ files_raw=$(gh api --paginate "repos/$repo/pulls/$pr/files?per_page=100" 2>&1) |
 files=$(jq -sc '[add[]?.filename]' <<<"$files_raw") || { echo "error: PR file list is not JSON" >&2; exit 10; }
 badpaths=$(jq -r --argjson f "$files" '[.comments[].path] | unique | map(select(. as $p | $f | index($p) | not)) | .[]' "$req")
 [ -z "$badpaths" ] || { echo "error: comment path(s) not in PR diff: $badpaths" >&2; exit 2; }
+# each anchor (line, and start_line) must sit inside a hunk of its file's patch on its side: RIGHT in a `+c,d` range,
+# LEFT in a `-a,b` range. A file the listing gives no patch for (binary, too large) cannot be checked: noted, not refused
+# (GitHub's own 422 stays the backstop and posts nothing).
+patchmap=$(jq -sc 'add // [] | map({key: .filename, value: .patch}) | from_entries' <<<"$files_raw") || { echo "error: PR file list is not JSON" >&2; exit 10; }
+badanchors=$(jq -r --argjson pm "$patchmap" '
+  def hunks($p; $side): [$p | scan("(?m)^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@")
+    | if $side == "LEFT" then [(.[0]|tonumber), ((.[1] // "1")|tonumber)] else [(.[2]|tonumber), ((.[3] // "1")|tonumber)] end]
+    | to_entries | map({i: .key, a: .value[0], n: .value[1]});
+  def hix($n; $h): first($h[] | select($n >= .a and $n < (.a + .n)) | .i) // null;
+  [.comments | to_entries[] | .key as $i | .value as $c | ($pm[$c.path]) as $p | select($p != null)
+    | ($c.side // "RIGHT") as $s | ($c.start_side // "RIGHT") as $ss
+    | hix($c.line; hunks($p; $s)) as $e
+    | (if $c.start_line then hix($c.start_line; hunks($p; $ss)) else null end) as $b
+    | "comment \($i + 1) \($c.path):\($c.line)" as $at
+    | (if $e == null then "\($at) [\($s)] (line) is outside the patch" else empty end),
+      (if $c.start_line then
+         (if $b == null then "\($at) start_line \($c.start_line) [\($ss)] is outside the patch"
+          elif $e != null and $b != $e then "\($at) range \($c.start_line)-\($c.line) crosses hunks"
+          else empty end)
+       else empty end)] | join("; ")' "$req")
+[ -z "$badanchors" ] || { echo "error: inline anchor outside the file's patch (a line not on that side of the diff, a start_line after line, or a range across hunks: GitHub would reject the whole review): $badanchors" >&2; exit 2; }
+nopatch=$(jq -r --argjson pm "$patchmap" '[.comments[].path | select($pm[.] == null)] | unique | join(", ")' "$req")
 
 # 3. canonical payload (marker appended once; footer stays "" in config; digest covers the exact bytes that will be posted)
 marker="<!-- pr-review:v1 head=$head base=$base by=$ME -->"
@@ -406,8 +450,31 @@ if [ "$cmd" = preview ]; then
   # body rule (review-writing.md § Body): the body is empty or one line when inline comments carry the findings
   [ -z "$bodywarn" ] || echo "warning: $bodywarn — review-writing.md § Body" >&2
   echo "event: $(jq -r .event <<<"$payload") · inline comments: $(jq '.comments|length' <<<"$payload")"
-  jq -r '.comments[] | "  - \(.path):\(.line) [\(.side)] \(.body|split("\n")[0][:110])"' <<<"$payload"
-  echo "-- body --"; jq -r .body <<<"$payload"; echo "-- end body --"
+  [ -z "$nopatch" ] || echo "note: anchors not checked, the file list gives no patch for: $nopatch" >&2
+  # every comment in full: this is the text GitHub receives (a 350+ character one also warns, review-writing.md § Body).
+  # Text is always printed indented six spaces, so a typed line never sits at column 0. A text holding a control character
+  # (any of U+0000-U+0009, U+000B-U+001F, U+007F; line feed only breaks lines) is shown JSON-escaped line by line (backslash
+  # as \\, TAB \t, CR \r, BS \b, FF \f, every other one \u00XX): the encoding is injective, two texts never share a preview.
+  # A "!! " note at column 0, a prefix the script prints for nothing else, sits directly above each such field (path, comment, body: "!! <field> shown JSON-escaped") and once at the end; every field is marked on its own.
+  # Only the display is encoded: the payload and the digest are as requested.
+  vis='def ctl: "[\u0000-\u0009\u000b-\u001f\u007f]"; def cnt: [match(ctl; "g")] | length;
+    def hx: "0123456789abcdef"[.:.+1];
+    def enc($nl): explode | map(if . == 92 then "\\\\" elif . == 9 then "\\t" elif . == 13 then "\\r" elif . == 8 then "\\b"
+      elif . == 12 then "\\f" elif . == 10 and $nl then "\\n" elif (. < 32 and . != 10) or . == 127 then "\\u00" + (./16|floor|hx) + (.%16|hx)
+      else [.] | implode end) | join("");
+    def lines: if test(ctl) then split("\n") | map(enc(false)) else split("\n") end;
+    def pvis: if test("[\u0000-\u001f\u007f]") then enc(true) else . end;
+    def pcnt: [match("[\u0000-\u001f\u007f]"; "g")] | length;
+    def mark($f; $n): if $n > 0 then "!! \($f) shown JSON-escaped (\($n) control characters):" else empty end;'
+  jq -r "$vis"'
+    .comments[] | mark("path"; .path|pcnt),
+      "  - \(.path|pvis):\(if .start_line then "\(.start_line)[\(.start_side // "RIGHT")]-" else "" end)\(.line) [\(.side)]",
+      mark("comment"; .body|cnt), (.body | lines[] | "      " + .)' <<<"$payload"
+  jq -r '.comments | to_entries[] | select((.value.body | length) > 350) | "warning: inline comment \(.key + 1) (\(.value.path):\(.value.line)) is \(.value.body | length) characters (soft cap about 350) — review-writing.md § Body"' <<<"$payload" >&2
+  echo "-- body --"; jq -r "$vis"'mark("body"; .body|cnt), (.body | lines[] | "      " + .)' <<<"$payload"; echo "-- end body --"
+  escaped=$(jq -r "$vis"'([.comments[] | .path|pcnt] | add // 0) as $p | ([.comments[] | .body|cnt] | add // 0) as $c | (.body|cnt) as $b
+    | if $p + $c + $b > 0 then "!! shown JSON-escaped in this preview: \($p + $c + $b) control characters (\($p) in paths, \($c) in inline comments, \($b) in the body); the posted text and the digest are unchanged" else empty end' <<<"$payload")
+  [ -z "$escaped" ] || echo "$escaped"
   echo "digest: $digest"
   [ "$shadow_eval" = 1 ] && echo "note: approve_on_clean is shadow — submit posts this COMMENT, then ledgers the gate's verdict: $shadow_verdict"
   echo "submit with: submit-review.sh submit --repo $repo --pr $pr --head $head --request $req --confirm $digest"
