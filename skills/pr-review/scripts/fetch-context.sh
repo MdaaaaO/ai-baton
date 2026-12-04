@@ -142,12 +142,13 @@ jq -s --arg me "$ME" '[.[] | {id, is_resolved: .isResolved, is_outdated: .isOutd
    comments: [.comments.nodes[] | {id: .databaseId, author: .author.login, body, created_at: .createdAt, url}]}]' "$out/threads.raw" > "$out/threads.json"
 rm -f "$out/threads.raw"
 
-# mode decision: my last review + snapshot marker
-mine=$(jq -c --arg me "$ME" '[.[] | select(.user.login==$me and .state!="PENDING")] | last // null' "$out/reviews.json")
-marker_head=$(jq -r 'if .==null then "" else (((.body // "") | [capture("pr-review:v1 head=(?<h>[0-9a-f]+) base=(?<b>[0-9a-f]+)")] | first | .h) // "") end' <<<"$mine")
-my_commit=$(jq -r 'if .==null then "" else .commit_id end' <<<"$mine")
-if [ -z "$my_commit" ]; then mode=full
-elif [ "${marker_head:-$my_commit}" = "$head" ]; then mode=replies_only
+# mode decision: our last kit review (my-review.jq: the marker naming the commit the review sits on; never PENDING or DISMISSED,
+# never an empty-body thread reply) against the live head. No kit review: full (also when the only reviews of ours are hand,
+# bodiless or dismissed ones). Its marker head is the live head: replies_only; else follow_up
+mine=$(jq -c --arg me "$ME" --arg scope mode --arg head "$head" -f "$KIT/skills/pr-review/scripts/my-review.jq" "$out/reviews.json") || fail "cannot read our last kit review from reviews.json"
+marker_head=$(jq -r 'if .==null then "" else .marker_head end' <<<"$mine")
+if [ -z "$marker_head" ]; then mode=full
+elif [ "$marker_head" = "$head" ]; then mode=replies_only
 else mode=follow_up; fi
 # bot verdict: one helper, shared with pr-scan/pr-watch/pr-merge/trivial-check — pass the reviews
 # we already fetched so this costs no extra gh call; exit 2 (no bot configured) reads as "n/a", never a failure.
@@ -377,7 +378,7 @@ if [ "$bundle" = 1 ]; then
 fi
 
 echo "context: $out"
-jq -r '"\(.repo)#\(.pr) · head \(.head[:9]) · base \(.base[:9]) (merge base \(if .merge_base then .merge_base[:9] else "unknown, base.sha used" end)) · mode \(.mode) · \(.pr_meta.author): \(.pr_meta.title)\n+\(.pr_meta.additions)/-\(.pr_meta.deletions) in \(.pr_meta.changed_files) files · \(.pr_meta.mergeable_state) · draft=\(.pr_meta.draft) · \(.pr_meta.state) · base \(.pr_meta.base_ref)\(if .pr_meta.base_ref!=.pr_meta.default_branch then " (STACKED, default \(.pr_meta.default_branch))" else "" end) · labels \(.pr_meta.labels|join(","))\nhumans: \(if (.humans|length)==0 then "none" else (.humans|map("\(.login)=\(.state)@\(.commit)")|join(" ")) end) · bot: \(.bot_assessment)\nthreads: \(.threads.unresolved)/\(.threads.total) unresolved (mine \(.threads.mine_unresolved), awaiting me \(.threads.mine_awaiting_me)) complete=\(.threads_complete) · checks not green: \(.checks.not_green|join("; ")|if .=="" then "none" else . end) pending=\(.checks.pending) · status \(.checks.status.state)/\(.checks.status.total)\(if (.checks.status.not_success|length)>0 then " (" + (.checks.status.not_success|join("; ")) + ")" else "" end)\nmy last review: \(if .my_last_review==null then "none" else "\(.my_last_review.state) on \(.my_last_review.commit_id[:9]) (marker \(.my_last_review.marker_head[:9]))" end)"' "$out/manifest.json"
+jq -r '"\(.repo)#\(.pr) · head \(.head[:9]) · base \(.base[:9]) (merge base \(if .merge_base then .merge_base[:9] else "unknown, base.sha used" end)) · mode \(.mode) · \(.pr_meta.author): \(.pr_meta.title)\n+\(.pr_meta.additions)/-\(.pr_meta.deletions) in \(.pr_meta.changed_files) files · \(.pr_meta.mergeable_state) · draft=\(.pr_meta.draft) · \(.pr_meta.state) · base \(.pr_meta.base_ref)\(if .pr_meta.base_ref!=.pr_meta.default_branch then " (STACKED, default \(.pr_meta.default_branch))" else "" end) · labels \(.pr_meta.labels|join(","))\nhumans: \(if (.humans|length)==0 then "none" else (.humans|map("\(.login)=\(.state)@\(.commit)")|join(" ")) end) · bot: \(.bot_assessment)\nthreads: \(.threads.unresolved)/\(.threads.total) unresolved (mine \(.threads.mine_unresolved), awaiting me \(.threads.mine_awaiting_me)) complete=\(.threads_complete) · checks not green: \(.checks.not_green|join("; ")|if .=="" then "none" else . end) pending=\(.checks.pending) · status \(.checks.status.state)/\(.checks.status.total)\(if (.checks.status.not_success|length)>0 then " (" + (.checks.status.not_success|join("; ")) + ")" else "" end)\nmy last kit review: \(if .my_last_review==null then "none (no marker review of ours)" else "\(.my_last_review.state) on \(.my_last_review.commit_id[:9]) (marker \(.my_last_review.marker_head[:9]))" end)"' "$out/manifest.json"
 if [ "$bundle" = 1 ]; then
   skip_summary="$skipped skipped"
   if [ "$skipped" -gt 0 ] && [ -s "$out/skipped.tsv" ]; then
