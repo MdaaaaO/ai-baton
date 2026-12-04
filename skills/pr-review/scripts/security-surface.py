@@ -10,13 +10,15 @@ Reasons:
   - "CI workflow file" / "action definition" / "hook or permission settings" — a changed path (or, for
     a renamed file, the path it had before) matches the corresponding glob set (PATH_REASONS below),
     whatever the diff inside that file says.
-  - "ownership or update-policy file" — a changed path matches CODEOWNERS or dependabot config (same rule).
+  - "ownership or update-policy file" — a changed path matches CODEOWNERS, OWNERS, dependabot or renovate
+    config (same rule as the path reasons above).
   - "token or credential handling" / "input reaching a shell or eval" / "permission or grant changes" /
-    "check turned off or unsafe load" — a
-    fixed pattern (LINE_PATTERNS below) matched on an ADDED line (a `diff.patch` `+` line, the `+++` file
-    header excluded) of a path that is not itself a test-fixture path (TEST_FIXTURE_GLOBS). A pattern that
+    "check turned off or unsafe load" — a fixed pattern (LINE_PATTERNS below) matched on an ADDED line (a
+    `diff.patch` `+` line, the `+++` file header excluded) of a path that is not itself a test-fixture path (TEST_FIXTURE_GLOBS). A pattern that
     appears only on a removed (`-`) line, or only under a test-fixture path, does not count.
-The list leans towards firing: a false SURFACE costs one extra lens, a false NONE loses it.
+The list leans towards firing: a false SURFACE costs one extra lens, a false NONE loses it. A plain default
+route (`0.0.0.0/0`, egress only) is an accepted cheap false hit. Grants: any line that starts with GRANT or
+REVOKE and has a TO/FROM, and a dbt `grants:` block, fire; infra paths (Terraform, Kubernetes RBAC) do not.
 `fetch-context.sh` leaves `diff.patch` empty when the whole-PR diff could not be fetched (a huge PR); the
 added lines then come from the per-file patches the bundle names (`files[].diff`, under `diffs/`).
 A `bundle.json` or `diff.patch` that is missing, unreadable or does not parse as expected is a setup
@@ -41,8 +43,10 @@ HOOK_PERM_GLOBS = ["hooks/**", "**/hooks/**", "hooks.json", "**/hooks.json", "se
                    "**/settings.json", "settings.local.json", "**/settings.local.json",
                    ".claude/settings*.json", "**/.claude/settings*.json"]
 
-OWNERSHIP_POLICY_GLOBS = ["CODEOWNERS", "**/CODEOWNERS", ".github/CODEOWNERS", ".github/dependabot.yml",
-                          ".github/dependabot.yaml"]
+OWNERSHIP_POLICY_GLOBS = ["CODEOWNERS", "**/CODEOWNERS", ".github/dependabot.yml",
+                          ".github/dependabot.yaml", "OWNERS", "**/OWNERS", "OWNERS_ALIASES",
+                          "**/OWNERS_ALIASES", "renovate.json", "renovate.json5", "**/renovate.json",
+                          "**/renovate.json5", ".renovaterc", ".renovaterc.json"]
 
 PATH_REASONS = [
     ("CI workflow file", CI_WORKFLOW_GLOBS),
@@ -88,15 +92,26 @@ LINE_PATTERNS = [
         re.compile(r"^\s*(?:tools|allowed-tools|disallowedTools)\s*:"),
         re.compile(r"(?i)\bGRANT\s+(?:OWNERSHIP|ROLE)\b"),
         re.compile(r"(?i)\bTO\s+ROLE\s+PUBLIC\b"),
-        re.compile(r"\b(?:ACCOUNTADMIN|SECURITYADMIN)\b"),
+        re.compile(r"(?i)\b(?:ACCOUNTADMIN|SECURITYADMIN|ORGADMIN)\b"),
         re.compile(r"(?i)\bMANAGE\s+GRANTS\b"),
-        re.compile(r'(?i)"Action"\s*:\s*"\*"'),
+        # a SQL statement that starts the line (after indentation or one /* */ comment)
+        re.compile(r"(?i)^\s*(?:/\*[^*]*\*/\s*)?(?:GRANT|REVOKE)\b[^;\n]*\b(?:TO|FROM)\b"),
+        # dbt grants: block (yaml) and grants={...} in a config() call
+        re.compile(r"(?i)^\s*\+?grants\s*:\s*(?:[{\[].*)?$"),
+        re.compile(r"(?i)\bgrants\s*=\s*\{"),
+        re.compile(r'(?i)"?\bactions?"?\s*[:=]\s*\[?\s*"[\w-]*:?\*"'),
+        re.compile(r"\b(?:allUsers|allAuthenticatedUsers)\b"),
+        re.compile(r"\broles/(?:owner|editor)\b"),
         re.compile(r"\b0\.0\.0\.0/0"),
     ]),
     ("check turned off or unsafe load", [
         re.compile(r"\bverify\s*=\s*False\b"),
-        re.compile(r"\bcurl\s+(?:-\w*k\b|--insecure\b)"),
-        re.compile(r"\bpickle\.loads?\s*\("),
+        re.compile(r"\bcurl\b[^\n|;&]{0,200}\s(?:-[A-Za-z]*k[A-Za-z]*\b|--insecure\b)"),
+        re.compile(r"\bwget\b[^\n|;&]{0,200}\s--no-check-certificate\b"),
+        re.compile(r"\b(?:c?[Pp]ickle|dill|marshal)\.loads?\s*\("),
+        re.compile(r"\byaml\.load\s*\((?![^)]*SafeLoader)"),
+        re.compile(r"\b_create_unverified_context\b"),
+        re.compile(r"\bNODE_TLS_REJECT_UNAUTHORIZED\s*=\s*[\"']?0"),
     ]),
 ]
 
