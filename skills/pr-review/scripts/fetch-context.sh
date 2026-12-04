@@ -14,7 +14,7 @@
 # A non-empty --out dir with none of them, one naming another repo or PR, or a symlinked head/base/diffs, is refused.
 # Base blobs come from the merge base of base and head (manifest.json merge_base), or from base.sha when the compare call fails.
 # Coverage (manifest.json and bundle.json `coverage`, written before bundle.json so a complete bundle always has it): files_listed vs
-# pr_meta.changed_files; files_complete is true only when the list holds at least changed_files AND is under the files API cap (FILES_CAP=3000: the
+# pr_meta.changed_files; files_complete is true only when the list holds at least changed_files AND is under the files API cap (FILES_CAP, 3000: the
 # script pages to the end, a failed page is exit 1, and a list at the cap may be cut by GitHub, so it is never called complete; an unknown
 # changed_files is not complete either). Until the bundle step has looked at the copies, `unreadable` and `no_content` are null (--no-bundle keeps null: unknown, never empty). `unreadable` = a listed file with no `patch` whose content the bundle cannot show: it changed content
 # (additions+deletions > 0), or both copies are not in the bundle to prove it did not (binary, diff too large, size/cap/glob skip). NOT unreadable
@@ -24,8 +24,15 @@
 # One row per file in skipped.tsv: a glob, cap, size or fetch-failed row wins; an unreadable file no other row names gets one `no-patch` row.
 # Every no-patch file has a null `diff` in bundle.json. Recording only: nothing here
 # changes what is deleted or when bundle.json is written.
+# repo-rules/CLAUDE.md and repo-rules/AGENTS.md: the repo's root rule files at the HEAD sha (an untouched file reads the same at head and merge base),
+# for each of the two the PR did not touch (a touched one is head/<path>, never fetched twice). A 404 is one `absent` skipped.tsv row (a fact: the
+# repo has no such file); a size or failed fetch is its own skip row and the file is NOT in repo-rules/. These rows are NOT in `coverage`: coverage
+# is about the PR's changed files; the runner reads the rows (agents/review-runner.md step 2: a rule file unread for any reason but `absent` caps `recommend` at COMMENT).
+# manifest.json `modelling`: true when a listed file (or its previous name) is under dbt/models/ — a path test only, the runner still judges BI tables and reshaping SQL.
+# Readers of the two additions: agents/review-runner.md (repo-rules/, skipped.tsv rows, modelling) and the tests (test_pr_review_repo_rules.py); trivial-check.py and auto-runner read neither.
 # Prints the manifest summary; the SKILL tells the model what to do with it.
 set -uo pipefail
+FILES_CAP=3000   # the files API lists at most this many files: a list this long may be cut, so never complete
 KIT="$(cd "$(dirname "$0")/../../.." && pwd)"
 # the workspace's .context/ (#74) the way every kit script finds it (kit_profile.py context), never from this
 # script's location: on a plugin install that is Claude Code's plugin cache, wiped on update. PR_REVIEW_HOME overrides.
@@ -72,7 +79,7 @@ case $out in ""|/|.|..|*/..|*/../*|*/.) echo "fetch-context.sh: --out '$out' is 
 # pre-marker script left (a pr.json naming this repo+PR, or only errors.txt and an empty pr.json); one naming another repo or PR is refused.
 if [ -e "$out" ] || [ -L "$out" ]; then
   [ ! -L "$out" ] || { echo "fetch-context.sh: $out is a symlink: refusing to use it" >&2; exit 2; }
-  for d in head base diffs; do [ ! -L "$out/$d" ] || { echo "fetch-context.sh: $out/$d is a symlink: refusing to delete through it" >&2; exit 2; }; done
+  for d in head base diffs repo-rules; do [ ! -L "$out/$d" ] || { echo "fetch-context.sh: $out/$d is a symlink: refusing to delete through it" >&2; exit 2; }; done
   owns(){ jq -e --arg r "$repo" --arg n "$pr" '.repo == $r and ((.pr|tostring) == $n)' "$1" >/dev/null 2>&1; }
   oldleft(){ jq -e --arg r "$repo" --arg n "$pr" '(.number|tostring) == $n and ((.base.repo.full_name // $r) == $r)' "$out/pr.json" >/dev/null 2>&1 && return 0
     [ ! -s "$out/pr.json" ] || return 1
@@ -101,7 +108,7 @@ head=$(jq -r .head.sha "$out/pr.json"); base=$(jq -r .base.sha "$out/pr.json"); 
 if [ "$prev_head" != "$head" ]; then
   stale=$(cd "$out" && ls triage.json sheet.json traps.json ff.json impact.json 2>/dev/null | tr '\n' ' ')
   # the bundle belongs to a head too: a bundle.json is the mark of a COMPLETE bundle, so it goes first
-  rm -f "$out/bundle.json" "$out/bundle.json.tmp"; rm -rf "$out/head" "$out/base" "$out/diffs"
+  rm -f "$out/bundle.json" "$out/bundle.json.tmp"; rm -rf "$out/head" "$out/base" "$out/diffs" "$out/repo-rules"
   [ -z "$stale" ] || { (cd "$out" && rm -f triage.json sheet.json traps.json ff.json impact.json); echo "note: head ${prev_head:0:9} -> ${head:0:9}: removed the stale runner sheet (${stale% })" >&2; }
 fi
 pages "repos/$repo/pulls/$pr/files?per_page=100" > "$out/files.json" || fail "cannot fetch the file list"
@@ -161,13 +168,14 @@ jq -n --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg base "$base
   --argjson humans "$(jq -c --argjson b "$BOTS" --arg me "$ME" '[.[] | select((.user.login as $u | ($b|index($u))|not) and .user.login!=$me and .state!="PENDING")] | group_by(.user.login) | map({login: .[0].user.login, state: (last.state), commit: (last.commit_id[:9])})' "$out/reviews.json")" \
   --argjson threads "$(jq -c --arg me "$ME" '{total: length, unresolved: ([.[] | select(.is_resolved|not)] | length), mine_unresolved: ([.[] | select(.mine and (.is_resolved|not))] | length), mine_awaiting_me: ([.[] | select(.mine and (.is_resolved|not) and .last_author!=$me)] | length)}' "$out/threads.json")" \
   --argjson checks "$(jq -c --slurpfile s "$out/status.json" '{total: length, not_green: [.[] | select(.status=="completed" and (.conclusion!="success" and .conclusion!="skipped" and .conclusion!="neutral")) | "\(.name): \(.conclusion)"], pending: ([.[] | select(.status!="completed")] | length), status: {state: $s[0].state, total: $s[0].total_count, not_success: [$s[0].statuses[] | select(.state!="success") | "\(.context): \(.state)"]}}' "$out/checks.json")" \
-  --argjson cov "$(jq -c --argjson cm "$(jq -c '.changed_files // null' "$out/pr.json")" '
-      {files_listed: length, changed_files: $cm, files_complete: ($cm != null and ($cm|type)=="number" and length >= $cm and length < 3000),
+  --argjson modelling "$(jq -c 'any(.[]; (.filename | startswith("dbt/models/")) or ((.previous_filename // "") | startswith("dbt/models/")))' "$out/files.json")" \
+  --argjson cov "$(jq -c --argjson fcap "$FILES_CAP" --argjson cm "$(jq -c '.changed_files // null' "$out/pr.json")" '
+      {files_listed: length, changed_files: $cm, files_complete: ($cm != null and ($cm|type)=="number" and length >= $cm and length < $fcap),
          unlisted: (if ($cm|type)=="number" and $cm > length then $cm - length else 0 end), unreadable: null, no_content: null}' "$out/files.json")" \
   --arg out "$out" --arg fetched "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   '{repo:$repo, pr:$pr, head:$head, base:$base, merge_base:(if $merge_base=="" then null else $merge_base end), merge_base_source:$mbsrc, mode:$mode, me:$me, pr_meta:$prj,
     my_last_review:(if $mine==null then null else {id:$mine.id, state:$mine.state, commit_id:$mine.commit_id, submitted_at:$mine.submitted_at, marker_head:$marker_head, html_url:$mine.html_url} end),
-    humans:$humans, bot_assessment:$bot, threads:$threads, threads_complete:$complete, checks:$checks, coverage:$cov, context_dir:$out, fetched_at:$fetched}' \
+    humans:$humans, modelling:$modelling, bot_assessment:$bot, threads:$threads, threads_complete:$complete, checks:$checks, coverage:$cov, context_dir:$out, fetched_at:$fetched}' \
   > "$out/manifest.json" 2>>"$ERR" || fail "manifest build failed (see $ERR)"
 
 # ---- bundle: the files at head and base, per-file patches, KB traps — fetched once, in parallel, by shell ----
@@ -177,7 +185,7 @@ if [ "$bundle" = 1 ]; then
   # must not show the content of an older head
   # bundle.json (written last, through a temp file) is the mark of a complete bundle: gone first, so a stop anywhere in between
   # leaves none, one line in errors.txt and a non-zero exit
-  rm -f "$out/bundle.json" "$out/bundle.json.tmp"; rm -rf "$out/head" "$out/base" "$out/diffs"; mkdir -p "$out/head" "$out/base" "$out/diffs"
+  rm -f "$out/bundle.json" "$out/bundle.json.tmp"; rm -rf "$out/head" "$out/base" "$out/diffs" "$out/repo-rules"; mkdir -p "$out/head" "$out/base" "$out/diffs"
   BUNDLE_DONE=0
   trap '[ "$BUNDLE_DONE" = 1 ] || { echo "bundle incomplete: fetch stopped before bundle.json was written" >> "$ERR"; rm -f "$out/bundle.json.tmp"; }' EXIT
   trap 'exit 143' INT TERM HUP
@@ -196,7 +204,7 @@ if [ "$bundle" = 1 ]; then
   # rate limit (403/429) — a swallowed error must never read as "the file is unchanged".
   # PR_REVIEW_FETCH_RETRY_DELAY: base backoff in seconds (default 2; a test sets it near 0 to stay fast).
   RDELAY=${PR_REVIEW_FETCH_RETRY_DELAY:-2}
-  fetch_blob(){ # fetch_blob <ref> <path> <dest> <file path> [<previous path>]
+  fetch_blob(){ # fetch_blob <ref> <path> <dest> <file path> [<previous path> [rule]]  (`rule`: a 404 is a final `absent` skip row, no retry)
     local o attempt err nbytes; mkdir -p "$(dirname "$3")"; err=$(mktemp "${TMPDIR:-/tmp}/fetch-blob.XXXXXX")
     for attempt in 1 2 3; do
       if o=$(gh api "repos/$repo/contents/$(jq -rn --arg p "$2" '$p|@uri')?ref=$1" -H 'Accept: application/vnd.github.raw+json' 2>"$err"); then
@@ -209,6 +217,10 @@ if [ "$bundle" = 1 ]; then
           printf '%s\t%s\tblob %s:%s failed after 0 attempts: over bundle_blob_max_kb but the skip could not be recorded\n' "$4" "${5:-$4}" "$1" "$2" > "$(mktemp "$BLOBERR/XXXXXX")"; rm -f "$err"; return 1
         fi
         printf '%s' "$o" > "$3"; rm -f "$err"; return 0
+      fi
+      if [ "${6:-}" = rule ] && grep -qE 'HTTP 404' "$err"; then
+        if sk=$(mktemp "$BLOBSKIP/XXXXXX"); then printf '%s\t%s\tabsent: not in the repository at %s\n' "$4" "${5:-$4}" "${1:0:9}" > "$sk"; rm -f "$err"; return 0; fi
+        break
       fi
       if [ "$attempt" -lt 3 ]; then
         if grep -qiE '(^|[^0-9])(403|429)([^0-9]|$)|rate limit|retry.?after' "$err"; then sleep $((attempt * RDELAY)); else sleep "$RDELAY"; fi
@@ -251,12 +263,17 @@ if [ "$bundle" = 1 ]; then
       *)               spawn fetch_blob "$head" "$path" "$out/head/$path" "$path"; spawn fetch_blob "$base_ref" "$path" "$out/base/$path" "$path" ;;
     esac
   done < <(jq -r '.[] | [.status, ((.changes // 0)|tostring), .filename, (.previous_filename // "")] | @tsv' "$out/files.json")
+  # the repo's own review rules, at the head sha, for each root rule file the PR did not touch (a touched one is head/<path>)
+  for rf in CLAUDE.md AGENTS.md; do
+    jq -e --arg p "$rf" 'any(.[]; .filename == $p)' "$out/files.json" >/dev/null 2>&1 && continue
+    spawn fetch_blob "$head" "$rf" "$out/repo-rules/$rf" "repo-rules/$rf" "repo-rules/$rf" rule
+  done
   wait
   # a file over bundle_blob_max_kb on either side is dropped from both (one side without the other misleads a diff reader);
   # one skipped.tsv line per path however many sides were too big
   if find "$BLOBSKIP" -mindepth 1 -print -quit | grep -q .; then
     while IFS=$'\t' read -r p pv msg; do
-      rm -f "$out/head/$p" "$out/base/$pv"   # a rename: the head side is the new path, the base side the old (never head/<old>)
+      case $p in repo-rules/CLAUDE.md|repo-rules/AGENTS.md) ;; *) rm -f "$out/head/$p" "$out/base/$pv";; esac   # a rename: the head side is the new path, the base side the old (never head/<old>)
       printf '%s\t%s\n' "$p" "$msg"
     done < <(cat "$BLOBSKIP"/* | sort -u -t$'\t' -k1,1) >> "$out/skipped.tsv"
     skipped=$((skipped + $(cat "$BLOBSKIP"/* | cut -f1 | sort -u | wc -l)))
@@ -270,7 +287,7 @@ if [ "$bundle" = 1 ]; then
     for f in "$BLOBERR"/*; do
       raw=$(cat "$f"); p=${raw%%$'\t'*}; rest=${raw#*$'\t'}; pv=${rest%%$'\t'*}; ln=${rest#*$'\t'}
       # one side of a file without the other misleads a diff reader (the size skip drops both too)
-      [ -n "$p" ] && [ "$rest" != "$raw" ] && rm -f "$out/head/$p" "$out/base/$pv"
+      case $p in repo-rules/CLAUDE.md|repo-rules/AGENTS.md) ;; *) [ -n "$p" ] && [ "$rest" != "$raw" ] && rm -f "$out/head/$p" "$out/base/$pv";; esac
       if [ -n "$p" ] && [ "$p" != "$raw" ] && ! cut -f1 "$out/skipped.tsv" | grep -qxF -- "$p"; then
         case "$ln" in *" failed after 0 attempts:"*) why="fetch-failed: over cap, skip not recorded";; *) why="fetch-failed: after retries, see errors.txt";; esac
         printf '%s\t%s\n' "$p" "$why" >> "$out/skipped.tsv"; skipped=$((skipped+1))

@@ -10,7 +10,7 @@ only the sheet, the walk with the user, the post, and the KB write-back.
 
 | Steps | Runs in | What enters the main prefix |
 |---|---|---|
-| 1–4 snapshot · KB · review pass · verification (+ 4b) | **`review-runner` child** — Opus `effort: medium`, ≤ 60 turns, no CLAUDE.md. The steps live only in `$BATON/agents/review-runner.md`; it works from the **bundle** `fetch-context.sh` writes plus the named exceptions in its § Contract | its return only: the 5a overview + `CTX:` / `NEEDS` / `NOTE:` lines (≤ 3K tokens) |
+| 1–4 snapshot · KB · review pass · verification (+ the modelling checks) | **`review-runner` child** — Opus `effort: medium`, ≤ 60 turns, no CLAUDE.md. The steps live only in `$BATON/agents/review-runner.md`; it works from the **bundle** `fetch-context.sh` writes plus the named exceptions in its § Contract | its return only: the 5a overview + `CTX:` / `NEEDS` / `NOTE:` lines (≤ 3K tokens) |
 | `--auto` trivial-PR pass | **`auto-runner` child** — Sonnet, ≤ 15 turns (`reference/auto-approve.md`) | `AUTO:` / `CTX:` / `NEEDS` lines |
 | `--unattended` auto-COMMENT pass (opt-in) | same `review-runner` child — no shortcut on the review itself | its return only, same as 1–4 |
 | 5 walk · 6 post · 7 replies | **main session** — AskUserQuestion needs the user; the post carries their login | `$CTX/triage.json`, `replies.draft.json`, `request.json` / `replies.json`, the script previews |
@@ -37,14 +37,8 @@ Run it in the background; relay nothing until it returns. Never spawn two runner
 (the `!` marker); a write-audit-publish / layer-placement / grant change is a reason to *suggest* `--deep` to the
 user, not to set it.
 
-**Before spawning for a modelling PR** (`dbt/models/**`, BI-consumed tables, data-reshaping SQL): the
-main session runs one cheap `select 1` through the datalake SQL MCP. An auth
-error → ask the user to `/mcp` reauth **first**, then spawn — a runner that discovers the expired token
-mid-review burns its budget marking rows `unverified` and forces a second runner. Same probe for the BI
-tool's MCP when step 4b will be needed and `systems.datalake` is true: `python3
-$BATON/context-db/bin/kit_profile.py get datalake.mcp_tools.probe` names the one tool this environment's
-connector exposes for a cheap listing call (never a query); unset or unavailable → say so in the prompt
-so the runner writes `not assessed` instead of trying.
+A modelling PR (`manifest.json.modelling`) is probed by the runner itself, before its review pass
+(`$BATON/agents/review-runner.md` step 1): the main session runs no datalake probe before spawning.
 
 The runner works from the **bundle** `fetch-context.sh` writes (`head/`, `base/`, `diffs/`, `bundle.json`,
 `kb-traps.md`) — it should not spend turns on `gh api contents`, `git show` or CI logs. If a returned sheet
@@ -63,7 +57,7 @@ and nothing else. Do not post anything anywhere and do not ask questions.
 Run every live `gh` read as `$BATON/bin/kgh <args>`. An auth failure on one of those reads, or `kgh` exit 3 (its `gh-env` failed), is `NEEDS gh reauth`,
 not `unverified`.
 Extra context from the queue: <pr-scan row: prio, why-now, size, human reviews, threads/bot>.
-<modelling PR: "Modelling PR — the datalake data pass and the 4b stakeholder-impact map are mandatory; write impact.json.">
+<modelling PR: "Modelling PR — the datalake data pass and the stakeholder-impact map are mandatory; write impact.json.">
 <follow_up only: "Our previous review is on head <sha7>; build the Addressed/Outstanding/Superseded/Reversed ledger first.">
 ```
 
@@ -74,6 +68,7 @@ Extra context from the queue: <pr-scan row: prio, why-now, size, human reviews, 
 | `REVIEW SHEET …` table | Print it verbatim as the 5a overview, then start the 5b loop from `$CTX/triage.json` |
 | `T<n> · <location> · <one line>` rows (`follow_up` / `replies_only`) | One per thread, from `$CTX/replies.draft.json`; step 7 walks that file |
 | `CTX: <path>` | Everything from here on reads `$CTX/triage.json` only — never `diff.patch`, `files.json`, `reviews.json`, `threads.json` |
+| `NEEDS datalake reauth` alone (the runner's early probe failed; no sheet, no `CTX:`) | Ask the user to `/mcp` reauth, then spawn the runner again for the same PR |
 | `NEEDS datalake reauth (#…)` | Ask the user to `/mcp` reauth, then spawn **one** follow-up runner: "re-verify findings #… in `$CTX`, rewrite their `evidence`, return the changed rows" |
 | `NEEDS gh reauth` | A permitted live `gh` read was unauthenticated (a named reason like `datalake reauth`, not an `env-init` fact hand-back): tell the user to fix `gh` (native login, or `github.sandbox_token_prefix`), then spawn **one** follow-up runner for the same PR |
 | `NEEDS fetch failed — …` / `<other>` | Resolve it (usually a `gh` failure — a failed call is not an empty PR; a bundle gap → fix `fetch-context.sh`), re-spawn |
@@ -152,8 +147,8 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
      Never post a plain APPROVE by hand: that skips the required-check, dismiss-stale and thread checks. Under
      `shadow` the `COMMENT` above is built and submitted as usual, with `--triage $CTX/triage.json` added.
    - **Any STOP** → `on_stop` (config): `hold` (default) — post nothing; append ledger status `held` for
-     this head (via `ledger-append.sh`, the same append path `shadow_comment` uses — see its exit codes
-     above) so the next tick does not spawn a runner on the same head again, then the row stays an ordinary queue row
+     this head (via `ledger-append.sh`, the same append path `shadow_comment` uses — see the exit table in its header)
+     so the next tick does not spawn a runner on the same head again, then the row stays an ordinary queue row
      for the next interactive `pr-review` walk. `comment` — post the COMMENT review
      anyway, the STOP finding inline plus one decision line "Blocking: <X>." as the body (rule 2, `review-writing.md` § Body; still never APPROVE/REQUEST_CHANGES
      — the event is always `COMMENT` on this path, whatever `on_stop` says). `request_changes` is

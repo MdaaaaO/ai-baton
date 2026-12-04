@@ -4,6 +4,7 @@ instruction a few lines later with no reasoned exception tying the two together.
 live only there: skills/pr-review/SKILL.md and reference/runner.md point at that section and repeat none of
 it. Text-shape checks only (no model judgement). Run: make -C .claude/context-db test."""
 from __future__ import annotations
+import json
 import re
 import sys
 import unittest
@@ -56,14 +57,46 @@ class BundleContract(unittest.TestCase):
         self.assertNotIn("no `gh api contents`, `git show` or CI-log polling", row,
                           "the table repeats the old unconditional claim the exceptions elsewhere contradict")
 
-    def test_step_2_review_rules_read_is_bundle_first_with_a_named_live_exception(self):
+    def test_step_2_review_rules_come_from_repo_rules_with_no_live_read(self):
         flat = norm(self.runner)
-        self.assertIn("`head/<path>` when the PR touched the file, else one live `$BATON/bin/kgh api contents` read", flat,
-                      "agents/review-runner.md step 2 does not name the live-read exception for an "
-                      "untouched review-rules file")
-        self.assertNotIn("(live via `gh api contents", flat,
-                          "step 2 still states the old unconditional live-read claim")
+        step2 = flat.split("2. Run each of the four live", 1)[1].split("3. Review pass", 1)[0]
+        self.assertIn("`repo-rules/<path>` (no live read)", step2, "step 2 does not read the rule files from repo-rules/")
+        self.assertIn("`head/<path>` when the PR touched the file", step2)
+        self.assertNotIn("one live `$BATON/bin/kgh api contents` read (the named exception", flat)
+        self.assertNotIn("(live via `gh api contents", flat, "step 2 still states the old unconditional live-read claim")
+        contract = flat.split("### Contract", 1)[1].split("**Do exactly this**", 1)[0]
+        self.assertIn("Four reads are live", contract)
+        self.assertNotIn("CLAUDE.md`/`AGENTS.md`", contract, "§ Contract still names a live read for the rule files")
+        self.assertIn("`repo-rules/CLAUDE.md` and `repo-rules/AGENTS.md`", flat)
+        # a rule file that could not be read is not read: the recommend cap names it, `absent` is a fact
+        self.assertIn("`NOTE: not read: repo-rules/<file> (<reason>)`", step2)
+        self.assertIn("`absent`", step2)
 
+    def test_modelling_flag_is_set_by_a_dbt_models_path_only(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import test_pr_review_scripts as base_tests
+        h = base_tests.FetchContextStub("run_fetch")
+        h.setUp()
+        self.addCleanup(__import__("shutil").rmtree, h.tmp, True)
+
+        def flag(name, previous=None):
+            f = {"filename": name, "status": "modified", "changes": 2, "additions": 1, "deletions": 1}
+            if previous:
+                f["previous_filename"] = previous
+            r, out = h.run_fetch([f])
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            return json.loads((out / "manifest.json").read_text())["modelling"]
+        self.assertIs(flag("dbt/models/a.sql"), True)
+        self.assertIs(flag("docs/guide.md"), False)
+        self.assertIs(flag("docs/moved.md", previous="dbt/models/old.sql"), True)
+
+    def test_the_runner_probes_the_datalake_early_and_the_main_session_does_not(self):
+        flat = norm(self.runner)
+        self.assertIn("**Datalake probe**", flat)
+        self.assertIn("return `NEEDS datalake reauth` at once", flat)
+        self.assertIn("`datalake.mcp_tools.probe`", flat)
+        self.assertNotIn("Before spawning for a modelling PR", self.ref)
+        self.assertNotRegex(self.runner + self.ref + (KIT / "skills/pr-review/reference/stakeholder-impact.md").read_text(encoding="utf-8"), r"\b4b\b")
 
     def test_runner_asks_for_the_not_reviewed_note_and_names_the_not_read_in_full_line(self):
         flat = norm(self.runner)

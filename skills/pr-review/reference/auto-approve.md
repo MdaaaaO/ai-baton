@@ -27,6 +27,18 @@ the docs class; `.github/**`, `.claude/**` and CODEOWNERS are hard excludes. dep
    review-runner: docs claims checked against the bundle at the head ref, bump release notes read for
    breaking/behaviour notes, lockfile consistency. Zero findings → `AUTO: approve`; anything else → `AUTO: fallback`.
 
+## The scan cache and the gate result
+
+`pr-scan.sh` keeps a candidate's gate result (with its pull, reviews and threads) in `enrich-cache.json`, keyed by `repo#n` and
+the PR's `updatedAt`; the rules are in the `pr-scan.sh` header (the one home). What matters here: an **eligible** result,
+a missing one, or one that failed only on a reason that clears without `updatedAt` moving (CI, unresolved threads, a human's
+changes-request) is re-run through `trivial-check.py` on every sweep, so a cached gate result never outlives a CI result.
+A refusal only a change to the PR can clear (a draft, a closed state, your own PR, not your review scope, over `max_files`;
+the explicit list is `CACHE_REFUSALS`) is cached and stands while `updatedAt` is unchanged. A wait on the bot verdict, CI,
+threads, a human's changes-request, a base refusal or an error is never cached as a refusal. Any change to the
+`auto_approve` block, the facts or those scripts drops the whole cache. `submit-review.sh --auto` never reads the cache: it
+re-runs the gate on the exact head.
+
 ## Spawn (main session)
 
 One `auto-runner` per `A` row whose `src` is `direct` or `team`, in parallel when several:
@@ -34,7 +46,7 @@ One `auto-runner` per `A` row whose `src` is `direct` or `team`, in parallel whe
 ```
 Agent(subagent_type: "auto-runner", description: "auto-review <repo>#<pr>", prompt: "
 MODE: auto · CLASS: <docs|patch-bump> · REPO: <owner/repo> · PR: <n> · HEAD: <sha>
-Gate output: <the queue.json .auto object> — write it to $CTX/trivial.json first.
+Gate output: <the queue.json .auto object> — the runner writes it to $CTX/trivial.json after `fetch-context.sh` prints `context:`.
 Return the AUTO:/CTX:/NEEDS lines only.")
 ```
 
