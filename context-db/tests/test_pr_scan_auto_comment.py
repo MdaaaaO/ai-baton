@@ -450,6 +450,49 @@ class AutoCommentGate(ScanHarness, unittest.TestCase):
         errs = list((self.tmp / "scanout" / "latest").glob("errors.txt"))
         self.assertTrue(errs and "FAIL union" in errs[0].read_text(), errs)
 
+    def _unreadable_ledger_sweep(self, extra_lines: list):
+        # the verifier's case: a held row for #401 that lacks `head` (the old writer accepted it), a fresh #402
+        self.write_config(prios=[1], max_per_tick=3)
+        lines = [json.dumps({"repo": REPO, "pr": 401, "status": "held", "ts": "2026-01-04T00:00:00Z"})] + extra_lines
+        self.state_dir.joinpath("ledger.jsonl").write_text("".join(ln + "\n" for ln in lines))
+        env = self.env(
+            STUB_DIRECT_JSON=json.dumps([direct_entry(401, "alice", "2026-01-03T00:00:00Z"),
+                                         direct_entry(402, "bob", "2026-01-02T00:00:00Z")]),
+            STUB_PR_401_JSON=json.dumps(pr_json(401, "alice", "4" * 40)), STUB_REVIEWS_401_JSON="[]",
+            STUB_PR_402_JSON=json.dumps(pr_json(402, "bob", "5" * 40)), STUB_REVIEWS_402_JSON="[]")
+        return self.run_scan(env, "--brief")
+
+    def _assert_nothing_unattended(self, r):
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotRegex(r.stdout, r"\*\*AUTO-COMMENT\*\* \(\w+\) · \[")
+        self.assertNotRegex(r.stdout, r"\*\*Auto\*\* \(\w+\) · \[")
+        self.assertRegex(r.stderr, r" auto=0 ")
+        self.assertRegex(r.stderr, r" auto_comment=0 ")
+        self.assertRegex(r.stderr, r" pending_auto=0 ")
+        self.assertIn("the ledger is unreadable", r.stdout)
+        for row in self.queue():
+            self.assertFalse((row.get("auto") or {}).get("eligible"), row)
+            self.assertFalse(row["auto_comment"]["eligible"], row)
+
+    def test_a_ledger_row_without_head_lists_no_unattended_row_and_counts_no_auto_work(self):
+        self._assert_nothing_unattended(self._unreadable_ledger_sweep([]))
+
+    def test_an_added_empty_object_line_changes_nothing(self):
+        self._assert_nothing_unattended(self._unreadable_ledger_sweep(["{}"]))
+
+    def test_a_clean_ledger_still_lists_the_eligible_row(self):
+        self.write_config(prios=[1], max_per_tick=3)
+        self.write_ledger([{"repo": REPO, "pr": 401, "head": "4" * 40, "status": "held", "ts": "2026-01-04T00:00:00Z"}])
+        env = self.env(
+            STUB_DIRECT_JSON=json.dumps([direct_entry(401, "alice", "2026-01-03T00:00:00Z"),
+                                         direct_entry(402, "bob", "2026-01-02T00:00:00Z")]),
+            STUB_PR_401_JSON=json.dumps(pr_json(401, "alice", "4" * 40)), STUB_REVIEWS_401_JSON="[]",
+            STUB_PR_402_JSON=json.dumps(pr_json(402, "bob", "5" * 40)), STUB_REVIEWS_402_JSON="[]")
+        r = self.run_scan(env, "--brief")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"\*\*AUTO-COMMENT\*\* \(\w+\) · \[widgets#402\]|\*\*AUTO-COMMENT\*\* \(\w+\) · \[#402\]")
+        self.assertNotIn("the ledger is unreadable", r.stdout)
+
     def test_skill_noop_rule_requires_new_zero_and_pending_auto_zero(self):
         # DW-3: the fork answers NO-OP from SKILL.md step 3; its rule must need both counts the script emits
         text = (KIT / "skills" / "pr-scan" / "SKILL.md").read_text()

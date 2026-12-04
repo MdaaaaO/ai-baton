@@ -24,13 +24,15 @@
 #
 # Exit codes (distinct, never a bare non-zero — a caller branches on these, per pr-review/reference/runner.md):
 #   0  appended (or nothing on stdin to append)
-#   1  a stdin line is not a single valid JSON object — bad input; NOTHING is written (all rows in the
+#   1  a stdin line is not exactly one JSON object (two on a line, `7 {...}`) — bad input; NOTHING is written (all rows in the
 #      same call succeed or none do), the first bad line's number and content (truncated) on stderr
 #   2  usage error: missing <ledger-path>, unknown flag, or --lock with no value
-#   3  could not acquire the lock within LEDGER_APPEND_TIMEOUT — another writer held it throughout;
+#   3  could not acquire the lock within LEDGER_APPEND_TIMEOUT — a live writer held it throughout;
 #      safe to retry the whole call, nothing was written
 #   4  could not write <ledger-path> (its parent directory is missing, or the `>>` itself failed —
-#      permissions, disk full); the lock IS released, nothing was written
+#      permissions, disk full), or the directory of the lock is missing or not writable, or the lock file exists and is not writable: all are
+#      checked before the first lock attempt, one stderr line names the directory, no wait; nothing was
+#      written (a failed `>>` after the lock was taken releases it)
 set -uo pipefail
 KIT=$(cd "$(dirname "$0")/../../.." && pwd)
 # shellcheck source=../../_lib/portable.sh
@@ -48,17 +50,58 @@ esac; done
 [ -n "$LEDGER" ] || usage
 
 # read stdin once, drop blank lines (a trailing newline from `printf '%s\n'` is not a row)
-rows=$(cat); rows=$(printf '%s\n' "$rows" | sed '/^[[:space:]]*$/d')
+rows=$(cat); rows=$(printf '%s\n' "$rows" | LC_ALL=C sed '/^[[:space:]]*$/d')
 [ -n "$rows" ] || exit 0   # nothing to append — not an error
 
-n=0
+# Validate and WRITE THE SAME THING: what is appended is jq's re-serialised object (`jq -c .`), never the raw
+# line, so a reader (`jq -sc .` in pr-scan.sh, row-state.py) never meets a line this writer accepted and it
+# cannot parse. Refused with exit 1, nothing written: a BOM, bytes that are not UTF-8, a `nan`/`Infinity`
+# number, an array or scalar, two values on one line (`{"a":1} {"b":2}`, `7 {...}`, `{"a":1}{"b":2}`), an object without a
+# non-empty `repo`, a numeric `pr` and a non-empty `head` (`{}` included).
+bom=$(printf '\357\273\277')
+n=0; out=""
 while IFS= read -r line; do
   n=$((n+1))
-  if ! jq -e 'type=="object"' >/dev/null 2>&1 <<<"$line"; then
-    echo "ledger-append: stdin line $n is not a single JSON object: $(printf '%s' "$line" | head -c 160)" >&2
+  why=""
+  case $line in "$bom"*) why="starts with a byte-order mark";; esac
+  if [ -z "$why" ] && ! printf '%s' "$line" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1; then why="is not valid UTF-8"; fi
+  if [ -z "$why" ]; then
+    # slurp: a line holding two values is no single row; a number jq reads as nan or infinite is no JSON
+    canon=$(jq -c -s 'if length==1 and (.[0]|type=="object") and ([.[0]|..|numbers|select(isnan or isinfinite)]|length==0) then .[0] else error("no") end' 2>/dev/null <<<"$line") || why="is not a single JSON object"
+  fi
+  if [ -z "$why" ]; then
+    # a row a reader cannot place (row-state.py fails the whole sweep on it) is refused here, at the writer
+    jq -e '(.repo|type=="string" and length>0) and (.pr|type=="number") and (.head|type=="string" and length>0)' >/dev/null 2>&1 <<<"$canon" \
+      || why="lacks a non-empty repo, a numeric pr or a non-empty head"
+  fi
+  if [ -n "$why" ]; then
+    echo "ledger-append: stdin line $n $why: $(printf '%s' "$line" | head -c 160)" >&2
     exit 1
   fi
+  out="$out$canon"$'\n'
 done <<<"$rows"
+rows=${out%$'\n'}
+
+# A missing or unwritable directory is not a busy lock: `with_lock` cannot open its lock file there and
+# would read as "held" for the whole timeout (exit 3, "safe to retry"). Say exit 4 at once instead.
+# A path that already exists as a writable file needs no write access to its directory.
+# Narrow race, accepted: a directory removed or chmod-ed after this check still ends as exit 3.
+for target in "$LEDGER" "$LOCK"; do
+  d=$(dirname "$target")
+  if [ ! -d "$d" ]; then
+    echo "ledger-append: directory $d does not exist (for $target)" >&2; exit 4
+  fi
+  if [ ! -w "$d" ] || [ ! -x "$d" ]; then
+    if [ "$target" = "$LEDGER" ] || command -v flock >/dev/null 2>&1; then
+      if [ -e "$target" ] && [ -w "$target" ] && [ -x "$d" ]; then continue; fi
+    fi
+    echo "ledger-append: directory $d is not writable (for $target)" >&2; exit 4
+  fi
+done
+# a lock FILE that exists but cannot be opened for writing is no busy lock either (flock hosts)
+if command -v flock >/dev/null 2>&1 && [ -e "$LOCK" ] && [ ! -w "$LOCK" ]; then
+  echo "ledger-append: lock file $LOCK is not writable" >&2; exit 4
+fi
 
 timeout=${LEDGER_APPEND_TIMEOUT:-10}
 acquired=""

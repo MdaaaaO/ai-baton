@@ -437,7 +437,13 @@ jq -s --argjson m "$MAXROWS" "$NEED_DEF"' def rk: sort_by([.prio, (if (.auto_com
 if python3 "$ROW_STATE" --queue "$OUT/queue.json" --ledger "$LEDGER" > "$OUT/queue.json.state" 2>>"$ERR.raw"; then
   mv "$OUT/queue.json.state" "$OUT/queue.json"
 else
-  FAILS=$((FAILS+1)); echo "FAIL row-state: rows carry no state/section: $(tail -c 160 "$ERR.raw" | tr '\n' ' ')" >> "$ERR"; rm -f "$OUT/queue.json.state"
+  FAILS=$((FAILS+1)); rm -f "$OUT/queue.json.state"
+  # the ledger is unreadable, so which heads are held or done is unknown: no row may go to an unattended path (A or C), and
+  # none counts as pending auto work. Rows a person reads stay listed (New, state `?`: the brief needs no state to print them).
+  echo "FAIL row-state: the ledger is unreadable, so no auto-approve or auto-comment row is listed and no auto work is counted; read $ERR.raw (the row-state lines name the bad ledger lines), fix or remove them, then sweep again: $(tail -c 160 "$ERR.raw" | tr '\n' ' ')" >> "$ERR"
+  jq '[.[] | (if .auto then .auto |= (. + {eligible: false, transient: false}) else . end)
+    | .auto_comment = {eligible: false, reason: "ledger unreadable"}]' "$OUT/queue.json" > "$OUT/queue.json.safe" && mv "$OUT/queue.json.safe" "$OUT/queue.json" \
+    || { echo "FAIL row-state: could not clear the auto fields; the queue is dropped" >> "$ERR"; echo '[]' > "$OUT/queue.json"; }
 fi
 shown=$(jq --argjson m "$MAXROWS" '.[:$m] | length' "$OUT/queue.json"); cand=$(jq length "$OUT/queue.json")
 newc=$(jq --argjson m "$MAXROWS" '[.[:$m][] | select((.surfaced|not) and .kind!="done")] | length' "$OUT/queue.json")
