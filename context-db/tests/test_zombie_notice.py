@@ -1,6 +1,6 @@
 """session-register/zombie-sweep.sh --kill writes a notice to the owner's terminal before it sends SIGTERM (#839).
 
-The sandbox is built here: a temp registry, a temp TMPDIR for the heartbeat log, a `ps` stub first on PATH that
+The fixture is built here: a temp registry, a temp TMPDIR for the heartbeat log, a `ps` stub first on PATH that
 answers `-o tty=` with a temp file (or `?`) and passes every other call to the real `ps`, and a throw-away owner
 process the test started and names by exact PID. Nothing outside the temp dir is signalled or written."""
 from __future__ import annotations
