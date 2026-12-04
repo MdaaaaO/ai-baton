@@ -1,4 +1,4 @@
-# 4b. Stakeholder impact — building the consumer map
+# Stakeholder impact — building the consumer map
 
 Build the consumer map of every model/column the PR changes and write it to `$CTX/impact.json`
 (`[{consumer, kind: dbt|bi|alert|export|other, owner, what_changes, rows_or_values_affected}]`):

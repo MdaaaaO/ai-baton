@@ -2,14 +2,14 @@
 # ledger-append.sh <ledger-path> [--lock <lock-path>]
 # Appends one or more rows to the shared `.context/state/pr-review/ledger.jsonl` under a lock — the
 # single writer every caller shares, so a model walked through "append a ledger row" (`reference/auto-approve.md`,
-# `reference/runner.md` § `--unattended`) or a script that marks rows (`pr-scan.sh --mark-only --run <dir>`) never
+# the unattended path of `reference/runner.md`) or a script that marks rows (`pr-scan.sh --mark-only --run <dir>`) never
 # hand-rolls its own `flock`/`jq` append again. `submit-review.sh` and `reply-threads.sh` still append
 # their own ledger rows inline (their own `flock`/`jq`, not this script) — not callers of this one.
 #
 # Rows come from stdin: one or more lines, each a single-line, compact JSON object (JSONL) — exactly the
-# shape every row in the ledger already has (`{"repo","pr","head","status","ts",...}`; this script does
-# not validate the keys, only that each line parses as one JSON object, so it stays usable for whatever
-# shape a future status needs). Blank trailing lines are ignored; a genuinely empty stdin (no rows to
+# shape every row in the ledger already has (`{"repo","pr","head","status","ts",...}`; this script
+# checks only the three keys a reader places a row by (`repo`, `pr`, `head`) and that each line is one JSON object, not the
+# shape of a status, so it stays usable for whatever shape a future status needs). Blank trailing lines are ignored; a genuinely empty stdin (no rows to
 # append) is a no-op, exit 0 — a caller with nothing new to mark should not need to skip calling this.
 #
 # Locking: `--lock <path>` (default: `.ledger.lock` next to <ledger-path>, the name every caller already
@@ -22,10 +22,12 @@
 # the timeout on a slow host). All validated rows are written in ONE `>>` under the held lock, so a concurrent appender can
 # never interleave into the middle of this call's rows.
 #
-# Exit codes (distinct, never a bare non-zero — a caller branches on these, per pr-review/reference/runner.md):
+# Exit codes (distinct, never a bare non-zero — a caller branches on these):
 #   0  appended (or nothing on stdin to append)
-#   1  a stdin line is not exactly one JSON object (two on a line, `7 {...}`) — bad input; NOTHING is written (all rows in the
-#      same call succeed or none do), the first bad line's number and content (truncated) on stderr
+#   1  bad input; NOTHING is written (all rows in the same call succeed or none do), the first bad line's number and content
+#      (truncated) on stderr. A line is bad when it is not exactly one JSON object (two on a line, `7 {...}`), starts with a BOM,
+#      holds bytes that are not UTF-8 or a `nan`/`Infinity` number, or is an object without a non-empty `repo`, a numeric `pr`
+#      and a non-empty `head`
 #   2  usage error: missing <ledger-path>, unknown flag, or --lock with no value
 #   3  could not acquire the lock within LEDGER_APPEND_TIMEOUT — a live writer held it throughout;
 #      safe to retry the whole call, nothing was written

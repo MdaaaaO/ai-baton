@@ -27,6 +27,20 @@ the docs class; `.github/**`, `.claude/**` and CODEOWNERS are hard excludes. dep
    review-runner: docs claims checked against the bundle at the head ref, bump release notes read for
    breaking/behaviour notes, lockfile consistency. Zero findings → `AUTO: approve`; anything else → `AUTO: fallback`.
 
+## The scan cache and the gate result
+
+`pr-scan.sh` keeps a candidate's gate result (with its pull, reviews and threads) in `enrich-cache.json`, keyed by `repo#n` and
+the PR's `updatedAt`; the rules are in the `pr-scan.sh` header (the one home). What matters here: an **eligible** result,
+a missing one, or one that failed only on a reason that clears without `updatedAt` moving (CI, unresolved threads, a human's
+changes-request) is re-run through `trivial-check.py` on every sweep, so a cached gate result never outlives a CI result.
+A bot-authored row the bot rule drops keeps only a `refused` entry (the pull and its gate result), and only when every reason of the
+refusal is on `CACHE_REFUSALS` (a draft, a closed state, your own PR, not your review scope, over `max_files`: each is decided by the pull alone
+and only a change to the PR clears it); it stands while `updatedAt` is unchanged. A wait on the bot verdict, CI, threads, a human's
+changes-request, a base refusal or an error is never kept as a `refused` entry. A full entry's other non-transient result (the bot's verdict,
+a base refusal) also stands until `updatedAt` moves, which a new review or a retarget does. Any change to the
+`auto_approve` block, the facts or those scripts drops the whole cache. `submit-review.sh --auto` never reads the cache: it
+re-runs the gate on the exact head.
+
 ## Spawn (main session)
 
 One `auto-runner` per `A` row whose `src` is `direct` or `team`, in parallel when several:
@@ -34,7 +48,7 @@ One `auto-runner` per `A` row whose `src` is `direct` or `team`, in parallel whe
 ```
 Agent(subagent_type: "auto-runner", description: "auto-review <repo>#<pr>", prompt: "
 MODE: auto · CLASS: <docs|patch-bump> · REPO: <owner/repo> · PR: <n> · HEAD: <sha>
-Gate output: <the queue.json .auto object> — write it to $CTX/trivial.json first.
+Gate output: <the queue.json .auto object> — the runner writes it to $CTX/trivial.json after `fetch-context.sh` prints `context:`.
 Return the AUTO:/CTX:/NEEDS lines only.")
 ```
 
@@ -55,8 +69,7 @@ each submit exit means: the code table in the `submit-review.sh` header.
 `submit-review.sh --auto` re-runs `trivial-check.py --head <sha>` and refuses unless the gate still passes on that
 exact head and `auto_approve.mode == live`. It also refuses (exit 2) an inline comment, a body over 3 lines or 300 characters, or attribution wording; handle that exit as `AUTO: fallback`. In `shadow`, append
 `{"repo","pr","head","status":"shadow_approve"|"shadow_fallback","ts","reason"}` by piping the row to
-`bash $BATON/skills/pr-review/scripts/ledger-append.sh "${PR_REVIEW_HOME:-$(python3 $BATON/context-db/bin/kit_profile.py context)/state/pr-review}/ledger.jsonl"` (exit 0 appended, 1 bad JSON, 3 lock
-timeout, 4 write failure; see its header).
+`bash $BATON/skills/pr-review/scripts/ledger-append.sh "${PR_REVIEW_HOME:-$(python3 $BATON/context-db/bin/kit_profile.py context)/state/pr-review}/ledger.jsonl"` (its header lists the exits).
 
 ## Fallback
 

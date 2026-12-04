@@ -4,6 +4,7 @@ instruction a few lines later with no reasoned exception tying the two together.
 live only there: skills/pr-review/SKILL.md and reference/runner.md point at that section and repeat none of
 it. Text-shape checks only (no model judgement). Run: make -C .claude/context-db test."""
 from __future__ import annotations
+import json
 import re
 import sys
 import unittest
@@ -56,14 +57,80 @@ class BundleContract(unittest.TestCase):
         self.assertNotIn("no `gh api contents`, `git show` or CI-log polling", row,
                           "the table repeats the old unconditional claim the exceptions elsewhere contradict")
 
-    def test_step_2_review_rules_read_is_bundle_first_with_a_named_live_exception(self):
+    def test_step_2_review_rules_come_from_repo_rules_with_no_live_read(self):
         flat = norm(self.runner)
-        self.assertIn("`head/<path>` when the PR touched the file, else one live `$BATON/bin/kgh api contents` read", flat,
-                      "agents/review-runner.md step 2 does not name the live-read exception for an "
-                      "untouched review-rules file")
-        self.assertNotIn("(live via `gh api contents", flat,
-                          "step 2 still states the old unconditional live-read claim")
+        step2 = flat.split("2. Run each of the four live", 1)[1].split("3. Review pass", 1)[0]
+        self.assertIn("`repo-rules/<path>` for a file the PR did not touch (no live read)", step2, "step 2 does not read the rule files from repo-rules/")
+        # the rules are the baseline's, never the PR's own head: a touched, renamed-away or deleted rule file is judged by base/<path>
+        self.assertIn("from the baseline, never from the PR's own head", step2)
+        self.assertIn("`base/<path>` for a file it touched, renamed away or deleted", step2)
+        self.assertIn("one `NOTE:` line says the rules applied are the baseline's", step2)
+        self.assertIn("A rule file the PR adds", step2)
+        self.assertIn("a touched one with no `base/<path>` copy", step2)
+        self.assertNotIn("from the bundle's `head/<path>`", step2)
+        self.assertNotIn("one live `$BATON/bin/kgh api contents` read (the named exception", flat)
+        self.assertNotIn("(live via `gh api contents", flat, "step 2 still states the old unconditional live-read claim")
+        contract = flat.split("### Contract", 1)[1].split("**Do exactly this**", 1)[0]
+        self.assertIn("Four reads are live", contract)
+        self.assertNotIn("CLAUDE.md`/`AGENTS.md`", contract, "§ Contract still names a live read for the rule files")
+        self.assertIn("`repo-rules/CLAUDE.md` and `repo-rules/AGENTS.md`", flat)
+        # a rule file that could not be read is not read: the recommend cap names it, `absent` is a fact
+        self.assertIn("`NOTE: not read: repo-rules/<file> (<reason>)`", step2)
+        self.assertIn("`absent`", step2)
+        self.assertIn("`recommend` is `COMMENT` at most, never `APPROVE-if-user-agrees`", step2, "the rule-file recommend cap is the only guard: no script checks it")
+        # runner.md points at the cap's one home instead of copying it
+        self.assertIn("`review-runner.md` step 2 is the one home of that cap", norm(self.ref))
 
+    def test_modelling_flag_is_set_by_a_dbt_path(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import test_pr_review_scripts as base_tests
+        h = base_tests.FetchContextStub("run_fetch")
+        h.setUp()
+        self.addCleanup(__import__("shutil").rmtree, h.tmp, True)
+
+        def flag(name, previous=None):
+            f = {"filename": name, "status": "modified", "changes": 2, "additions": 1, "deletions": 1}
+            if previous:
+                f["previous_filename"] = previous
+            r, out = h.run_fetch([f])
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            return json.loads((out / "manifest.json").read_text())["modelling"]
+        self.assertIs(flag("dbt/models/a.sql"), True)
+        self.assertIs(flag("docs/guide.md"), False)
+        self.assertIs(flag("docs/moved.md", previous="dbt/models/old.sql"), True)
+
+    def test_modelling_path_filter_covers_macros_snapshots_seeds_and_the_project_file_only(self):
+        """the filter text of fetch-context.sh itself, run by jq over name lists (no fetch): a repo with `models/` at its root is not covered"""
+        import shutil
+        import subprocess
+        if not shutil.which("jq"):
+            self.skipTest("jq needed")
+        script = (KIT / "skills" / "pr-review" / "scripts" / "fetch-context.sh").read_text(encoding="utf-8")
+        flt = re.search(r"--argjson modelling \"\$\(jq -c '([^']+)' ", script).group(1)
+
+        def flag(f):
+            r = subprocess.run(["jq", "-c", flt], input=json.dumps([f]), capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return json.loads(r.stdout)
+        for p in ("dbt/models/a.sql", "dbt/macros/m.sql", "dbt/snapshots/s.sql", "dbt/seeds/x.csv", "dbt/dbt_project.yml"):
+            self.assertIs(flag({"filename": p}), True, p)
+            self.assertIs(flag({"filename": "docs/moved.md", "previous_filename": p}), True, p)
+        for p in ("models/root.sql", "dbt/docs/a.md", "dbt/dbt_project.yml.bak", "docs/guide.md"):
+            self.assertIs(flag({"filename": p}), False, p)
+
+    def test_the_runner_probes_the_datalake_early_and_the_main_session_does_not(self):
+        flat = norm(self.runner)
+        self.assertIn("**Datalake probe**", flat)
+        self.assertIn("return `NEEDS datalake reauth` at once", flat)
+        self.assertIn("`datalake.mcp_tools.probe`", flat)
+        # the probe sits right after manifest.json is read, before diagram-plan.py; unattended, a bare NEEDS is a held row with its reason
+        self.assertLess(flat.index("**Datalake probe**"), flat.index("diagram-plan.py"))
+        self.assertIn("datalake reauth (alone: the step 1 probe failed; nothing else is returned)", flat)
+        ref = norm(self.ref)
+        self.assertIn("`--unattended`: nobody can reauth, so append a `held` row with `\"reason\":\"datalake_reauth\"`", ref)
+        self.assertIn("the hold ends when the head moves or a person reviews it", ref)
+        self.assertNotIn("Before spawning for a modelling PR", self.ref)
+        self.assertNotRegex(self.runner + self.ref + (KIT / "skills/pr-review/reference/stakeholder-impact.md").read_text(encoding="utf-8"), r"\b4b\b")
 
     def test_runner_asks_for_the_not_reviewed_note_and_names_the_not_read_in_full_line(self):
         flat = norm(self.runner)

@@ -83,6 +83,7 @@ label stays whole with its parentheses read as words. One table, and no two stat
 |----------------|---------|------------|
 | `needs you (author replied)` | Needs you | `author replied` |
 | `needs you (body refused)` | Needs you | `body refused` |
+| `needs you (datalake reauth)` | Needs you | `datalake reauth` |
 | `needs you (STOP)` | Needs you | `STOP` |
 | `needs you (post uncertain)` | Needs you | `post uncertain` |
 | `needs you (post failed)` | Needs you | `post failed` |
@@ -95,6 +96,10 @@ label stays whole with its parentheses read as words. One table, and no two stat
 | `handled` | Handled this tick | `handled` |
 | `watching (you approved)` | Watching | `you approved` |
 | `watching (you requested changes)` | Watching | `you requested changes` |
+
+`needs you (datalake reauth)` is a head held because the review runner's early datalake probe failed and nobody could
+reauth unattended (`held` row, `reason: datalake_reauth`): reauth the datalake MCP (`/mcp`), then review the PR. The hold
+ends when the head moves or a person reviews it. Holds with another reason, or a mix of reasons, read `needs you (STOP)`.
 
 ## Width
 
