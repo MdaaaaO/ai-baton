@@ -187,7 +187,7 @@ AUTOC_MODE=$(jq -r '.auto_comment.mode // "off"' "$ROOT/config.json")
 APPROVE_CLEAN=$(jq -r '.auto_comment.approve_on_clean // "off" | if type=="object" then (.mode // "off") else . end | if type=="string" then . else tojson end' "$ROOT/config.json")
 # the clean_pending retry window, hours (a positive number; anything else reads as the 6 h default)
 PEND_H=$(jq -r '.auto_comment.approve_pending_hours | if type=="number" and . > 0 then . else 6 end' "$ROOT/config.json")
-# max_sentence_words (#872): the preview's sentence-length warning (unset: no check; a bad value: one warning there, no refusal, no exit change)
+# max_sentence_words: the preview's sentence-length warning (unset: no check; a bad value: one warning there, no refusal, no exit change)
 MAXW=$(jq -r 'if (.max_sentence_words // null) == null then "unset" else .max_sentence_words as $v | if ($v | type) == "number" and $v >= 1 and $v == ($v | floor) then ($v | floor | tostring) else "bad" end end' "$ROOT/config.json" 2>/dev/null) || MAXW=unset
 TRIVIAL=$(dirname "$0")/trivial-check.py
 mkdir -p "$ROOT/.submitted"; find "$ROOT/.submitted" -mindepth 1 -maxdepth 1 -type d -mtime +"$RET" -exec rm -rf {} + 2>/dev/null
@@ -599,7 +599,7 @@ if [ "$cmd" = preview ] || [ "$cmd" = post ]; then
       "  - \(.path|pvis):\(if .start_line then "\(.start_line)[\(.start_side // "RIGHT")]-" else "" end)\(.line) [\(.side)]",
       mark("comment"; .body|cnt), (.body | lines[] | "      " + .)' <<<"$payload"
   jq -r '.comments | to_entries[] | select((.value.body | length) > 350) | "warning: inline comment \(.key + 1) (\(.value.path):\(.value.line)) is \(.value.body | length) characters (soft cap about 350) — review-writing.md § Body"' <<<"$payload" >&2
-  # voice (#872): config.json max_sentence_words set -> one stderr line when a sentence of the body or an inline comment is longer. Prose only (fenced and
+  # voice: config.json max_sentence_words set -> one stderr line when a sentence of the body or an inline comment is longer. Prose only (fenced and
   # inline code is skipped); a warning, never a refusal: stdout, the digest and every exit code are as without it. A value that is no whole number >= 1 is
   # one warning and no check. Unset: nothing printed.
   if [ "$MAXW" != unset ]; then

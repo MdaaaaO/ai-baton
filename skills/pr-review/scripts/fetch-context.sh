@@ -35,7 +35,7 @@
 # (a path test only: a repo with `models/` at its root is not covered; the runner still judges BI tables and reshaping SQL).
 # Readers of the two additions: agents/review-runner.md (repo-rules/, skipped.tsv rows, modelling) and the tests (test_pr_review_repo_rules.py, test_pr_review_bundle_contract.py);
 # trivial-check.py, auto-runner, row-state.py and pr-scan.sh read neither.
-# voice.md (#872): with config.json voice_file set (a path from the workspace root), the first 30 lines of that file, for agents/review-runner.md step 6 (the
+# voice.md: with config.json voice_file set (a path from the workspace root), the first 30 lines of that file, for agents/review-runner.md step 6 (the
 # only reader; auto-runner does not draft inline text) and removed by post.sh with the rest of the bundle. Unset: no file. A bad or unreadable path: one line in errors.txt, exit 0, no file.
 # Prints the manifest summary; the SKILL tells the model what to do with it.
 set -uo pipefail
@@ -118,7 +118,7 @@ if [ "$prev_head" != "$head" ]; then
   rm -f "$out/bundle.json" "$out/bundle.json.tmp"; rm -rf "$out/head" "$out/base" "$out/diffs" "$out/repo-rules"
   [ -z "$stale" ] || { (cd "$out" && rm -f triage.json sheet.json traps.json ff.json impact.json request.draft.json walk.json kb.json request.json request.json.tmp post.log); echo "note: head ${prev_head:0:9} -> ${head:0:9}: removed the stale runner sheet (${stale% })" >&2; }
 fi
-# voice.md (#872): the workspace's own wording rule, the first 30 lines of config.json voice_file (a path from the workspace root), for
+# voice.md: the workspace's own wording rule, the first 30 lines of config.json voice_file (a path from the workspace root), for
 # the runner to read before it writes a `comment`. Removed on every fetch (so unsetting the key leaves no file), written only when the key is
 # set. A bad value (not a string, absolute, a `..` part, outside the workspace, not a readable file) is one line in errors.txt, no voice.md,
 # and the exit stays 0: a review that needs no wording is never refused, and nothing unattended rests on this file.

@@ -1,4 +1,4 @@
-"""#872: the runner drafts in the workspace's own wording.
+"""the runner drafts in the workspace's own wording.
 fetch-context.sh copies config.json `voice_file` (a path from the workspace root) to `$CTX/voice.md`, 30 lines at most, and writes
 none when the key is unset; a bad or unreadable path is one line in errors.txt and exit 0. A head move also removes the files the
 runner, the walk and post.sh wrote for the old head. `submit-review.sh preview` warns on stderr, with `max_sentence_words` set, when a
