@@ -1,7 +1,7 @@
 """kit-health checks the pr-review config's enums (#776): `auto_approve.mode`, `auto_comment.mode`,
 `auto_comment.approve_on_clean` (a string, or an object whose `.mode` counts), `auto_comment.on_stop` and
 `walk.auto_dive`. A value outside its set is reported, never read as off. It also checks the `<...>` placeholders and the
-`shadow_review_due` date under `auto_approve` (#861). Temp CONTEXT_ROOT only. Stdlib unittest."""
+`shadow_review_due` date under `auto_approve`. Temp CONTEXT_ROOT only. Stdlib unittest."""
 from __future__ import annotations
 import importlib.util
 import json

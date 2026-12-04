@@ -1603,7 +1603,7 @@ def config_date_warnings(cfg: dict, today: dt.date | None = None) -> list[str]:
 
 
 def config_placeholder_warnings(cfg: dict, today: dt.date | None = None) -> list[str]:
-    """Every line of `config_placeholders` and `config_date_warnings` (#861)."""
+    """Every line of `config_placeholders` and `config_date_warnings`."""
     return config_placeholders(cfg) + config_date_warnings(cfg, today)
 
 
