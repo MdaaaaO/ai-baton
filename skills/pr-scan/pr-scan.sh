@@ -58,7 +58,7 @@
 # lock (`ledger-append.sh` — `.ledger.lock`), never `.scan.lock`: it only reads candidates.jsonl/queue.json.
 set -uo pipefail
 KIT=$(cd "$(dirname "$0")/../.." && pwd)
-OWN_ACT_REASON="own review activity on this head, no kit review"   # the unattended paths' refusal when a bodiless review of ours sits on the head and no kit review exists (#848 delta)
+OWN_ACT_REASON="own review activity on this head, no kit review"   # the unattended paths' refusal when a bodiless review of ours sits on the head and no kit review exists
 # shellcheck source=../_lib/portable.sh
 . "$KIT/skills/_lib/portable.sh"  # epoch_to_iso, with_lock, claim_owner — GNU/Linux and macOS/BSD alike
 LEDGER_APPEND=$(dirname "$0")/../pr-review/scripts/ledger-append.sh
