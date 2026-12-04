@@ -40,7 +40,7 @@ steps 1–4 in-session, only in a session that exists for this one review.
 
 ## 5. Walk every finding with the user *(main session)*
 
-Print the 5a overview from `$CTX/triage.json` (STOP → WARN → NIT), then one `AskUserQuestion` per 4 findings —
+Print the runner's returned block verbatim as the 5a overview (after a compaction, rebuilt as `reference/walk.md` § 5a says), then one `AskUserQuestion` per 4 findings —
 Post · Deep dive · Body only · Skip; free text = rewrite, re-presented as `vN`. `--dive-all` /
 `walk.auto_dive`: deep dives before the walk, `reference/walk.md` § 5b. Write the decisions into
 `triage.json` after every batch (`post | body | skip | ff | null`); never post mid-loop. Close with one question on the
@@ -52,7 +52,7 @@ event and the full body draft, kept in `walk.json`. Template, options, the schem
 (**Submit** · **Abort**) → `post.sh $CTX --interactive --confirm <digest>` (submits, then step 8). The refusals and
 exit codes are the `scripts/submit-review.sh` header, the one list (a closed PR, a moved head, a digest mismatch, a path
 outside the diff, an anchor outside its file's patch, a request the preview cannot show in full, a lint-exempt path not
-in GitHub's file list, a repeat submit, among others); its `pr-review:v1` marker sets the next run's mode.
+in GitHub's file list, a repeat submit, among others; `post.sh`'s own codes 12-15 are its header); its `pr-review:v1` marker sets the next run's mode.
 Details: `reference/walk.md` § 6.
 
 ## 7. Thread replies (follow_up / replies_only) *(main session)*

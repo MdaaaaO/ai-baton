@@ -75,7 +75,7 @@ lookup (step 2) is tracker enrichment, not a repo read.
    unreadable, this rule changes nothing: `APPROVE-if-user-agrees` stays open. Each path you settled goes into
    `sheet.json` `settled_unreadable` (step 6): the unattended approve gate reads that list, and an unreadable path it does
    not name refuses the APPROVE.
-   Respect `mode`: `full` (no prior review by us: the whole diff) / `follow_up` (build the
+   Respect `mode`: `full` (no prior review of ours to follow up, as `manifest.json` `mode` counts them: the whole diff) / `follow_up` (build the
    Addressed/Outstanding/Superseded/Reversed ledger of our previous review, `scope.md`, from `reviews.json` +
    `threads.json` first, then review only the delta — `git`-less: compare `diffs/<path>.patch` (or `diff.patch`) with our
    previous inline comments' `diff_hunk`) / `replies_only` (same head as our review, the author replied in our
@@ -184,8 +184,9 @@ lookup (step 2) is tracker enrichment, not a repo read.
    - no "Checked and fine", no overview, no verdict, no numbered findings, no footer or attribution line;
    - the body: empty when every finding is anchored; with no finding, the scope line `Checked: <what>, <axis>.`;
      with a STOP, the one decision line `Blocking: <X>.`; findings with no anchor go in the body, nothing else.
-   Write `$CTX/request.draft.json` `{"body": "…", "comments": [{path, line, side, body}]}`: one comment per finding,
-   its `comment` verbatim, and the body by the card. `$BATON/skills/pr-review/scripts/post.sh` posts it unattended as written (its header).
+   Write `$CTX/request.draft.json` `{"head": "<manifest.json head>", "body": "…", "comments": [{path, line, side, body}]}`: one comment per
+   finding with a `path` and `line`, at that anchor, its `comment` verbatim, and the body by the card (`post.sh` refuses a draft of
+   another head, or one whose comments are not the triage's anchored findings). `$BATON/skills/pr-review/scripts/post.sh` posts it unattended as written (its header).
    In `follow_up` and `replies_only` mode also write `$CTX/replies.draft.json`:
    `{"threads":[{"thread_id","location","role","last_said","proposed_reply","can_resolve"}]}`, from `threads.json`
    and `review-writing.md` § Replies, one per unresolved thread whose last comment is not ours (an `again` case excepted).
@@ -195,7 +196,7 @@ lookup (step 2) is tracker enrichment, not a repo read.
    row (already replied; an `again` case is the exception, its `role` that of the last comment not ours);
    `last_said` is that comment, at most 3 lines; `can_resolve` is true only for a thread we opened.
    Also `$CTX/traps.json` (`[{trap, result: hit|n/a|unverified}]`), `$CTX/ff.json` if any, `$CTX/kb.json`
-   (`{"bullets": [...]}`, the KB lines this review verified, format `$BATON/skills/pr-review/reference/kb-writeback.md`; `[]` when none), and `$CTX/sheet.json`
+   (`{"bullets": [...]}`, the KB lines this review verified, format `$BATON/skills/pr-review/reference/kb-writeback.md`; `{"bullets": []}` or no file when none), and `$CTX/sheet.json`
    `{repo, pr, head, recommend, needs, unverified_traps, demoted, settled_unreadable, note, wbd, lenses}` — repo/pr/head copied from `manifest.json`,
    `unverified_traps` = the list of trap names with result `unverified`; `demoted` = the list of lens claims you made body questions (the gate counts each list, a bare number also reads; both must be empty);
    `settled_unreadable` = the `coverage.unreadable` paths you settled (step 1; `[]` when none); `note` = your `NOTE:` lines and

@@ -58,7 +58,7 @@ Return the AUTO:/CTX:/NEEDS lines only.")
 |---|---|---|
 | `off` | the gate is not run; the row is an ordinary queue row | — |
 | `shadow` | nothing posted; tell the user one line "would approve <repo>#<n> — <body>" | `shadow_approve` (the row drops from later sweeps on that head) |
-| `live` | write `$CTX/request.json` `{"event":"APPROVE","body":<body>,"comments":[]}`, run `submit-review.sh preview … --auto`, then `submit … --confirm <digest> --auto` **without** an `AskUserQuestion`; tell the user one line with the review link | `auto_approved` (written by the script) |
+| `live` | write `$CTX/request.json` `{"event":"APPROVE","body":<body>,"comments":[]}`, run `submit-review.sh post … --auto` (preview and submit in one run, the head read again before the POST; `preview … --auto`, then `submit … --confirm <digest> --auto`, is valid too) **without** an `AskUserQuestion`; tell the user one line with the review link | `auto_approved` (written by the script) |
 
 A head with a ledger `uncertain` row (an exit 7 whose POST got no review id), `post_failed` rows that block it (row-state.py
 5d: one from an exit 6, or three transient ones) or a `held` row (a person's hold) is never an `A` row: pr-scan reports `.auto.eligible` false with the reason "post

@@ -124,8 +124,10 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
    exists for. The event is `COMMENT` (an empty one is refused), or on a clean sheet under `auto_comment.approve_on_clean`
    `live` an `APPROVE` (2a); never REQUEST_CHANGES. What each submit exit means: the code table in the `submit-review.sh`
    header (the `reply-threads.sh` header for step 7 replies), the one home of the codes.
-   - **An exit 2 that names the body** (over 300 characters beside inline comments, or "Not checked" next to a CI phrase) posts nothing and
-     writes no ledger row: move the unanchored body text of `request.draft.json` into inline comments once and run `post.sh` again; if it still refuses, append
+   - **An exit 2 that names the body** (over 300 characters beside inline comments, "Not checked" next to a CI phrase, or an
+     APPROVE body over 3 lines or 300 characters) posts nothing and writes no ledger row: beside inline comments, move the
+     unanchored body text of `request.draft.json` into inline comments once, each also an anchored finding in `triage.json`
+     (the draft must match its triage, the `post.sh` header), and run `post.sh` again; if it still refuses, or on an APPROVE body, append
      a `held` row with a `reason` for the head and leave the PR to the interactive walk (pr-scan labels it "needs you (body refused)"):
      `printf '%s\n' '{"repo":"<o/r>","pr":<n>,"head":"<sha>","status":"held","reason":"body_refused","ts":"<iso utc>"}' | bash $BATON/skills/pr-review/scripts/ledger-append.sh "${PR_REVIEW_HOME:-$(python3 $BATON/context-db/bin/kit_profile.py context)/state/pr-review}/ledger.jsonl"`
      (`ledger-append.sh` keeps an extra field such as `reason`, and refuses a row without a non-empty `repo`, a numeric `pr` and a
@@ -136,6 +138,7 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
      refusals (dismiss stale reviews off, a red check, an unresolved thread, `dirty`/`behind`, a `blocked` the pending checks do
      not explain) are the `submit-review.sh` header; on a permanent refusal `post.sh` posts the one-line `COMMENT` (the draft's
      scope line, no inline comment). Never post a plain APPROVE by hand: that skips the required-check, dismiss-stale and thread checks.
+   - `sheet.json` `needs` gates only the APPROVE (the clean gate); a COMMENT posts whatever the sheet needs.
    - **Any STOP** → `on_stop` (config): `hold` (default) — post nothing; `post.sh` appends ledger status `held` for
      this head (via `ledger-append.sh`, the same append path `shadow_comment` uses — see the exit table in its header)
      so the next tick does not spawn a runner on the same head again, then the row stays an ordinary queue row

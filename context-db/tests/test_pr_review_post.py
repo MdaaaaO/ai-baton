@@ -49,7 +49,10 @@ case "$path" in
     else echo '[]'; fi; exit 0 ;;
   */pulls/*/comments\?per_page=100)
     if [ -f "$STUB_DIR/posted.json" ]; then jq -c '[.comments[] | {pull_request_review_id: 501}]' "$STUB_DIR/posted.json"; else echo '[]'; fi; exit 0 ;;
-  */pulls/*/files\?per_page=100) cat "$STUB_DIR/files.json"; exit 0 ;;
+  */pulls/*/files\?per_page=100) cat "$STUB_DIR/files.json"
+    # STUB_MOVE: the head moves right after the first file-list read (between the gate and the POST)
+    if [ -n "${STUB_MOVE:-}" ] && [ ! -f "$STUB_DIR/moved" ]; then : > "$STUB_DIR/moved"; jq -c '.head.sha = "c" * 40' "$STUB_DIR/pr.json" > "$STUB_DIR/pr.tmp" && mv "$STUB_DIR/pr.tmp" "$STUB_DIR/pr.json"; fi
+    exit 0 ;;
   */commits/*/check-runs\?per_page=100) echo '{"check_runs":[{"name":"lint","status":"completed","conclusion":"success"}]}'; exit 0 ;;
   */commits/*/status) echo '{"state":"success","total_count":0,"statuses":[]}'; exit 0 ;;
   */pulls/*) cat "$STUB_DIR/pr.json"; exit 0 ;;
@@ -103,7 +106,7 @@ class PostBase(unittest.TestCase):
         (self.state / "config.json").write_text(json.dumps({"footer": "", "auto_approve": {"mode": "live"}, "auto_comment": ac}))
 
     def bundle(self, findings=None, comments=None, body="", coverage=None, settled=(), rules_rows="", sheet_extra=None,
-               files=None):
+               files=None, draft_head=HEAD, kb=None):
         c = self.ctx
         c.mkdir(exist_ok=True)
         (c / "diffs").mkdir(exist_ok=True)
@@ -121,8 +124,8 @@ class PostBase(unittest.TestCase):
                                           "settled_unreadable": list(settled), "note": [], "wbd": "covered", "lenses": [],
                                           **(sheet_extra or {})}),
                           ("triage.json", findings or []), ("traps.json", [{"trap": "tz", "result": "hit"}]),
-                          ("request.draft.json", {"body": body, "comments": comments or []}),
-                          ("kb.json", {"bullets": ["- **tz trap** — check the zone. Verified on #9 (2026-12-04)."]})):
+                          ("request.draft.json", {"head": draft_head, "body": body, "comments": comments or []}),
+                          ("kb.json", kb if kb is not None else {"bullets": ["- **tz trap** — check the zone. Verified on #9 (2026-12-04)."]})):
             (c / name).write_text(json.dumps(obj))
         (c / "skipped.tsv").write_text(rules_rows)
 
@@ -134,9 +137,9 @@ class PostBase(unittest.TestCase):
                 "STUB_LOG": str(self.tmp / "gh.log"), "STUB_DIR": str(self.stub), "STUB_CTX_LOG": str(self.tmp / "ctx.log"),
                 **extra}
 
-    def post(self, *args, **extra):
-        return subprocess.run(["bash", str(POST), str(self.ctx), *args, "--list-waits", "0"], env=self.env(**extra),
-                              capture_output=True, text=True, timeout=120)
+    def post(self, *args, waits=True, **extra):
+        return subprocess.run(["bash", str(POST), str(self.ctx), *args, *(["--list-waits", "0"] if waits else [])],
+                              env=self.env(**extra), capture_output=True, text=True, timeout=120)
 
     def ledger(self):
         f = self.state / "ledger.jsonl"
@@ -162,7 +165,7 @@ class Unattended(PostBase):
 
     def test_dw1_posts_a_fixture_comment_appends_the_ledger_and_removes_the_bundle(self):
         self.bundle(findings=self.WARN, comments=self.COMMENT)
-        r = self.post()
+        r = self.post(waits=False)  # as production calls it: no --list-waits (an empty array under set -u, bash < 4.4)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.one_line(r), "posted COMMENT 1 inline - https://example.test/review/501 - KB +1")
         self.assertEqual(self.posted()["event"], "COMMENT")
@@ -173,12 +176,106 @@ class Unattended(PostBase):
         self.assertIn("**tz trap**", writes)                       # the KB bullet
         self.assertIn("COMMENT, 1 inline, 1 traps hit, KB +1", writes)  # the session-log line
         self.assertIn("self-assessment/inbox/", writes)            # the self-assessment line
+        self.assertEqual([p.name for p in (self.tmp / "t").glob("tmp.*")], [], "no mktemp file is left behind")
+
+    def test_every_array_expansion_survives_set_u_on_bash_3(self):
+        # bash < 4.4 (macOS /bin/bash 3.2) aborts on "${a[@]}" of an empty array under set -u; Linux CI runs bash 5,
+        # so the guard is pinned in the text: every "${name[@]}" is written ${name[@]+"${name[@]}"}
+        import re
+        for script in (POST, SUBMIT):
+            text = script.read_text()
+            bare = [m.group(0) for m in re.finditer(r'(?<!\+)"\$\{(\w+)\[@\]\}"', text)]
+            self.assertEqual(bare, [], f"{script.name}: unguarded array expansion")
+
+    def test_the_exit_codes_of_refusals_post_sh_makes_itself(self):
+        # 14: refused before any post (mode off); 13: nothing posted and the held row not written
+        self.config(mode="off")
+        self.bundle(findings=self.WARN, comments=self.COMMENT)
+        r = self.post()
+        self.assertEqual(r.returncode, 14, r.stdout + r.stderr)
+        self.assertIn("auto_comment.mode is off", self.one_line(r))
+        if os.geteuid() != 0:
+            self.config()
+            self.bundle(findings=[{**self.WARN[0], "sev": "STOP"}], comments=self.COMMENT)
+            self.state.chmod(0o555)
+            try:
+                r = self.post()
+            finally:
+                self.state.chmod(0o755)
+            self.assertEqual(r.returncode, 13, r.stdout + r.stderr)
+            line = self.one_line(r)
+            self.assertTrue(line.startswith("refused (exit 13) - nothing posted, and the held row was not written"), line)
+        self.assertEqual(self.gh_calls(), [])
+        self.assertIsNone(self.posted())
+
+    def test_a_shadow_flush_that_fails_says_nothing_was_sent(self):
+        self.config(mode="shadow")
+        self.bundle(findings=self.WARN, comments=self.COMMENT)
+        (self.tmp / "bin" / "ctx").write_text("#!/usr/bin/env bash\nexit 3\n")
+        r = self.post()
+        self.assertEqual(r.returncode, 12, r.stdout + r.stderr)
+        line = self.one_line(r)
+        self.assertIn("nothing was sent to GitHub", line)
+        self.assertNotIn("posted", line)
+        self.assertEqual(self.gh_calls(), [])
+        self.assertTrue(self.ctx.exists())
+
+    def test_a_bare_empty_kb_list_is_no_bullet(self):
+        self.bundle(findings=self.WARN, comments=self.COMMENT, kb=[])
+        r = self.post()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.one_line(r).endswith(" - KB +0"), r.stdout)
+
+    def test_a_draft_that_is_stale_or_disagrees_with_its_triage_is_refused_before_any_gh_call(self):
+        cases = (
+            (dict(findings=self.WARN, comments=self.COMMENT, draft_head="d" * 40), "request.draft.json is for head dddd"),
+            (dict(findings=self.WARN, comments=self.COMMENT, draft_head=None), "request.draft.json is for head none"),
+            (dict(findings=[], comments=self.COMMENT), "1 inline comment(s) and triage.json 0 anchored finding(s)"),
+            (dict(findings=self.WARN, comments=[]), "0 inline comment(s) and triage.json 1 anchored finding(s)"),
+            (dict(findings=self.WARN, comments=[{**self.COMMENT[0], "line": 3}]), "comment(s) at a.py:3 match no anchored finding"),
+        )
+        for kw, needle in cases:
+            with self.subTest(needle=needle):
+                self.bundle(**kw)
+                r = self.post()
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(needle, self.one_line(r))
+                self.assertEqual(self.gh_calls(), [])
+                self.assertIsNone(self.posted())
+
+    def test_only_the_bundles_own_files_are_removed_and_a_symlinked_owner_keeps_it(self):
+        self.bundle(findings=self.WARN, comments=self.COMMENT)
+        (self.ctx / "my-notes.md").write_text("mine")
+        r = self.post()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("directory kept for what is not the bundle's: my-notes.md", self.one_line(r))
+        self.assertEqual(sorted(p.name for p in self.ctx.iterdir()), ["my-notes.md"])
+        shutil.rmtree(self.ctx)
+        shutil.rmtree(self.state / ".submitted")
+        (self.stub / "posted.json").unlink()
+        (self.state / "ledger.jsonl").unlink()
+        self.bundle(findings=self.WARN, comments=self.COMMENT)
+        owner = self.tmp / "owner.json"
+        (self.ctx / ".bundle-owner").rename(owner)
+        (self.ctx / ".bundle-owner").symlink_to(owner)
+        r = self.post()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("bundle kept (no .bundle-owner file", self.one_line(r))
+        self.assertTrue((self.ctx / "triage.json").exists())
+
+    def test_the_unattended_approve_body_obeys_the_scope_line_rule(self):
+        self.config(approve_on_clean="live")
+        self.bundle(body="Checked: a.py.\nline 2\nline 3\nline 4")
+        r = self.post()
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("a body over 3 lines", self.one_line(r))
+        self.assertIsNone(self.posted())
 
     def test_dw2_an_anchor_not_in_diffs_is_refused_with_one_line_and_no_gh_call(self):
         for comments, needle in (([{**self.COMMENT[0], "line": 99}], "a.py:99"),
                                  ([{**self.COMMENT[0], "path": "b.py"}], "no diffs/b.py.patch")):
             with self.subTest(needle=needle):
-                self.bundle(findings=self.WARN, comments=comments)
+                self.bundle(findings=[{**self.WARN[0], "path": comments[0]["path"], "line": comments[0]["line"]}], comments=comments)
                 r = self.post()
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                 line = self.one_line(r)
@@ -198,6 +295,8 @@ class Unattended(PostBase):
         for gate_read in ("graphql", "/protection", "/check-runs", "/status"):
             self.assertEqual(sum(gate_read in c for c in calls), 1, (gate_read, calls))
         self.assertEqual(sum("-X POST" in c for c in calls), 1, calls)
+        # the PR read: once at the start, once right before the POST (W6 of the pre-ready review)
+        self.assertEqual(sum(c == f"api repos/{REPO}/pulls/{PR}" for c in calls), 2, calls)
         self.assertEqual([x["status"] for x in self.ledger()], ["auto_approved_clean"])
 
     def test_an_unsettled_unreadable_file_turns_the_approve_into_the_one_line_comment(self):
@@ -224,14 +323,14 @@ class Unattended(PostBase):
         (self.state / "ledger.jsonl").write_text('{"repo": "acme/widgets", "pr": 9, "head": "x"}\nnot json\n')
         self.bundle(findings=self.WARN, comments=self.COMMENT)
         r = self.post()
-        self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 14, r.stdout + r.stderr)
         self.assertIn("the ledger is unreadable", self.one_line(r))
         self.assertEqual(self.gh_calls(), [])
 
     def test_a_github_422_is_the_post_failed_row_and_exit_6_never_a_retry(self):
         # a range that crosses sides is not ordered by the shape check; GitHub refuses such a review whole (422)
         crossing = [{"path": "a.py", "line": 2, "side": "LEFT", "start_line": 3, "start_side": "RIGHT", "body": "range"}]
-        self.bundle(findings=self.WARN, comments=crossing)
+        self.bundle(findings=[{**self.WARN[0], "side": "LEFT"}], comments=crossing)
         r = self.post(STUB_POST="reject422")
         self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
         self.assertIn("status: failed", self.one_line(r))
@@ -262,6 +361,16 @@ class Interactive(PostBase):
         self.assertTrue(r.stdout.strip().splitlines()[-1].startswith("posted COMMENT 1 inline - "), r.stdout)
         self.assertEqual([x["status"] for x in self.ledger()], ["reviewed"])
         self.assertFalse(self.ctx.exists())
+
+    def test_a_walked_range_keeps_its_start_line(self):
+        self.bundle(findings=[{"n": 1, "sev": "NIT", "path": "a.py", "line": 3, "side": "RIGHT", "start_line": 2,
+                               "start_side": "RIGHT", "comment": "suggestion: z", "decision": "post"}])
+        (self.ctx / "walk.json").write_text(json.dumps({"event": "COMMENT", "body_draft": "", "ff_redirects": []}))
+        r = self.post("--interactive")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("a.py:2[RIGHT]-3 [RIGHT]", r.stdout)
+        c = json.loads((self.ctx / "request.json").read_text())["comments"][0]
+        self.assertEqual((c["start_line"], c["start_side"]), (2, "RIGHT"))
 
     def test_a_finding_not_walked_is_refused(self):
         self.bundle(findings=[{"n": 3, "sev": "WARN", "path": "a.py", "line": 2, "comment": "x", "decision": None}])
@@ -320,10 +429,94 @@ class CoverageGate(PostBase):
                 self.assertIn("--auto refuses the APPROVE", r.stderr)
                 self.assertIn(needle, r.stderr)
                 self.assertEqual(self.gh_calls(), [], "the coverage read is local: no gh call before it refuses")
+        for bad in (["big.sql"], [{"reason": "too large"}], [{"path": ""}], [None]):
+            with self.subTest(unreadable=bad):  # an entry that names no path fails closed, on both paths
+                self.bundle(coverage={"unreadable": bad})
+                r = self.preview("--auto")
+                self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+                self.assertIn("that name no path", r.stderr)
+                r = self.gate()
+                self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+                self.assertIn("that name no path", r.stderr)
+                self.config()
         (self.ctx / "bundle.json").unlink()
         r = self.preview("--auto")
         self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
         self.assertIn("no bundle.json beside the request", r.stderr)
+
+
+
+class MovedHead(PostBase):
+    """W6 of the pre-ready review: in one `post` run the head is read again right before every POST."""
+
+    def kit_with_eligible_trivial_check(self):
+        kit = self.tmp / "kit"
+        scripts = kit / "skills" / "pr-review" / "scripts"
+        scripts.mkdir(parents=True)
+        (kit / "skills" / "_lib").symlink_to(KIT / "skills" / "_lib")
+        (kit / "context-db").symlink_to(KIT / "context-db")
+        for name in ("submit-review.sh", "ledger-append.sh"):
+            (scripts / name).symlink_to(SCRIPTS / name)
+        (scripts / "trivial-check.py").write_text('print(\'{"eligible": true, "class": "docs", "reasons": []}\')\n')
+        return scripts / "submit-review.sh"
+
+    def test_a_head_that_moves_after_the_gate_posts_nothing_on_any_route(self):
+        submit = self.kit_with_eligible_trivial_check()
+        for route in ("ac_off", "ac_shadow", "ac_live", "auto"):
+            with self.subTest(route=route):
+                for f in ("posted.json", "moved"):
+                    (self.stub / f).unlink(missing_ok=True)
+                led = self.state / "ledger.jsonl"
+                led.unlink(missing_ok=True)
+                self.put_stub("pr.json", {"head": {"sha": HEAD}, "base": {"sha": BASE, "ref": "main"}, "state": "open",
+                                          "user": {"login": "alice"}, "draft": False, "mergeable_state": "clean"})
+                self.config(approve_on_clean={"ac_off": "off", "ac_shadow": "shadow"}.get(route, "live"))
+                self.bundle(body="Checked: a.py.")
+                if route == "auto":
+                    req = self.ctx / "request.json"
+                    req.write_text(json.dumps({"event": "APPROVE", "body": "Checked: a.py.", "comments": []}))
+                    r = subprocess.run(["bash", str(submit), "post", "--auto", "--repo", REPO, "--pr", str(PR), "--head", HEAD,
+                                        "--request", str(req)], env=self.env(STUB_MOVE="1"), capture_output=True, text=True,
+                                       timeout=120)
+                else:
+                    r = self.post(STUB_MOVE="1")
+                self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+                self.assertIsNone(self.posted(), "nothing is posted on a moved head")
+                self.assertIn("head moved", r.stdout + r.stderr)
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash") and shutil.which("flock"), "jq, bash, flock needed")
+class RealCtx(PostBase):
+    """W1 of the pre-ready review: the flush against the ctx-store release the kit pins, in a temp store."""
+
+    def setUp(self):
+        super().setUp()
+        import sys
+        sys.path.insert(0, str(KIT / "context-db" / "bin"))
+        import ctx_adapter
+        self.real = ctx_adapter.pinned_dir() / "ctx"
+        if not (self.real.is_file() and os.access(self.real, os.X_OK)):
+            self.skipTest(f"the pinned ctx-store {ctx_adapter.CTX_VERSION} is not installed here (ctx_adapter.py install)")
+
+    def test_the_flush_lands_in_a_store_with_the_kits_types(self):
+        env = self.env(KIT_CTX=str(self.real))
+        (self.root / "pr-reviews" / "widgets.md").unlink()  # created by the flush, as on a first review of the repo
+        a = subprocess.run(["python3", str(KIT / "context-db" / "bin" / "ctx_adapter.py"), "adopt"], env=env,
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(a.returncode, 0, a.stdout + a.stderr)
+        self.bundle(findings=Unattended.WARN, comments=Unattended.COMMENT)
+        r = self.post(KIT_CTX=str(self.real))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.one_line(r).endswith(" - KB +1"), r.stdout)
+        self.assertFalse(self.ctx.exists())
+        sa = list((self.root / "self-assessment" / "inbox").glob("*--pr-reviews.md"))
+        self.assertEqual(len(sa), 1)
+        text = sa[0].read_text()
+        self.assertIn("domain: self-assessment", text)
+        self.assertIn(f"[{REPO}#{PR}](https://example.test/review/501) by alice: COMMENT, 1 inline, 1 WARN", text)
+        kb = (self.root / "pr-reviews" / "widgets.md").read_text()
+        self.assertIn("## Repo-specific traps\n\n- **tz trap**", kb)
+        self.assertIn("## Session log\n\n- ", kb)
 
 
 if __name__ == "__main__":

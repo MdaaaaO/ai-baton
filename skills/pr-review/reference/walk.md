@@ -87,7 +87,7 @@ Before an interactive APPROVE with a NIT, read the base ruleset: `gh api --pagin
 the NIT in the body, not inline (`review-writing.md` § Body rule 10).
 
 `post.sh` builds `$CTX/request.json` from the walked decisions (event and body from `walk.json`, one inline comment per
-`post` finding, its `comment` at its `path`/`line`/`side`), checks every anchor against `diffs/` (`line` is the line
+`post` finding, its `comment` at its `path`/`line`/`side`, and its `start_line`/`start_side` when the finding carries a range), checks every anchor against `diffs/` (`line` is the line
 number in the **new** file for `RIGHT`, old file for `LEFT`; it must be inside a hunk or GitHub rejects the whole
 review — nothing half-posts), and runs the preview:
 ```sh
@@ -102,8 +102,9 @@ bash $BATON/skills/pr-review/scripts/post.sh $CTX --interactive --confirm <diges
 ```
 It submits, then writes step 8's KB lines (`kb.json`, the runner's; drop a line whose finding the walk skipped before Submit), session-log line and self-assessment line, removes the bundle and
 prints `posted <event> <n> inline - <url> - KB +<n>` (exit 12: posted, the flush lines printed are still to write).
-The walk itself (5a–5c, the batches, the options, the 5c question) is unchanged: `post.sh` only replaces the hand-built
-request and the two `submit-review.sh` lines.
+The walk itself (5a–5c, the batches, the options, the 5c question) is unchanged. The post step at its end is not: it
+goes through `post.sh --interactive`, which needs the bundle's `sheet.json`, `bundle.json`, `triage.json` and manifest for
+the head under review, so a bundle made by an older runner is refused with one line that says to fetch again.
 The script refuses a closed/merged PR (set `PR_REVIEW_ALLOW_CLOSED=1` for a post-merge **COMMENT** with inline
 anchors; never APPROVE/REQUEST_CHANGES post-merge — a PR can merge mid-walk), an unattended COMMENT on the user's
 own PR (set `PR_REVIEW_ALLOW_OWN=1` only when the user asked for their own PRs to be reviewed; COMMENT only), a moved head, a digest mismatch, a

@@ -136,6 +136,9 @@ class HeaderTable(unittest.TestCase):
     def test_reply_threads_header_matches_its_exits(self):
         self.check(REPLY, [0, 1, 2, 3, 4, 5, 9, 10])
 
+    def test_post_header_matches_its_exits(self):
+        self.check(SCRIPTS / "post.sh", [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+
     def test_the_parsers_see_a_drifted_header(self):
         # the comparison is not vacuous: a code dropped from the header, or an `exit $rc`, shows up
         tmp = Path(tempfile.mkdtemp(prefix="kit-post-exits-hdr.")); self.addCleanup(shutil.rmtree, tmp, True)
