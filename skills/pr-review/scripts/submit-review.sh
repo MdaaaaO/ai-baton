@@ -434,20 +434,28 @@ if [ "$cmd" = preview ]; then
   echo "event: $(jq -r .event <<<"$payload") · inline comments: $(jq '.comments|length' <<<"$payload")"
   [ -z "$nopatch" ] || echo "note: anchors not checked, the file list gives no patch for: $nopatch" >&2
   # every comment in full: this is the text GitHub receives (a 350+ character one also warns, review-writing.md § Body).
-  # Only the display is escaped: a carriage return or an escape sequence cannot hide text; the payload and digest stay as requested.
-  # A text holding a control character is shown escaped, its backslashes doubled so the display reads back one way; a text
-  # without one prints as typed. Each text that was escaped gets a note line, and the summary counts them.
-  vis='def ctl: "[\u0000-\u0008\u000b-\u001f\u007f]"; def cnt: [match(ctl; "g")] | length;
-    def vis: if test(ctl) then gsub("\\\\"; "\\\\") | gsub("\r"; "\\r") | gsub("\u001b"; "\\x1b") | gsub(ctl; "<ctl>") else . end;
-    def note($n): if $n > 0 then "      note: control characters shown escaped: \($n) (backslashes shown doubled in this text; the posted text is unchanged)" else empty end;'
+  # Text is always printed indented six spaces, so a typed line never sits at column 0. A text holding a control character
+  # (any of U+0000-U+0009, U+000B-U+001F, U+007F; line feed only breaks lines) is shown JSON-escaped line by line (backslash
+  # as \\, TAB \t, CR \r, BS \b, FF \f, every other one \u00XX): the encoding is injective, two texts never share a preview.
+  # A "!! " note at column 0, a prefix the script prints for nothing else, sits directly above each such text and once at the end.
+  # Only the display is encoded: the payload and the digest are as requested.
+  vis='def ctl: "[\u0000-\u0009\u000b-\u001f\u007f]"; def cnt: [match(ctl; "g")] | length;
+    def hx: "0123456789abcdef"[.:.+1];
+    def enc($nl): explode | map(if . == 92 then "\\\\" elif . == 9 then "\\t" elif . == 13 then "\\r" elif . == 8 then "\\b"
+      elif . == 12 then "\\f" elif . == 10 and $nl then "\\n" elif (. < 32 and . != 10) or . == 127 then "\\u00" + (./16|floor|hx) + (.%16|hx)
+      else [.] | implode end) | join("");
+    def lines: if test(ctl) then split("\n") | map(enc(false)) else split("\n") end;
+    def pvis: if test("[\u0000-\u001f\u007f]") then enc(true) else . end;
+    def pcnt: [match("[\u0000-\u001f\u007f]"; "g")] | length;
+    def mark($n): if $n > 0 then "!! shown JSON-escaped (\($n) control characters):" else empty end;'
   jq -r "$vis"'
-    .comments[] | "  - \(.path|vis):\(if .start_line then "\(.start_line)[\(.start_side)]-" else "" end)\(.line) [\(.side)]",
-      (.body | vis | split("\n")[] | "      " + .), note((.path|cnt) + (.body|cnt))' <<<"$payload"
+    .comments[] | "  - \(.path|pvis):\(if .start_line then "\(.start_line)[\(.start_side)]-" else "" end)\(.line) [\(.side)]",
+      mark((.path|pcnt) + (.body|cnt)), (.body | lines[] | "      " + .)' <<<"$payload"
   jq -r '.comments | to_entries[] | select((.value.body | length) > 350) | "warning: inline comment \(.key + 1) (\(.value.path):\(.value.line)) is \(.value.body | length) characters (soft cap about 350) — review-writing.md § Body"' <<<"$payload" >&2
-  echo "-- body --"; jq -r "$vis"' .body | vis | split("\n")[]' <<<"$payload"; jq -r "$vis"'note(.body|cnt)' <<<"$payload"; echo "-- end body --"
-  escaped=$(jq -r "$vis"'([.comments[] | (.path|cnt) + (.body|cnt)] | add // 0) as $c | (.body|cnt) as $b
-    | if $c + $b > 0 then "\($c + $b) (\($c) in inline comments, \($b) in the body)" else empty end' <<<"$payload")
-  [ -z "$escaped" ] || echo "note: control characters shown escaped in this preview: $escaped; backslashes in those texts are doubled; the posted text and the digest are unchanged"
+  echo "-- body --"; jq -r "$vis"'mark(.body|cnt), (.body | lines[] | "      " + .)' <<<"$payload"; echo "-- end body --"
+  escaped=$(jq -r "$vis"'([.comments[] | (.path|pcnt) + (.body|cnt)] | add // 0) as $c | (.body|cnt) as $b
+    | if $c + $b > 0 then "!! shown JSON-escaped in this preview: \($c + $b) control characters (\($c) in inline comments, \($b) in the body); the posted text and the digest are unchanged" else empty end' <<<"$payload")
+  [ -z "$escaped" ] || echo "$escaped"
   echo "digest: $digest"
   [ "$shadow_eval" = 1 ] && echo "note: approve_on_clean is shadow — submit posts this COMMENT, then ledgers the gate's verdict: $shadow_verdict"
   echo "submit with: submit-review.sh submit --repo $repo --pr $pr --head $head --request $req --confirm $digest"

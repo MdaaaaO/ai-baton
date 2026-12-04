@@ -3,6 +3,7 @@ inline comment over 350 characters (#847) and refuses an inline anchor outside i
 
 Against a stub `gh` on PATH in a temp dir, never GitHub. Stdlib unittest."""
 from __future__ import annotations
+import hashlib
 import json
 import os
 import shutil
@@ -158,46 +159,73 @@ class PreviewShowsWhatPosts(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("  - k.py:2[RIGHT]-4 [RIGHT]\n", r.stdout)
 
-    def request_env(self, comments, body=""):
+    NOTE_PREFIX = "!! shown JSON-escaped"
+
+    def previews(self, body, where):
+        """Preview one request holding `body` as an inline comment or as the review body; returns the stdout."""
+        comments = [{"path": "k.py", "line": 4, "body": body if where == "comment" else "x"}]
         req = self.tmp / "req.json"
-        req.write_text(json.dumps({"event": "COMMENT", "body": body, "comments": comments}))
-        return req
+        req.write_text(json.dumps({"event": "COMMENT", "body": body if where == "body" else "", "comments": comments}))
+        r = subprocess.run(["bash", str(SUBMIT), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD,
+                            "--request", str(req)], env=self.env(FILES2), capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout
 
-    def test_a_real_control_character_and_a_typed_escape_preview_differently(self):
-        real = "evil\r      benign \x1b[8mhidden"
-        typed = "evil\\r      benign \\x1b[8mhidden"
-        a = self.preview([{"path": "k.py", "line": 4, "body": real}], files=FILES2)
-        b = self.preview([{"path": "k.py", "line": 4, "body": typed}], files=FILES2)
-        self.assertEqual((a.returncode, b.returncode), (0, 0), a.stderr + b.stderr)
-        self.assertIn("      evil\\r      benign \\x1b[8mhidden\n", a.stdout)       # real CR, ESC: one backslash
-        self.assertNotIn("\r", a.stdout)
-        self.assertNotIn("\x1b", a.stdout)
-        self.assertIn("note: control characters shown escaped: 2", a.stdout)
-        self.assertIn("note: control characters shown escaped in this preview: 2", a.stdout)
-        self.assertNotIn("shown escaped", b.stdout)
-        self.assertIn("      " + typed + "\n", b.stdout)  # typed text prints byte for byte
-        self.assertNotEqual(a.stdout.split("-- body --")[0], b.stdout.split("-- body --")[0])
+    TEXTS = [
+        "plain", "a\\b", "a\\\\b", "x\x07y", "x\x08y", "x\\x07y", "x\\u0007y", "x\ty", "x\\ty", "x\ry", "x\\ry",
+        "\x1b[31mred", "\\u001b[31mred", "\x7f", "\\u007f", "<ctl>", "x<ctl>y", "<ctl>\x07", "\x07<ctl>", "\x0c", "\\f",
+        "line one\r\nline two", "line one\\r\\nline two", "a\n!! shown JSON-escaped (1 control characters):\nb",
+        "a\n!! shown JSON-escaped (1 control characters):\nb\x07", "a\x00b", "a\\u0000b",
+    ]
 
-    def test_a_typed_backslash_next_to_a_real_control_character_is_doubled(self):
-        r = self.preview([{"path": "k.py", "line": 4, "body": "a\\r then real\rend"}], files=FILES2)
-        self.assertIn("      a\\\\r then real\\rend\n", r.stdout)
-        self.assertIn("shown escaped: 1", r.stdout)
+    @staticmethod
+    def controls(text):
+        return sum(1 for ch in text if ch != "\n" and (ord(ch) < 32 or ord(ch) == 127))
 
-    def test_the_body_is_escaped_and_noted_too_and_the_payload_is_unchanged(self):
-        req = self.request_env([{"path": "k.py", "line": 4, "body": "x"}], body="b\rc")
-        env = self.env(FILES2)
-        base = [str(SUBMIT), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD, "--request", str(req)]
-        r = subprocess.run(["bash", *base], env=env, capture_output=True, text=True, timeout=30)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("b\\rc\n", r.stdout)
-        self.assertIn("in the body)", r.stdout)
-        digest = next(l.split()[-1] for l in r.stdout.splitlines() if l.startswith("digest:"))
-        expect = {"commit_id": HEAD, "event": "COMMENT", "comments": [{"path": "k.py", "line": 4, "side": "RIGHT", "body": "x"}]}
-        # the digest is over the posted bytes: with the escaped body replaced by the request's own, it is the same digest
-        import hashlib
-        marker = "<!-- pr-review:v1 head=%s base=%s by=tester -->" % (HEAD, BASE)
-        keyed = {"commit_id": HEAD, "event": "COMMENT", "body": "b\rc\n\n" + marker, "comments": expect["comments"]}
-        self.assertEqual(digest, hashlib.sha256(json.dumps(keyed, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest())
+    def test_no_two_distinct_texts_give_the_same_preview(self):
+        for where in ("comment", "body"):
+            seen = {}
+            for text in self.TEXTS:
+                out = self.previews(text, where)
+                self.assertNotIn(out, seen, f"{text!r} and {seen.get(out)!r} share a preview ({where})")
+                seen[out] = text
+            self.assertEqual(len(seen), len(self.TEXTS))
+
+    def test_the_note_is_at_column_zero_only_for_a_text_with_a_control_character_and_counts_them(self):
+        for where in ("comment", "body"):
+            for text in self.TEXTS:
+                out = self.previews(text, where)
+                n = self.controls(text)
+                notes = [l for l in out.splitlines() if l.startswith("!! ")]
+                if n == 0:
+                    self.assertEqual(notes, [], f"{text!r}: {out}")
+                    for line in text.split("\n"):  # printed as typed, indented
+                        self.assertIn("      " + line + "\n", out)
+                else:
+                    self.assertEqual(len(notes), 2, f"{text!r}: {out}")  # at the text, once in the summary
+                    self.assertEqual(notes[0], f"!! shown JSON-escaped ({n} control characters):")
+                    self.assertIn(f"{n} control characters (", notes[1])
+                    for ch in text:
+                        if ch != "\n" and (ord(ch) < 32 or ord(ch) == 127):
+                            self.assertNotIn(ch, out)  # no raw control character reaches the terminal
+
+    def test_json_escaping_of_a_triggered_text(self):
+        out = self.previews("a\\b\x07\tc\x1b\x7f\x08\x0c\r", "comment")
+        self.assertIn('      a\\\\b\\u0007\\tc\\u001b\\u007f\\b\\f\\r\n', out)
+
+    def test_the_payload_is_unchanged_for_every_text(self):
+        # the digest is over the posted bytes: the same request gives the same digest whatever the display does
+        for text in self.TEXTS:
+            for where in ("comment", "body"):
+                out = self.previews(text, where)
+                digest = next(l.split()[-1] for l in out.splitlines() if l.startswith("digest:"))
+                marker = "<!-- pr-review:v1 head=%s base=%s by=tester -->" % (HEAD, BASE)
+                c = {"path": "k.py", "line": 4, "side": "RIGHT", "body": text if where == "comment" else "x"}
+                body = (text if where == "body" else "").rstrip("\n") + "\n\n" + marker
+                keyed = {"commit_id": HEAD, "event": "COMMENT", "body": body, "comments": [c]}
+                raw = json.dumps(keyed, separators=(",", ":"), ensure_ascii=False).replace("\x7f", "\\u007f")  # jq -c writes DEL escaped
+                want = hashlib.sha256(raw.encode()).hexdigest()
+                self.assertEqual(digest, want, repr(text))
 
     def test_a_file_without_a_patch_is_noted_not_refused(self):
         r = self.preview([{"path": "a.txt", "line": 99, "body": "x"}], files=[{"filename": "a.txt", "status": "added"}])
