@@ -1,6 +1,7 @@
 """`fetch-context.sh` review mode (#848): the mode reads our last review that carries the `pr-review:v1` marker
-(`skills/pr-review/scripts/my-review.jq`), never an empty-body review of ours (a thread reply shows up as one) and
-never a DISMISSED one. Four runs of the script against the stub `gh` of test_pr_review_scripts.py, no network.
+(`skills/pr-review/scripts/my-review.jq`): a marker counts only when the head it names is the commit its review sits on.
+An empty-body review of ours (a thread reply shows up as one) and a DISMISSED one never count. Five runs of the script
+against the stub `gh` of test_pr_review_scripts.py, no network.
 Stdlib unittest. Run: make -C context-db test."""
 from __future__ import annotations
 import json
@@ -67,10 +68,17 @@ class ReviewMode(unittest.TestCase):
         self.assertIsNone(m["my_last_review"])
 
     def test_a_marker_review_then_empty_body_reviews_all_on_the_live_head_is_replies_only(self):
+        """DW-3, a regression guard: origin/main gives replies_only here too."""
         m = self.mode([review(1, "COMMENTED", HEAD, marked(HEAD)), review(2, "COMMENTED", HEAD, ""),
                        review(3, "COMMENTED", HEAD, ""), review(4, "COMMENTED", HEAD, "x", user="someone")])
         self.assertEqual(m["mode"], "replies_only", m)
         self.assertEqual(m["my_last_review"]["id"], 1)
+
+    def test_a_marker_naming_another_commit_than_its_review_makes_no_kit_review(self):
+        """A quoted or copied marker on our review of the live head names an old head: no kit review, so full (origin/main: follow_up)."""
+        m = self.mode([review(1, "COMMENTED", HEAD, "> quoting\n" + marked(OLD))])
+        self.assertEqual(m["mode"], "full", m)
+        self.assertIsNone(m["my_last_review"])
 
     def test_a_marker_review_on_an_old_head_alone_is_follow_up(self):
         self.assertEqual(self.mode([review(1, "COMMENTED", OLD, marked(OLD))])["mode"], "follow_up")

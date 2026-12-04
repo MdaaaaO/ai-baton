@@ -270,8 +270,7 @@ class EnrichmentCache(unittest.TestCase):
                 self.assertGreaterEqual(len(self.api_calls()), 3, self.api_calls())
 
     def test_a_row_we_reviewed_or_with_our_open_thread_rereads_its_threads(self):
-        reviewed = [{"user": {"login": ME}, "state": "COMMENTED", "commit_id": HEAD, "id": 1,
-                     "body": f"<!-- pr-review:v1 head={HEAD} base={'e' * 40} by={ME} -->"}]
+        reviewed = [{"user": {"login": ME}, "state": "COMMENTED", "body": "", "commit_id": HEAD, "id": 1}]
         self.assertEqual(self.run_scan(T1, False, STUB_REVIEWS_JSON=json.dumps(reviewed),
                                        STUB_THREAD_STATE="open").returncode, 0)
         self.assertEqual(self.row()["kind"], "follow_up")

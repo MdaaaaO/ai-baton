@@ -82,9 +82,8 @@ class UnseenRowsAreShownFirst(unittest.TestCase):
         for n in nums:
             env[f"STUB_PR_{n}_JSON"] = json.dumps(pr_json(n))
         # the 9th PR is a team request with our earlier review on another head: a re_review, prio 2
-        env[f"STUB_REVIEWS_{RE_REVIEW_PR}"] = json.dumps([{"user": {"login": ME}, "state": "COMMENTED", "id": 1,
-                                                           "body": f"<!-- pr-review:v1 head={'f' * 40} base={'e' * 40} by={ME} -->",
-                                                           "commit_id": "f" * 40}])
+        env[f"STUB_REVIEWS_{RE_REVIEW_PR}"] = json.dumps([{"user": {"login": ME}, "state": "COMMENTED", "body": "",
+                                                           "commit_id": "f" * 40, "id": 1}])
         return subprocess.run(["bash", str(PR_SCAN), *(args or ("--quiet",))], env=env, capture_output=True, text=True,
                               timeout=90)
 

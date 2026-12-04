@@ -58,7 +58,8 @@
 # lock (`ledger-append.sh` — `.ledger.lock`), never `.scan.lock`: it only reads candidates.jsonl/queue.json.
 set -uo pipefail
 KIT=$(cd "$(dirname "$0")/../.." && pwd)
-OWN_ACT_REASON="own review activity on this PR, none that counts"   # the unattended paths' refusal when only a bodiless or dismissed review of ours sits on the PR (the row shows as new)
+MY_REVIEW_JQ="$KIT/skills/pr-review/scripts/my-review.jq"   # the one definition of our kit review (#848), shared with fetch-context.sh
+MY_REVIEW_REASON="cannot read our kit reviews (my-review.jq failed)"   # both unattended paths refuse a row where that read failed
 # shellcheck source=../_lib/portable.sh
 . "$KIT/skills/_lib/portable.sh"  # epoch_to_iso, with_lock, claim_owner — GNU/Linux and macOS/BSD alike
 LEDGER_APPEND=$(dirname "$0")/../pr-review/scripts/ledger-append.sh
@@ -340,23 +341,14 @@ while IFS= read -r row; do
   reviews='[]'; deg='[]'
   if [ -n "$hit" ]; then reviews=$(jq -c .reviews <<<"$hit")
   elif gh_json "reviews $key" api --paginate "repos/$repo/pulls/$num/reviews?per_page=100"; then reviews=$(jq -sc 'add // []' <<<"$RESP"); else deg='["reviews"]'; degraded=$((degraded+1)); fi
-  # our review that counts (my-review.jq, scope=scan): the last of ours that is not PENDING or DISMISSED and carries the marker, or a verdict,
-  # or a non-empty body. my_head = its head: the marker's, else its commit_id. A bodiless review of ours is reply-shaped (a thread reply shows
-  # up as one) and does not count. No such review: my_head is empty
-  mine=$(jq -c --arg me "$ME" --arg scope scan -f "$KIT/skills/pr-review/scripts/my-review.jq" <<<"$reviews") || mine=null
-  my_head=$(jq -r 'if .==null then "" else .anchor end' <<<"$mine")
+  mine=$(jq -c --arg me "$ME" '[.[] | select(.user.login==$me and .state!="PENDING")] | last // null' <<<"$reviews")
+  my_head=$(jq -r 'if .==null then "" else ((((.body // "") | [capture("pr-review:v1 head=(?<h>[0-9a-f]+)")] | first | .h) // .commit_id)) end' <<<"$mine")
   # our own review on THIS head: the standing verdict (APPROVED / CHANGES_REQUESTED — a later COMMENT of ours does
   # not replace it), else our last review there; null when we have none on this head
   mine_cur=$(jq -c --arg me "$ME" --arg h "$head" 'def rh: ((((.body // "") | [capture("pr-review:v1 head=(?<h>[0-9a-f]+)")] | first | .h) // .commit_id));
     [.[] | select(.user.login==$me and .state!="PENDING" and rh==$h)] as $cur
     | (([$cur[] | select(.state=="APPROVED" or .state=="CHANGES_REQUESTED")] | last) // ($cur | last) // null)
     | if .==null then null else {state, review_id: .id} end' <<<"$reviews")
-  # my_on_head: our review that counts names THIS head. own_act: none counts, yet the PR holds a review of ours that is not PENDING (a bodiless
-  # one on any head, or a dismissed one): it may be a hand review with inline comments only, or one somebody dismissed. The row shows as new and
-  # neither unattended path acts on it
-  my_on_head=0; own_act=0
-  if [ "$my_head" = "$head" ]; then my_on_head=1
-  elif [ "$mine" = null ] && jq -e --arg me "$ME" 'any(.[]; .user.login==$me and .state!="PENDING")' >/dev/null <<<"$reviews"; then own_act=1; fi
   humans=$(jq -c --argjson b "$BOTS" --arg me "$ME" '[.[] | select((.user.login as $u | ($b|index($u))|not) and .user.login!=$me and (.state=="APPROVED" or .state=="CHANGES_REQUESTED" or (.state=="COMMENTED" and ((.body//"")|length)>0)))] | group_by(.user.login) | map({login: .[0].user.login, state: (last.state)})' <<<"$reviews")
   approved=$(jq -r '[.[] | select(.state=="APPROVED")] | length' <<<"$humans")
   changes=$(jq -r '[.[] | select(.state=="CHANGES_REQUESTED")] | length' <<<"$humans")
@@ -366,7 +358,7 @@ while IFS= read -r row; do
     threads=$(jq -c .threads <<<"$hit")
     # a thread resolved without `updatedAt` moving: re-read the threads of a row we reviewed on this head or that holds our open thread
     # a failed re-read keeps the cached counts, counts one failure (FAILS, degraded threads) and leaves the old entry in the cache
-    { [ "$my_on_head" = 1 ] || [ "$(jq -r '.mine // 0' <<<"$threads")" != 0 ]; } && refetch=1
+    { [ "$my_head" = "$head" ] || [ "$(jq -r '.mine // 0' <<<"$threads")" != 0 ]; } && refetch=1
   fi
   if [ -n "$hit" ] && [ "$refetch" = 0 ]; then :
   elif fetch_threads "$repo" "$num" "$key"; then
@@ -381,13 +373,28 @@ while IFS= read -r row; do
   # ledger: every status ever recorded for THIS head (order-independent — no grep on serialised key order)
   lset=$(jq -c --arg repo "$repo" --argjson pr "$num" --arg h "$head" '[.[] | select(.repo==$repo and .pr==$pr and .head==$h)]' <<<"$LEDGER_JSON")
   has(){ jq -e --arg s "$1" 'map(.status) | index($s)' >/dev/null <<<"$lset"; }
+  # #848, the one case where our last review does not anchor my_head: it reads the live head, yet every review of ours there is a
+  # bodiless COMMENTED one (a thread reply shows up as one), our kit review (my-review.jq) sits on an older head, no open thread of
+  # ours waits (threads.mine is 0, read), and the ledger holds no closing status for this head. my_head is then that kit review's head and
+  # the row takes the re_review path a kit review on an older head takes. Anything else keeps the rule above. A failed read is an
+  # error (FAILS, errors.txt), degrades the row and refuses both unattended paths
+  my_review_err=0
+  if [ "$my_head" = "$head" ] && [ "$(jq -r '.mine' <<<"$threads")" = 0 ]; then
+    if closing=$(jq -r 'any(.[]; .status as $s | ["reviewed","auto_commented","auto_approved","auto_approved_clean","skipped","shadow_approve","shadow_comment","held","uncertain","post_failed"] | index([$s]) != null)' <<<"$lset" 2>>"$ERR.raw") \
+       && kit_head=$(jq -r --arg me "$ME" --arg scope scan --arg head "$head" -f "$MY_REVIEW_JQ" <<<"$reviews" 2>>"$ERR.raw"); then
+      [ "$closing" = false ] && [ -n "$kit_head" ] && my_head=$kit_head
+    else
+      my_review_err=1; FAILS=$((FAILS+1)); degraded=$((degraded+1)); deg=$(jq -c '. + ["reviews"] | unique' <<<"$deg")
+      echo "FAIL my-review $key: $(tail -c 160 "$ERR.raw" | tr '\n' ' ')" >> "$ERR"
+    fi
+  fi
   # the one rule for "a post on this head ended uncertain" (submit-review.sh exit 7, any event): neither unattended path
   # (A: auto-approve, C: auto-comment) starts again on it; it is read AFTER the enrichment cache entry was written, so the cache never holds it
   # a posted row on this head (`reviewed`, `auto_commented`, `auto_approved_clean`: row-state.py's POSTED) or our review listed
   # on it wins over both `uncertain` and `post_failed` (row-state.py 5c, 5d): a person who posted from the walk clears them.
   # Row order is not read: a later uncertain row is cleared too (kind done, our open thread and submit-review's digest lock
   # stop a second post). On the C gate this changes nothing: such a row is already done or follow_up there
-  posted=0; { has reviewed || has auto_commented || has auto_approved_clean || [ "$my_on_head" = 1 ]; } && posted=1
+  posted=0; { has reviewed || has auto_commented || has auto_approved_clean || [ "$my_head" = "$head" ]; } && posted=1
   post_uncertain=0; [ "$posted" = 0 ] && has uncertain && post_uncertain=1
   # the same for a post GitHub refused, row `post_failed` (row-state.py 5d is the rule): one row without `transient` (exit 6, a
   # person fixes the request) or three transient rows (exit 10 after a 401, 429 or rate limit) block the head; fewer block nothing
@@ -404,11 +411,11 @@ while IFS= read -r row; do
     if [ "$post_uncertain" = 1 ]; then noauto="post uncertain on this head"
     elif [ "$post_failed" = 1 ]; then noauto="$pf on this head"
     elif [ "$held" = 1 ]; then noauto="held on this head"
-    elif [ "$own_act" = 1 ]; then noauto="$OWN_ACT_REASON"; fi
+    elif [ "$my_review_err" = 1 ]; then noauto="$MY_REVIEW_REASON"; fi
     [ -z "$noauto" ] || auto=$(jq -c --arg r "$noauto" '. + {eligible: false, transient: false, reasons: [$r]}' <<<"$auto")
   fi
   lstatus=$(jq -r 'map(.status) | (if index("reviewed") then "reviewed" elif index("replied") then "replied" elif index("skipped") then "skipped" elif index("auto_approved") then "auto_approved" elif index("auto_approved_clean") then "auto_approved_clean" elif index("shadow_approve") then "shadow_approve" elif index("shadow_approve_clean") then "shadow_approve_clean" elif index("shadow_fallback") then "shadow_fallback" elif index("held") then "held" elif index("shadow_comment") then "shadow_comment" elif index("uncertain") then "uncertain" elif index("post_failed") then "post_failed" elif index("surfaced") then "surfaced" else "" end)' <<<"$lset")
-  if [ "$my_on_head" = 1 ] || has reviewed || has auto_commented; then
+  if [ "$my_head" = "$head" ] || has reviewed || has auto_commented; then
     vstate=$(jq -r '.state // ""' <<<"$mine_cur")
     if [ "$(jq -r .mine <<<"$threads")" != "0" ] && [ "$(jq -r .mine <<<"$threads")" != "null" ]; then kind=follow_up
     elif has skipped || has shadow_approve || has auto_approved || has shadow_comment || has auto_approved_clean; then dropped_done=$((dropped_done+1)); continue
@@ -456,7 +463,7 @@ while IFS= read -r row; do
     elif [ "$kind" = "done" ]; then ac_reason="already reviewed"
     elif [ "$kind" = re_review ] && [ "$AUTOC_REREVIEW" != true ]; then ac_reason="re-review"
     elif has held; then ac_reason="held"
-    elif [ "$own_act" = 1 ]; then ac_reason="$OWN_ACT_REASON"
+    elif [ "$my_review_err" = 1 ]; then ac_reason="$MY_REVIEW_REASON"
     elif [ "$post_uncertain" = 1 ]; then ac_reason="uncertain"   # exit 7: the review may have landed; no runner posts again (row-state.py 5c)
     elif [ "$post_failed" = 1 ]; then ac_reason="$pf"   # GitHub refused the request; a person fixes it (row-state.py 5d)
     elif in_list "$author" "$BOTS"; then ac_reason="bot author"

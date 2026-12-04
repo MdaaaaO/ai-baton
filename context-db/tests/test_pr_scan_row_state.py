@@ -12,6 +12,7 @@ files. Every fixture row has a shape `pr-scan.sh` produces: a head we already re
 Stdlib unittest. Run: make -C .claude/context-db test."""
 from __future__ import annotations
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -19,7 +20,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.test_pr_scan_auto_comment import ME, ScanHarness, direct_entry, marker, my_review, pr_json
+from tests.test_pr_scan_auto_comment import ME, ScanHarness, direct_entry, follow_up_threads, my_review, pr_json
 
 ROW_STATE = Path(__file__).resolve().parents[2] / "skills" / "pr-scan" / "row-state.py"
 REPO = "acme/widgets"
@@ -243,72 +244,113 @@ class RowStateSections(unittest.TestCase):
         )
 
 
+H848, O848, X848 = "a" * 40, "b" * 40, "d" * 40
+JQ_FAILS_ON_MY_REVIEW = r"""#!/usr/bin/env bash
+for a in "$@"; do case "$a" in *my-review.jq) echo "jq: boom" >&2; exit 5 ;; esac; done
+exec "__REAL_JQ__" "$@"
+"""
+
+
+def kit_marker(head: str) -> str:
+    return f"fine\n<!-- pr-review:v1 head={head} base={'c' * 40} by={ME} -->"
+
+
+def ours(state: str, commit: str, rid: int, body: str = "") -> dict:
+    r = my_review(state, commit, rid)
+    r["body"] = body
+    return r
+
+
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
 class UnreviewedHeadRow(ScanHarness, unittest.TestCase):
-    """#848: only our review with the `pr-review:v1` marker anchors `my_head`. An empty-body review of ours on the
-    live head (a thread reply) beside a marker review on an old head is a re_review row, not a done one."""
+    """#848: a kit review (marker naming its own commit) on an older head, and only bodiless COMMENTED reviews of ours (thread
+    replies) on the live head, no closing ledger status there and no open thread of ours: the row is re_review, with the gates
+    origin/main gives the same PR without those replies. Every other shape keeps origin/main's row (one sweep, live head H)."""
 
-    def test_a_marker_review_on_an_old_head_and_an_empty_body_one_on_the_live_head_is_re_review(self):
-        self.write_config(prios=[1])
-        cfg = json.loads(self.state_dir.joinpath("config.json").read_text())
-        cfg["sweep_repos"] = [REPO]
-        self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
-        old, head = "a" * 40, "b" * 40
-        marker = my_review("COMMENTED", old, 8001)
-        marker["body"] = f"fine\n<!-- pr-review:v1 head={old} base={'c' * 40} by={ME} -->"
-        sweep = [{"number": 801, "updatedAt": "2099-01-01T00:00:00Z", "isDraft": False,
-                  "author": {"login": "alice", "is_bot": False}, "headRefOid": head}]
-        pr = {"user": {"login": "alice"}, "draft": False, "updated_at": "2099-01-01T00:00:00Z", "state": "open",
-              "head": {"sha": head}, "base": {"ref": "main"}, "additions": 3, "deletions": 1, "changed_files": 1,
-              "html_url": f"https://example.test/{REPO}/pull/801", "title": "pr 801",
-              "requested_reviewers": [], "requested_teams": []}
-        env = self.env(STUB_SWEEP_JSON=json.dumps(sweep), STUB_PR_801_JSON=json.dumps(pr),
-                       STUB_REVIEWS_801_JSON=json.dumps([marker, my_review("COMMENTED", head, 8002)]))
-        r = self.run_scan(env)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.row(801)["kind"], "re_review", self.queue())
-        self.assertIn("done=0 ", r.stdout)
-
-    def test_every_review_shape_of_ours_gets_its_row_and_no_unattended_gain(self):
-        """One sweep over the review shapes of ours (live head H, older head O): kind and both unattended gates (A auto-approve, C auto-comment).
-        Against origin/main the rows below were: bodiless_H, dismissed_*_H dropped; bodiless_O and dismissed_marker_O re_review. None gains a gate."""
-        self.write_config(prios=[1])
+    def _sweep(self, cases: dict, ledger=(), graphql=None, path_prefix=None, rc=0):
+        self.write_config(prios=[1], max_per_tick=50, include_re_review=True)
         cfg = json.loads(self.state_dir.joinpath("config.json").read_text())
         cfg["auto_approve"] = {"mode": "live", "bot_authors": [], "max_files": 10, "max_lines": 200}
-        cfg["auto_comment"]["max_per_tick"] = 50
         cfg["max_rows"] = 50
         self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
-        H, O = "a" * 40, "b" * 40
-        cases = {   # name: (reviews, kind or None when dropped, A eligible, C eligible)
-            "none": ([], "new", True, True),
-            "bodiless_H": ([my_review("COMMENTED", H, 1)], "new", False, False),
-            "bodiless_O": ([my_review("COMMENTED", O, 1)], "new", False, False),
-            "dismissed_marker_H": ([my_review("DISMISSED", H, 1, marker(H))], "new", False, False),
-            "dismissed_marker_O": ([my_review("DISMISSED", O, 1, marker(O))], "new", False, False),
-            "marker_O": ([my_review("COMMENTED", O, 1, marker(O))], "re_review", True, False),
-            "marker_O_bodiless_H": ([my_review("COMMENTED", O, 1, marker(O)), my_review("COMMENTED", H, 2)], "re_review", True, False),
-            "approved_O": ([my_review("APPROVED", O, 1)], "re_review", True, False),
-            "body_O": ([my_review("COMMENTED", O, 1, "hand summary")], "re_review", True, False),
-            "dismissed_then_marker_O": ([my_review("DISMISSED", O, 1, marker(O)), my_review("COMMENTED", O, 2, marker(O))], "re_review", True, False),
-            "marker_H": ([my_review("COMMENTED", H, 1, marker(H))], None, None, None),
-            "body_H": ([my_review("COMMENTED", H, 1, "hand summary")], None, None, None),
-        }
         names = list(cases)
-        stub = {"STUB_DIRECT_JSON": json.dumps([direct_entry(900 + i, "alice", "2026-01-03T00:00:00Z") for i in range(len(names))])}
-        for i, n in enumerate(names):
-            stub[f"STUB_PR_{900 + i}_JSON"] = json.dumps(pr_json(900 + i, "alice", H))
-            stub[f"STUB_REVIEWS_{900 + i}_JSON"] = json.dumps(cases[n][0])
-        r = self.run_scan(self.env(use_py_shim=True, **stub))
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        num = {n: 900 + i for i, n in enumerate(names)}
+        self.write_ledger([{"repo": REPO, "pr": num[n], "head": H848, "status": st, "ts": "2026-01-01T00:00:00Z"} for n, st in ledger])
+        stub = {"STUB_DIRECT_JSON": json.dumps([direct_entry(num[n], "alice", "2026-01-03T00:00:00Z") for n in names])}
+        for n in names:
+            stub[f"STUB_PR_{num[n]}_JSON"] = json.dumps(pr_json(num[n], "alice", H848))
+            stub[f"STUB_REVIEWS_{num[n]}_JSON"] = json.dumps(cases[n])
+        for n, g in (graphql or {}).items():
+            stub[f"STUB_GRAPHQL_{num[n]}_JSON"] = json.dumps(g)
+        env = self.env(use_py_shim=True, **stub)
+        if path_prefix:
+            env["PATH"] = f"{path_prefix}{os.pathsep}{env['PATH']}"
+        r = self.run_scan(env)
+        self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
         queue = {q["pr"]: q for q in self.queue()}
-        for i, n in enumerate(names):
-            _, kind, a, c = cases[n]
-            if kind is None:
-                self.assertNotIn(900 + i, queue, n)
-                continue
-            row = queue[900 + i]
-            self.assertEqual((n, row["kind"], row["auto"]["eligible"], row["auto_comment"]["eligible"]), (n, kind, a, c), row)
-        self.assertEqual(queue[901]["auto_comment"]["reason"], "own review activity on this PR, none that counts")
+        got = {}
+        for n in names:
+            q = queue.get(num[n])
+            got[n] = None if q is None else (q["kind"], (q["auto"] or {}).get("eligible"), q["auto_comment"]["eligible"])
+        return r, got, {n: queue.get(num[n]) for n in names}
+
+    def test_a_marker_review_on_an_old_head_and_an_empty_body_one_on_the_live_head_is_re_review(self):
+        """DW-4, beside its control (the same PR without the reply): the same row and gates. Fails on origin/main (dropped)."""
+        mk_o = ours("COMMENTED", O848, 1, kit_marker(O848))
+        r, got, _ = self._sweep({"dw4": [mk_o, ours("COMMENTED", H848, 2)],
+                                 "dw4_two_replies": [ours("COMMENTED", H848, 3), mk_o, ours("COMMENTED", H848, 2)],
+                                 "control_without_replies": [mk_o]})
+        self.assertEqual(got, {"dw4": ("re_review", True, True), "dw4_two_replies": ("re_review", True, True),
+                               "control_without_replies": ("re_review", True, True)})
+        self.assertIn("done=0 ", r.stdout)
+        self.assertIn(" errors=0 ", r.stdout)
+
+    def test_every_other_shape_keeps_its_origin_main_row(self):
+        """The failing inputs of the pre-ready review (B1-B4), a marker naming another commit, a body or a verdict on the live head:
+        each row is what origin/main gives (None: dropped as done)."""
+        mk_o, mk_h = ours("COMMENTED", O848, 1, kit_marker(O848)), ours("COMMENTED", H848, 1, kit_marker(H848))
+        reply = ours("COMMENTED", H848, 9)
+        _, got, _ = self._sweep({
+            "b1_dismissed_kit_review_on_h": [mk_o, ours("DISMISSED", H848, 2, kit_marker(H848))],
+            "b1_dismissed_bodiless_on_h": [mk_o, ours("DISMISSED", H848, 2)],
+            "b2_hand_approval_on_o": [ours("APPROVED", O848, 1), reply],
+            "b2_hand_body_on_o": [ours("COMMENTED", O848, 1, "hand summary"), reply],
+            "b3_marker_naming_another_head": [ours("COMMENTED", H848, 1, f"> quoting: pr-review:v1 head={X848} base={'c' * 40}"), reply],
+            "b3_marker_on_o_naming_h": [mk_o, ours("COMMENTED", O848, 2, kit_marker(H848)), reply],
+            "b4_standing_approval_on_h": [ours("APPROVED", H848, 1, kit_marker(H848)), ours("COMMENTED", O848, 2, kit_marker(O848)), reply],
+            "kit_review_on_h": [mk_o, mk_h, reply],
+            "body_on_h": [mk_o, ours("COMMENTED", H848, 2, "hand summary")],
+            "whitespace_body_on_h": [mk_o, ours("COMMENTED", H848, 2, " ")],
+            "bodiless_on_h_alone": [reply],
+        })
+        self.assertEqual(got, {
+            "b1_dismissed_kit_review_on_h": None, "b1_dismissed_bodiless_on_h": None, "b2_hand_approval_on_o": None,
+            "b2_hand_body_on_o": None, "b3_marker_naming_another_head": None, "b3_marker_on_o_naming_h": None,
+            "b4_standing_approval_on_h": ("done", None, False), "kit_review_on_h": None, "body_on_h": None,
+            "whitespace_body_on_h": None, "bodiless_on_h_alone": None})
+
+    def test_a_closing_ledger_status_or_our_open_thread_keeps_the_origin_main_row(self):
+        mk_o, reply = ours("COMMENTED", O848, 1, kit_marker(O848)), ours("COMMENTED", H848, 2)
+        dw4 = [mk_o, reply]
+        _, got, _ = self._sweep({"skipped": dw4, "auto_approved": dw4, "uncertain": dw4, "replied": dw4, "our_open_thread": dw4},
+                                ledger=[("skipped", "skipped"), ("auto_approved", "auto_approved"), ("uncertain", "uncertain"),
+                                        ("replied", "replied")],
+                                graphql={"our_open_thread": follow_up_threads(ME, "alice")})
+        self.assertEqual(got, {"skipped": None, "auto_approved": None, "uncertain": None,
+                               "replied": ("re_review", True, True), "our_open_thread": ("follow_up", True, False)})
+
+    def test_a_failed_read_of_our_kit_reviews_is_a_counted_error_and_keeps_the_origin_main_row(self):
+        shim = self.tmp / "jqshim"
+        shim.mkdir()
+        (shim / "jq").write_text(JQ_FAILS_ON_MY_REVIEW.replace("__REAL_JQ__", shutil.which("jq")))
+        (shim / "jq").chmod(0o755)
+        r, got, rows = self._sweep({"dw4": [ours("COMMENTED", O848, 1, kit_marker(O848)), ours("COMMENTED", H848, 2)],
+                                    "approved_on_h": [ours("APPROVED", H848, 1)]}, path_prefix=str(shim), rc=1)
+        self.assertEqual(got, {"dw4": None, "approved_on_h": ("done", None, False)})
+        self.assertIn("reviews", rows["approved_on_h"]["degraded"])
+        self.assertIn(" errors=2 ", r.stdout)   # exit 1: a sweep with errors is not a clean tick
+        errors = (self.tmp / "scanout" / "latest" / "errors.txt").read_text()
+        self.assertEqual(errors.count("FAIL my-review acme/widgets#"), 2, errors)
 
 
 if __name__ == "__main__":
