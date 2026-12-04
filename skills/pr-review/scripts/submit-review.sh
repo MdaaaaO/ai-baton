@@ -400,14 +400,23 @@ badpaths=$(jq -r --argjson f "$files" '[.comments[].path] | unique | map(select(
 # (GitHub's own 422 stays the backstop and posts nothing).
 patchmap=$(jq -sc 'add // [] | map({key: .filename, value: .patch}) | from_entries' <<<"$files_raw") || { echo "error: PR file list is not JSON" >&2; exit 10; }
 badanchors=$(jq -r --argjson pm "$patchmap" '
-  def ranges($p; $side): [$p | scan("(?m)^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@")
-    | if $side == "LEFT" then [(.[0]|tonumber), ((.[1] // "1")|tonumber)] else [(.[2]|tonumber), ((.[3] // "1")|tonumber)] end];
-  def inr($n; $r): any($r[]; $n >= .[0] and $n < (.[0] + .[1]));
+  def hunks($p; $side): [$p | scan("(?m)^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@")
+    | if $side == "LEFT" then [(.[0]|tonumber), ((.[1] // "1")|tonumber)] else [(.[2]|tonumber), ((.[3] // "1")|tonumber)] end]
+    | to_entries | map({i: .key, a: .value[0], n: .value[1]});
+  def hix($n; $h): first($h[] | select($n >= .a and $n < (.a + .n)) | .i) // null;
   [.comments | to_entries[] | .key as $i | .value as $c | ($pm[$c.path]) as $p | select($p != null)
-    | ({l: $c.line, s: ($c.side // "RIGHT"), n: "line"}, (if $c.start_line then {l: $c.start_line, s: ($c.start_side // "RIGHT"), n: "start_line"} else empty end))
-    | select(inr(.l; ranges($p; .s)) | not)
-    | "comment \($i + 1) \($c.path):\(.l) [\(.s)] (\(.n))"] | join("; ")' "$req")
-[ -z "$badanchors" ] || { echo "error: inline anchor outside the file's patch (no such line on that side of the diff; GitHub would reject the whole review): $badanchors" >&2; exit 2; }
+    | ($c.side // "RIGHT") as $s | ($c.start_side // "RIGHT") as $ss
+    | hix($c.line; hunks($p; $s)) as $e
+    | (if $c.start_line then hix($c.start_line; hunks($p; $ss)) else null end) as $b
+    | "comment \($i + 1) \($c.path):\($c.line)" as $at
+    | (if $e == null then "\($at) [\($s)] (line) is outside the patch" else empty end),
+      (if $c.start_line then
+         (if $b == null then "\($at) start_line \($c.start_line) [\($ss)] is outside the patch"
+          elif $ss == $s and $c.start_line > $c.line then "\($at) start_line \($c.start_line) is after line"
+          elif $e != null and $b != $e then "\($at) range \($c.start_line)-\($c.line) crosses hunks"
+          else empty end)
+       else empty end)] | join("; ")' "$req")
+[ -z "$badanchors" ] || { echo "error: inline anchor outside the file's patch (a line not on that side of the diff, a start_line after line, or a range across hunks: GitHub would reject the whole review): $badanchors" >&2; exit 2; }
 nopatch=$(jq -r --argjson pm "$patchmap" '[.comments[].path | select($pm[.] == null)] | unique | join(", ")' "$req")
 
 # 3. canonical payload (marker appended once; footer stays "" in config; digest covers the exact bytes that will be posted)
@@ -424,10 +433,13 @@ if [ "$cmd" = preview ]; then
   [ -z "$bodywarn" ] || echo "warning: $bodywarn — review-writing.md § Body" >&2
   echo "event: $(jq -r .event <<<"$payload") · inline comments: $(jq '.comments|length' <<<"$payload")"
   [ -z "$nopatch" ] || echo "note: anchors not checked, the file list gives no patch for: $nopatch" >&2
-  # every comment in full: this is the text GitHub receives (a 350+ character one also warns, review-writing.md § Body)
-  jq -r '.comments[] | "  - \(.path):\(.line) [\(.side)]", (.body | split("\n")[] | "      " + .)' <<<"$payload"
+  # every comment in full: this is the text GitHub receives (a 350+ character one also warns, review-writing.md § Body).
+  # Only the display is escaped: a carriage return or an escape sequence cannot hide text; the payload and digest stay as requested.
+  vis='def vis: gsub("\r"; "\\r") | gsub("\u001b"; "\\x1b") | gsub("[\u0000-\u0008\u000b\u000c\u000e-\u001a\u001c-\u001f\u007f]"; "<ctl>");'
+  jq -r "$vis"'
+    .comments[] | "  - \(.path|vis):\(if .start_line then "\(.start_line)[\(.start_side)]-" else "" end)\(.line) [\(.side)]", (.body | split("\n")[] | "      " + vis)' <<<"$payload"
   jq -r '.comments | to_entries[] | select((.value.body | length) > 350) | "warning: inline comment \(.key + 1) (\(.value.path):\(.value.line)) is \(.value.body | length) characters (soft cap about 350) — review-writing.md § Body"' <<<"$payload" >&2
-  echo "-- body --"; jq -r .body <<<"$payload"; echo "-- end body --"
+  echo "-- body --"; jq -r "$vis"' .body | split("\n")[] | vis' <<<"$payload"; echo "-- end body --"
   echo "digest: $digest"
   [ "$shadow_eval" = 1 ] && echo "note: approve_on_clean is shadow — submit posts this COMMENT, then ledgers the gate's verdict: $shadow_verdict"
   echo "submit with: submit-review.sh submit --repo $repo --pr $pr --head $head --request $req --confirm $digest"

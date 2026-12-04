@@ -40,6 +40,10 @@ esac
 # new file lines 1..4 on the right (a `+1,4` hunk) and old lines 10..11 on the left (`-10,2`), a second hunk `+20,0`
 PATCH = "@@ -1,0 +1,4 @@\n+a\n+b\n+c\n+d\n@@ -10,2 +20,0 @@\n-x\n-y"
 FILES = [{"filename": "a.txt", "status": "modified", "patch": PATCH}]
+# two hunks with context lines: RIGHT 1..4 and 21..23, LEFT 1..3 and 20..22 (the removed line is LEFT 21)
+PATCH2 = "@@ -1,3 +1,4 @@\n a\n+b\n c\n d\n@@ -20,3 +21,3 @@\n x\n-y\n+z\n w"
+FILES2 = [{"filename": "k.py", "status": "modified", "patch": PATCH2},
+          {"filename": "one.txt", "status": "modified", "patch": "@@ -1 +1 @@\n-o\n+n"}]
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
@@ -59,10 +63,8 @@ class PreviewShowsWhatPosts(unittest.TestCase):
         state.joinpath("config.json").write_text(json.dumps({"footer": "", "auto_approve": {"mode": "off"}}))
         self.log = self.tmp / "gh.log"
 
-    def preview(self, comments, files=FILES):
-        req = self.tmp / "req.json"
-        req.write_text(json.dumps({"event": "COMMENT", "body": "", "comments": comments}))
-        env = {
+    def env(self, files):
+        return {
             **{k: v for k, v in os.environ.items() if k not in ("CONTEXT_ROOT", "PR_REVIEW_HOME")},
             "PATH": f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
             "CONTEXT_ROOT": str(self.tmp / "ws" / ".context"), "WORKSPACE_GITHUB_LOGIN": "tester",
@@ -70,6 +72,11 @@ class PreviewShowsWhatPosts(unittest.TestCase):
             "STUB_PR_JSON": json.dumps({"head": {"sha": HEAD}, "base": {"sha": BASE}, "state": "open",
                                         "user": {"login": "alice"}}),
         }
+
+    def preview(self, comments, files=FILES):
+        req = self.tmp / "req.json"
+        req.write_text(json.dumps({"event": "COMMENT", "body": "", "comments": comments}))
+        env = self.env(files)
         return subprocess.run(["bash", str(SUBMIT), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD,
                                "--request", str(req)], env=env, capture_output=True, text=True, timeout=30)
 
@@ -110,6 +117,54 @@ class PreviewShowsWhatPosts(unittest.TestCase):
             self.assertIn("outside the file's patch", r.stderr)
             self.assertEqual(len(r.stderr.strip().splitlines()), 1, r.stderr)
             self.assertNotIn("digest:", r.stdout)
+
+    def test_multiline_anchors_accept_what_github_accepts(self):
+        for c in ({"path": "k.py", "line": 2, "body": "added line"},
+                  {"path": "k.py", "line": 3, "body": "context line inside the hunk"},
+                  {"path": "k.py", "line": 4, "start_line": 2, "body": "range in one hunk"},
+                  {"path": "k.py", "line": 22, "start_line": 21, "body": "range in the second hunk"},
+                  {"path": "k.py", "line": 21, "side": "LEFT", "body": "removed line"},
+                  {"path": "k.py", "line": 22, "side": "LEFT", "start_line": 20, "start_side": "LEFT", "body": "left range"},
+                  {"path": "one.txt", "line": 1, "body": "omitted counts RIGHT"},
+                  {"path": "one.txt", "line": 1, "side": "LEFT", "body": "omitted counts LEFT"}):
+            r = self.preview([c], files=FILES2)
+            self.assertEqual(r.returncode, 0, f"{c}: {r.stdout}{r.stderr}")
+
+    def test_multiline_anchors_refuse_what_github_refuses(self):
+        for c, why in (({"path": "k.py", "line": 22, "start_line": 2, "body": "x"}, "crosses hunks"),
+                       ({"path": "k.py", "line": 2, "start_line": 4, "body": "x"}, "after line"),
+                       ({"path": "k.py", "line": 10, "body": "x"}, "outside the patch"),
+                       ({"path": "k.py", "line": 23, "side": "LEFT", "body": "x"}, "outside the patch"),
+                       ({"path": "k.py", "line": 3, "start_line": 10, "body": "x"}, "outside the patch"),
+                       ({"path": "k.py", "line": 22, "start_line": 3, "start_side": "LEFT", "side": "RIGHT", "body": "x"},
+                        "crosses hunks")):
+            r = self.preview([c], files=FILES2)
+            self.assertEqual(r.returncode, 2, f"{c}: {r.stdout}{r.stderr}")
+            self.assertIn(why, r.stderr)
+            self.assertEqual(len(r.stderr.strip().splitlines()), 1, r.stderr)
+
+    def test_submit_refuses_a_bad_anchor_and_never_posts(self):
+        req = self.tmp / "req.json"
+        req.write_text(json.dumps({"event": "COMMENT", "body": "", "comments": [{"path": "k.py", "line": 10, "body": "x"}]}))
+        env = self.env(FILES2)
+        r = subprocess.run(["bash", str(SUBMIT), "submit", "--repo", REPO, "--pr", PR, "--head", HEAD,
+                            "--request", str(req), "--confirm", "0" * 64], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)  # exit 2 = request refused, per the header table
+        self.assertIn("outside the file's patch", r.stderr)
+        self.assertNotIn("POST", self.log.read_text())
+
+    def test_preview_shows_start_line_and_makes_control_characters_visible(self):
+        body = "evil\r      benign \x1b[8mhidden"
+        r = self.preview([{"path": "k.py", "line": 4, "start_line": 2, "body": body}], files=FILES2)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("  - k.py:2[RIGHT]-4 [RIGHT]\n", r.stdout)
+        self.assertIn("      evil\\r      benign \\x1b[8mhidden\n", r.stdout)
+        self.assertNotIn("\r", r.stdout)
+        self.assertNotIn("\x1b", r.stdout)
+        # the digest is over the request as written: the same request prints the same digest, escapes or not
+        again = self.preview([{"path": "k.py", "line": 4, "start_line": 2, "body": body}], files=FILES2)
+        self.assertEqual([l for l in r.stdout.splitlines() if l.startswith("digest:")],
+                         [l for l in again.stdout.splitlines() if l.startswith("digest:")])
 
     def test_a_file_without_a_patch_is_noted_not_refused(self):
         r = self.preview([{"path": "a.txt", "line": 99, "body": "x"}], files=[{"filename": "a.txt", "status": "added"}])
