@@ -35,12 +35,13 @@
 # (2) the one threads GraphQL call for a row we already reviewed on this head or whose cached `threads.mine` is above 0
 # (a thread resolved without `updatedAt` moving must not leave a stale follow_up). A hit still takes an `--limit` slot.
 # Only a clean enrichment is cached (no failed or degraded call, no unparseable or errored trivial-check). A bot row the
-# bot rule drops keeps a smaller entry, `refused: true`: the pull and its gate result, written only when that result
-# is a refusal (not eligible, not transient, no error) or the gate did not apply. While `updatedAt` is unchanged it stands in
-# for the pull and the gate, so the row drops again with no gh call; it is never a full hit (no reviews, no threads), and
-# an eligible or transient result is never written to it. A fingerprint of the
-# facts, the whole auto_approve block and the checksums of this script and trivial-check.py drops every entry when one
-# changes; a changed fingerprint, an unreadable file or `--no-cache` means a full enrichment. Atomic rename.
+# bot rule drops keeps a smaller entry, `refused: true`: the pull and its gate result, written only when the gate did not
+# apply or every reason of the refusal is on CACHE_REFUSALS (the pull alone decides it, only a PR change clears it). While
+# `updatedAt` is unchanged it stands in for the pull and the gate, so the row drops again with no gh call; it is never a
+# full hit (no reviews, no threads). A row waiting on the review bot, CI, threads or a person is checked live every tick.
+# The reader ignores any entry not of exactly that shape. A fingerprint of the facts, the review-bot login, the whole
+# auto_approve block, the rule-set tag and the checksums of this script, trivial-check.py and bot-verdict.sh drops every
+# entry when one changes; a changed fingerprint, an unreadable or oversized file or `--no-cache` means a full enrichment. Atomic rename.
 # Exits: 0 clean; 1 a gh call failed after its retry (errors=); 2 usage/config; 3 another sweep holds the lock
 # (`--brief` still prints NO-OP); 4 the ledger is not valid JSONL; 5 (--mark-only) no finished run;
 # 6 (--brief) brief.py could not render; 7 (--brief --mark) the brief printed but the mark failed.
@@ -244,8 +245,18 @@ threads_q1='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pu
 threads_q2='query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$c){pageInfo{hasNextPage endCursor} nodes{isResolved opener:comments(first:1){nodes{author{login}}} last:comments(last:1){nodes{author{login}}}}}}}}'
 # the enrichment cache (header): $OUT/cache.json is the one this sweep reads; $OUT/enrich.jsonl collects the entries it keeps
 CACHE_FILE=$ROOT/enrich-cache.json; : > "$OUT/enrich.jsonl"
-CACHE_FP=$(printf '%s' "v2|$ME|$OWNER|$BOTS|$(jq -c '.owner_teams // []' <<<"$FACTS")|$AUTO_MODE|$AUTO_BOTS|$AUTO_MAXF|$AUTO_MAXL|$(jq -c '.auto_approve // {}' "$CFG")|$(cksum < "$TRIVIAL")|$(cksum < "$0")" | cksum | cut -d' ' -f1)
-if [ "$NO_CACHE" = 0 ] && jq -e --arg fp "$CACHE_FP" '.fp==$fp and (.entries|type=="object")' "$CACHE_FILE" >/dev/null 2>&1; then
+# CACHE_REFUSALS: the only trivial-check reasons a `refused` entry may hold. Each is decided by the pull alone, and only a
+# change to the PR (which moves its `updatedAt`) clears it. Not listed, so never kept: the review bot's verdict, CI, threads,
+# a human changes-request, the base branch (the repo's default branch can change on its own), and any reason added later
+# until it is listed here. CACHE_RULES tags this rule set: a change to either drops every entry through the fingerprint.
+CACHE_RULES=r1
+CACHE_REFUSALS='^(state [a-z]+|draft|own PR|not in the user'"'"'s review scope \(requested: [^)]*\)|files [0-9]+ > max_files)$'
+CACHE_MAX_BYTES=33554432   # a larger file is not read: full enrichment
+REVIEW_BOT_FP=${PR_WATCH_BOT_LOGIN:-$(jq -r '.review_bot // ""' <<<"$FACTS")}   # the login trivial-check and bot-verdict.sh read
+CACHE_FP=$(printf '%s' "v3|$CACHE_RULES|$CACHE_REFUSALS|$ME|$OWNER|$BOTS|$REVIEW_BOT_FP|$(jq -c '.owner_teams // []' <<<"$FACTS")|$AUTO_MODE|$AUTO_BOTS|$AUTO_MAXF|$AUTO_MAXL|$(jq -c '.auto_approve // {}' "$CFG")|$(cksum < "$TRIVIAL")|$(cksum < "$KIT/skills/pr-watch/bot-verdict.sh" 2>/dev/null)|$(cksum < "$0")" | cksum | cut -d' ' -f1)
+cache_size=$(wc -c < "$CACHE_FILE" 2>/dev/null || echo 0); cache_size=${cache_size//[^0-9]/}
+if [ "$NO_CACHE" = 0 ] && [ "${cache_size:-0}" -le "$CACHE_MAX_BYTES" ] \
+   && jq -e --arg fp "$CACHE_FP" '.fp==$fp and (.entries|type=="object")' "$CACHE_FILE" >/dev/null 2>&1; then
   cp "$CACHE_FILE" "$OUT/cache.json"
 else echo '{"entries":{}}' > "$OUT/cache.json"; fi
 cache_hits=0
@@ -255,10 +266,17 @@ while IFS= read -r row; do
   rowupd=$(jq -r .updated <<<"$row")
   hit=$(jq -c --arg k "$key" --arg u "$rowupd" '.entries[$k] // empty | select(.updated==$u and .complete==true)' "$OUT/cache.json")
   # a refused bot row: the pull and a gate result that is a refusal and nothing else (or no result, where the gate
-  # did not apply); never a full hit, so a row it does not drop fetches its reviews and threads afresh
+  # did not apply); never a full hit, so a row it does not drop fetches its reviews and threads afresh. The reader
+  # trusts nothing: any other shape (an extra key, a wrong type, a reason off CACHE_REFUSALS, a pull of another
+  # `updatedAt`) is ignored and the live read runs
   rhit=""
-  [ -n "$hit" ] || rhit=$(jq -c --arg k "$key" --arg u "$rowupd" '.entries[$k] // empty | select(.updated==$u and .refused==true and (.complete|not)
-    and (.auto==null or ((.auto|type)=="object" and .auto.eligible==false and .auto.transient==false and .auto.error==false)))' "$OUT/cache.json")
+  [ -n "$hit" ] || rhit=$(jq -c --arg k "$key" --arg u "$rowupd" --arg re "$CACHE_REFUSALS" '.entries[$k] // empty
+    | select(type=="object" and keys==["auto","key","pr","refused","updated"] and .key==$k and .updated==$u and .refused==true
+      and (.pr|type)=="object" and .pr.updated_at==$u
+      and (.auto==null or ((.auto|type)=="object" and (.auto|keys)==["class","eligible","error","reasons","transient"]
+        and .auto.eligible==false and .auto.class==null and .auto.transient==false and .auto.error==false
+        and (.auto.reasons|type)=="array" and (.auto.reasons|length)>0
+        and all(.auto.reasons[]; type=="string" and test($re)))))' "$OUT/cache.json" 2>/dev/null) || rhit=""
   if [ -n "$hit" ]; then pr=$(jq -c .pr <<<"$hit"); cache_hits=$((cache_hits+1))
   elif [ -n "$rhit" ]; then pr=$(jq -c .pr <<<"$rhit"); cache_hits=$((cache_hits+1))
   else
@@ -297,12 +315,21 @@ while IFS= read -r row; do
   fi
   if in_list "$author" "$BOTS"; then
     if in_list "$author" "$AUTO_BOTS" && [ "$(jq -r '.eligible // false' <<<"$auto")" = true ]; then :; else
-      # keep the refusal for the next sweep: the pull and the gate result, only when that result is a clean refusal
-      # (not eligible, not transient, no error) or the gate did not apply (null); an eligible or transient result is
-      # never kept here, so this entry can only drop a row, never let one through
-      if [ "$NO_CACHE" = 0 ] && { [ "$gate" = 0 ] || [ "$auto" != null ]; } \
-         && jq -e '.==null or (.eligible==false and .transient==false and .error==false)' >/dev/null <<<"$auto"; then
-        jq -c --arg k "$key" --arg u "$rowupd" --argjson auto "$auto" '{key:$k, updated:$u, refused:true, pr:., auto:$auto}' <<<"$pr" >> "$OUT/enrich.jsonl"
+      # keep the refusal for the next sweep: the pull and the gate result, only when the gate did not apply (null) or
+      # every reason of a fresh, clean refusal is on CACHE_REFUSALS (all of them, not the three the row shows); a
+      # refusal this sweep read from a valid entry is kept as read. Anything else (eligible, transient, an error, the
+      # review bot's verdict, a reason off the list) is never kept, so this entry can only drop a row
+      if [ "$NO_CACHE" = 0 ]; then
+        rauto=""
+        if [ "$gate" = 0 ]; then rauto=null
+        elif [ "$rerun" = 1 ] && [ "$auto" != null ]; then
+          rauto=$(jq -c --arg re "$CACHE_REFUSALS" 'select(.eligible==false and .class==null and ((.error // false)==false)
+            and (.reasons|type)=="array" and (.reasons|length)>0 and all(.reasons[]; type=="string" and test($re)))
+            | {eligible:false, class:null, reasons, transient:false, error:false}' <<<"$auto_raw" 2>/dev/null) || rauto=""
+        elif [ "$rerun" = 0 ] && [ -n "$rhit" ] && [ "$auto" != null ]; then rauto=$auto
+        fi
+        [ -z "$rauto" ] || jq -c --arg k "$key" --arg u "$rowupd" --argjson auto "$rauto" \
+          'select(.updated_at==$u) | {key:$k, updated:$u, refused:true, pr:., auto:$auto}' <<<"$pr" >> "$OUT/enrich.jsonl" 2>/dev/null
       fi
       dropped_bot=$((dropped_bot+1)); continue
     fi
@@ -347,7 +374,9 @@ while IFS= read -r row; do
   # the one rule for "a post on this head ended uncertain" (submit-review.sh exit 7, any event): neither unattended path
   # (A: auto-approve, C: auto-comment) starts again on it; it is read AFTER the enrichment cache entry was written, so the cache never holds it
   # a posted row on this head (`reviewed`, `auto_commented`, `auto_approved_clean`: row-state.py's POSTED) or our review listed
-  # on it wins over both `uncertain` and `post_failed` (row-state.py 5c, 5d): a person who posted from the walk clears them
+  # on it wins over both `uncertain` and `post_failed` (row-state.py 5c, 5d): a person who posted from the walk clears them.
+  # Row order is not read: a later uncertain row is cleared too (kind done, our open thread and submit-review's digest lock
+  # stop a second post). On the C gate this changes nothing: such a row is already done or follow_up there
   posted=0; { has reviewed || has auto_commented || has auto_approved_clean || [ "$my_head" = "$head" ]; } && posted=1
   post_uncertain=0; [ "$posted" = 0 ] && has uncertain && post_uncertain=1
   # the same for a post GitHub refused, row `post_failed` (row-state.py 5d is the rule): one row without `transient` (exit 6, a

@@ -741,6 +741,10 @@ class AutoCommentGate(ScanHarness, unittest.TestCase):
     # that still carries an A result after such a post ---
 
     def _scan_posted(self, ledger: list, reviews=None):
+        self._run_posted(ledger, reviews)
+        return self.row(503)
+
+    def _run_posted(self, ledger: list, reviews=None):
         self.write_config(prios=[1], max_per_tick=2)
         cfg = json.loads(self.state_dir.joinpath("config.json").read_text())
         cfg["auto_approve"] = {"mode": "live", "bot_authors": [], "max_files": 10, "max_lines": 200}
@@ -755,9 +759,9 @@ class AutoCommentGate(ScanHarness, unittest.TestCase):
         )
         r = self.run_scan(env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        return self.row(503)
 
-    def test_a_posted_row_on_the_head_clears_post_failed_on_the_a_and_c_gates(self):
+    def test_a_posted_row_on_the_head_clears_post_failed_on_the_a_gate(self):
+        # the C gate is already stopped by the follow-up (or done) rule on such a head: the change shows on A only
         head = "a" * 40
         row = self._scan_posted([{"head": head, "status": "post_failed", "event": "APPROVE", "rc": 1, "error": "HTTP 422"},
                                  {"head": head, "status": "reviewed", "event": "COMMENT", "review_id": 9}])
@@ -790,6 +794,25 @@ class AutoCommentGate(ScanHarness, unittest.TestCase):
         self.assertFalse(row["auto"]["eligible"], row["auto"])
         self.assertIn("post uncertain on this head", row["auto"]["reasons"])
         self.assertEqual(row["auto_comment"], {"eligible": False, "reason": "uncertain"})
+
+    def test_a_shadow_comment_row_beside_post_failed_gives_no_unattended_row(self):
+        head = "a" * 40   # a shadow row posted nothing and is not a posted row; the head is done for the sweep
+        self._run_posted([{"head": head, "status": "post_failed", "event": "APPROVE", "rc": 1, "error": "HTTP 422"},
+                          {"head": head, "status": "shadow_comment", "event": "COMMENT"}])
+        self.assertEqual([r for r in self.queue() if r["pr"] == 503], [])
+
+    def test_a_posted_row_on_the_head_leaves_held_stopping_the_a_gate(self):
+        head = "a" * 40
+        row = self._scan_posted([{"head": head, "status": "held", "event": "COMMENT"},
+                                 {"head": head, "status": "reviewed", "event": "COMMENT", "review_id": 9}])
+        self.assertFalse(row["auto"]["eligible"], row["auto"])
+        self.assertEqual(row["auto"]["reasons"], ["held on this head"])
+
+    def test_a_reviewed_ledger_row_after_uncertain_clears_it_on_the_a_gate(self):
+        head = "a" * 40   # no review of ours listed (the reviews list lags): the ledger row alone clears it
+        row = self._scan_posted([{"head": head, "status": "uncertain", "event": "APPROVE"},
+                                 {"head": head, "status": "reviewed", "event": "COMMENT", "review_id": 9}])
+        self.assertNotIn("post uncertain on this head", row["auto"]["reasons"], row["auto"])
 
 
 def my_review(state: str, head: str, review_id: int) -> dict:

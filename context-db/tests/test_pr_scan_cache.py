@@ -301,9 +301,10 @@ class EnrichmentCache(unittest.TestCase):
         return {"STUB_DIRECT_JSON": json.dumps(direct_json(updated, BOT)),
                 "STUB_PR_JSON": json.dumps(pr_json(updated, BOT, requested)), **extra}
 
-    def set_bots(self):
+    def set_bots(self, review_bot: str = ""):
+        bots = [BOT] + ([review_bot] if review_bot else [])
         self.tmp.joinpath("ws", ".context", "reference", "env", "config.json").write_text(json.dumps(
-            {"github": {"org": OWNER, "bots": [BOT], "review_bot": "", "sandbox_token_prefix": ""}}))
+            {"github": {"org": OWNER, "bots": bots, "review_bot": review_bot, "sandbox_token_prefix": ""}}))
 
     def entry(self):
         return json.loads(self.cache_path().read_text())["entries"].get(f"{REPO}#{PR_NUM}")
@@ -397,6 +398,88 @@ class EnrichmentCache(unittest.TestCase):
         self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
         self.assertEqual(self.run_scan(T1, True, **self.bot_env()).returncode, 0)
         self.assertEqual(len(self.api_calls()), 2, self.api_calls())
+
+    def test_a_changed_review_bot_login_drops_a_refused_entry(self):
+        self.set_bots(); self.set_auto("shadow", [BOT])
+        self.assertEqual(self.run_scan(T1, True, **self.bot_env()).returncode, 0)
+        self.assertIsNotNone(self.entry())
+        self.tmp.joinpath("ws", ".context", "reference", "env", "config.json").write_text(json.dumps(
+            {"github": {"org": OWNER, "bots": [BOT], "review_bot": "reviewbot", "sandbox_token_prefix": ""}}))
+        # github.review_bot set, the bots list unchanged: the fingerprint moves on the login alone
+        self.assertEqual(self.run_scan(T1, True, **self.bot_env()).returncode, 0)
+        self.assertEqual(self.api_calls(), [f"api repos/{REPO}/pulls/{PR_NUM}"] * 2, self.api_calls())   # read live
+
+    def test_a_row_waiting_on_the_review_bot_is_not_kept_and_becomes_eligible_when_the_verdict_lands(self):
+        self.set_bots("reviewbot"); self.set_auto("shadow", [BOT])
+        cfg = json.loads(self.state_dir.joinpath("config.json").read_text())
+        cfg["auto_approve"]["require_bot_review"] = [REPO]
+        self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
+        r1 = self.run_scan(T1, True, **self.bot_env(requested=True))   # the bot has not posted yet
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        self.assertIn("dropped(bots=1 ", self.summary())
+        self.assertIsNone(self.entry())   # "review on head not green (none)" waits on the bot: never kept
+        green = [{"user": {"login": "reviewbot"}, "state": "COMMENTED", "commit_id": HEAD, "id": 9,
+                  "body": "### Assessment: 🟢 looks fine"}]
+        r2 = self.run_scan(T1, True, **self.bot_env(requested=True, STUB_REVIEWS_JSON=json.dumps(green)))   # updatedAt unmoved
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertTrue(self.row()["auto"]["eligible"], self.row()["auto"])
+
+    def test_a_base_branch_refusal_is_not_kept(self):
+        self.set_bots(); self.set_auto("shadow", [BOT])
+        pr = pr_json(T1, BOT, True); pr["base"] = {"ref": "dev", "repo": {"default_branch": "main"}}
+        env = self.bot_env(STUB_PR_JSON=json.dumps(pr))
+        self.assertEqual(self.run_scan(T1, True, **env).returncode, 0)
+        self.assertIn("dropped(bots=1 ", self.summary())
+        self.assertIsNone(self.entry())   # the repo's default branch can change without the PR moving
+        self.assertEqual(self.run_scan(T1, True, **env).returncode, 0)
+        self.assertEqual(self.api_calls(), [f"api repos/{REPO}/pulls/{PR_NUM}"] * 2, self.api_calls())   # checked live
+
+    def test_a_refused_entry_of_any_other_shape_is_never_read(self):
+        self.set_bots(); self.set_auto("shadow", [BOT])
+        self.assertEqual(self.run_scan(T1, True, **self.bot_env()).returncode, 0)
+        good = json.loads(self.cache_path().read_text())
+        k = f"{REPO}#{PR_NUM}"
+        bad = {
+            "eligible at the top": lambda e: e.update(eligible=True),
+            "an extra key in auto": lambda e: e["auto"].update(packages=[]),
+            "a reason off the list": lambda e: e["auto"].update(reasons=["reviewbot review on head not green (none)"]),
+            "an off-list reason among listed ones": lambda e: e["auto"]["reasons"].append("check-runs not green: build"),
+            "no reasons": lambda e: e["auto"].update(reasons=[]),
+            "reasons as a string": lambda e: e["auto"].update(reasons="draft"),
+            "eligible as a string": lambda e: e["auto"].update(eligible="false"),
+            "a class": lambda e: e["auto"].update({"class": "docs"}),
+            "a pull of another updatedAt": lambda e: e["pr"].update(updated_at=T2),
+            "a null pull": lambda e: e.update(pr=None),
+            "refused as a string": lambda e: e.update(refused="true"),
+        }
+        for name, spoil in bad.items():
+            with self.subTest(name):
+                cache = json.loads(json.dumps(good))
+                spoil(cache["entries"][k])
+                self.cache_path().write_text(json.dumps(cache))
+                r = self.run_scan(T1, True, **self.bot_env())
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(self.api_calls(), [f"api repos/{REPO}/pulls/{PR_NUM}"] * 2, self.api_calls())   # read afresh
+                self.assertIn("dropped(bots=1 ", self.summary())
+        for name, text in (("truncated", json.dumps(good)[:-20]), ("huge", json.dumps(good) + " " * (32 * 1024 * 1024 + 1))):
+            with self.subTest(name):
+                self.cache_path().write_text(text)
+                r = self.run_scan(T1, True, **self.bot_env())
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(self.api_calls(), [f"api repos/{REPO}/pulls/{PR_NUM}"] * 2, self.api_calls())
+
+    def test_an_entry_claiming_eligible_never_lets_a_bot_row_through(self):
+        self.set_bots(); self.set_auto("shadow", [BOT])
+        self.assertEqual(self.run_scan(T1, True, **self.bot_env()).returncode, 0)
+        cache = json.loads(self.cache_path().read_text())
+        e = cache["entries"][f"{REPO}#{PR_NUM}"]
+        e["auto"] = {"eligible": True, "class": "docs", "reasons": [], "transient": False, "error": False}
+        e["complete"] = True   # even dressed as a full hit, the live gate decides
+        self.cache_path().write_text(json.dumps(cache))
+        r = self.run_scan(T1, True, **self.bot_env())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("dropped(bots=1 ", self.summary())
+        self.assertEqual(json.loads((self.scanout / "latest" / "queue.json").read_text()), [])
 
 
 @unittest.skipUnless(shutil.which("bash"), "bash needed")
