@@ -435,11 +435,19 @@ if [ "$cmd" = preview ]; then
   [ -z "$nopatch" ] || echo "note: anchors not checked, the file list gives no patch for: $nopatch" >&2
   # every comment in full: this is the text GitHub receives (a 350+ character one also warns, review-writing.md § Body).
   # Only the display is escaped: a carriage return or an escape sequence cannot hide text; the payload and digest stay as requested.
-  vis='def vis: gsub("\r"; "\\r") | gsub("\u001b"; "\\x1b") | gsub("[\u0000-\u0008\u000b\u000c\u000e-\u001a\u001c-\u001f\u007f]"; "<ctl>");'
+  # A text holding a control character is shown escaped, its backslashes doubled so the display reads back one way; a text
+  # without one prints as typed. Each text that was escaped gets a note line, and the summary counts them.
+  vis='def ctl: "[\u0000-\u0008\u000b-\u001f\u007f]"; def cnt: [match(ctl; "g")] | length;
+    def vis: if test(ctl) then gsub("\\\\"; "\\\\") | gsub("\r"; "\\r") | gsub("\u001b"; "\\x1b") | gsub(ctl; "<ctl>") else . end;
+    def note($n): if $n > 0 then "      note: control characters shown escaped: \($n) (backslashes shown doubled in this text; the posted text is unchanged)" else empty end;'
   jq -r "$vis"'
-    .comments[] | "  - \(.path|vis):\(if .start_line then "\(.start_line)[\(.start_side)]-" else "" end)\(.line) [\(.side)]", (.body | split("\n")[] | "      " + vis)' <<<"$payload"
+    .comments[] | "  - \(.path|vis):\(if .start_line then "\(.start_line)[\(.start_side)]-" else "" end)\(.line) [\(.side)]",
+      (.body | vis | split("\n")[] | "      " + .), note((.path|cnt) + (.body|cnt))' <<<"$payload"
   jq -r '.comments | to_entries[] | select((.value.body | length) > 350) | "warning: inline comment \(.key + 1) (\(.value.path):\(.value.line)) is \(.value.body | length) characters (soft cap about 350) — review-writing.md § Body"' <<<"$payload" >&2
-  echo "-- body --"; jq -r "$vis"' .body | split("\n")[] | vis' <<<"$payload"; echo "-- end body --"
+  echo "-- body --"; jq -r "$vis"' .body | vis | split("\n")[]' <<<"$payload"; jq -r "$vis"'note(.body|cnt)' <<<"$payload"; echo "-- end body --"
+  escaped=$(jq -r "$vis"'([.comments[] | (.path|cnt) + (.body|cnt)] | add // 0) as $c | (.body|cnt) as $b
+    | if $c + $b > 0 then "\($c + $b) (\($c) in inline comments, \($b) in the body)" else empty end' <<<"$payload")
+  [ -z "$escaped" ] || echo "note: control characters shown escaped in this preview: $escaped; backslashes in those texts are doubled; the posted text and the digest are unchanged"
   echo "digest: $digest"
   [ "$shadow_eval" = 1 ] && echo "note: approve_on_clean is shadow — submit posts this COMMENT, then ledgers the gate's verdict: $shadow_verdict"
   echo "submit with: submit-review.sh submit --repo $repo --pr $pr --head $head --request $req --confirm $digest"

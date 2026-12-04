@@ -153,18 +153,51 @@ class PreviewShowsWhatPosts(unittest.TestCase):
         self.assertIn("outside the file's patch", r.stderr)
         self.assertNotIn("POST", self.log.read_text())
 
-    def test_preview_shows_start_line_and_makes_control_characters_visible(self):
-        body = "evil\r      benign \x1b[8mhidden"
-        r = self.preview([{"path": "k.py", "line": 4, "start_line": 2, "body": body}], files=FILES2)
+    def test_preview_shows_start_line(self):
+        r = self.preview([{"path": "k.py", "line": 4, "start_line": 2, "body": "x"}], files=FILES2)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("  - k.py:2[RIGHT]-4 [RIGHT]\n", r.stdout)
-        self.assertIn("      evil\\r      benign \\x1b[8mhidden\n", r.stdout)
-        self.assertNotIn("\r", r.stdout)
-        self.assertNotIn("\x1b", r.stdout)
-        # the digest is over the request as written: the same request prints the same digest, escapes or not
-        again = self.preview([{"path": "k.py", "line": 4, "start_line": 2, "body": body}], files=FILES2)
-        self.assertEqual([l for l in r.stdout.splitlines() if l.startswith("digest:")],
-                         [l for l in again.stdout.splitlines() if l.startswith("digest:")])
+
+    def request_env(self, comments, body=""):
+        req = self.tmp / "req.json"
+        req.write_text(json.dumps({"event": "COMMENT", "body": body, "comments": comments}))
+        return req
+
+    def test_a_real_control_character_and_a_typed_escape_preview_differently(self):
+        real = "evil\r      benign \x1b[8mhidden"
+        typed = "evil\\r      benign \\x1b[8mhidden"
+        a = self.preview([{"path": "k.py", "line": 4, "body": real}], files=FILES2)
+        b = self.preview([{"path": "k.py", "line": 4, "body": typed}], files=FILES2)
+        self.assertEqual((a.returncode, b.returncode), (0, 0), a.stderr + b.stderr)
+        self.assertIn("      evil\\r      benign \\x1b[8mhidden\n", a.stdout)       # real CR, ESC: one backslash
+        self.assertNotIn("\r", a.stdout)
+        self.assertNotIn("\x1b", a.stdout)
+        self.assertIn("note: control characters shown escaped: 2", a.stdout)
+        self.assertIn("note: control characters shown escaped in this preview: 2", a.stdout)
+        self.assertNotIn("shown escaped", b.stdout)
+        self.assertIn("      " + typed + "\n", b.stdout)  # typed text prints byte for byte
+        self.assertNotEqual(a.stdout.split("-- body --")[0], b.stdout.split("-- body --")[0])
+
+    def test_a_typed_backslash_next_to_a_real_control_character_is_doubled(self):
+        r = self.preview([{"path": "k.py", "line": 4, "body": "a\\r then real\rend"}], files=FILES2)
+        self.assertIn("      a\\\\r then real\\rend\n", r.stdout)
+        self.assertIn("shown escaped: 1", r.stdout)
+
+    def test_the_body_is_escaped_and_noted_too_and_the_payload_is_unchanged(self):
+        req = self.request_env([{"path": "k.py", "line": 4, "body": "x"}], body="b\rc")
+        env = self.env(FILES2)
+        base = [str(SUBMIT), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD, "--request", str(req)]
+        r = subprocess.run(["bash", *base], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("b\\rc\n", r.stdout)
+        self.assertIn("in the body)", r.stdout)
+        digest = next(l.split()[-1] for l in r.stdout.splitlines() if l.startswith("digest:"))
+        expect = {"commit_id": HEAD, "event": "COMMENT", "comments": [{"path": "k.py", "line": 4, "side": "RIGHT", "body": "x"}]}
+        # the digest is over the posted bytes: with the escaped body replaced by the request's own, it is the same digest
+        import hashlib
+        marker = "<!-- pr-review:v1 head=%s base=%s by=tester -->" % (HEAD, BASE)
+        keyed = {"commit_id": HEAD, "event": "COMMENT", "body": "b\rc\n\n" + marker, "comments": expect["comments"]}
+        self.assertEqual(digest, hashlib.sha256(json.dumps(keyed, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest())
 
     def test_a_file_without_a_patch_is_noted_not_refused(self):
         r = self.preview([{"path": "a.txt", "line": 99, "body": "x"}], files=[{"filename": "a.txt", "status": "added"}])
