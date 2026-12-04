@@ -13,8 +13,8 @@ Proposed — the behaviour is implemented; the rationale waits on the owner's co
 `review-runner` subagent (`Agent(subagent_type: "review-runner")`, Opus, ≤ 60 turns,
 `agents/review-runner.md`), not in the main session. `fetch-context.sh` first writes a bundle to a
 context directory (`$CTX`): `manifest.json`, `bundle.json`, `diff.patch` and per-file `diffs/<path>.patch`,
-`head/<path>` and `base/<path>` blobs, `kb-traps.md`, `threads.json`, `review_comments.json`,
-`issue_comments.json`, `skipped.tsv` (touched files left out of `head/` and `base/`; their diffs stay). The runner is told to read only that bundle — `agents/review-runner.md` § Contract lists exactly
+`head/<path>` and `base/<path>` blobs (base at the merge base, or base.sha when the compare fails), `kb-traps.md`, `threads.json`, `review_comments.json`,
+`issue_comments.json`, `skipped.tsv` (touched files the bundle cannot show in full; their diffs stay, except a file GitHub sent no patch for: its `bundle.json` `diff` is null). The runner is told to read only that bundle — `agents/review-runner.md` § Contract lists exactly
 five live reads allowed beyond it (one bounded read of a touched file that `skipped.tsv` lists, a repo's own `CLAUDE.md`/`AGENTS.md` rules when the PR didn't touch
 that file, a base blob for a path the PR didn't touch, one named file in an external repo for a
 convention claim, and a repo-wide `ref()`/exposures search) — never `git show`, CI-log polling, or a `gh

@@ -65,6 +65,53 @@ class BundleContract(unittest.TestCase):
                           "step 2 still states the old unconditional live-read claim")
 
 
+    def test_runner_asks_for_the_not_reviewed_note_and_names_the_not_read_in_full_line(self):
+        flat = norm(self.runner)
+        self.assertIn("not reviewed: <path> (<reason>)", flat, "review-runner.md does not ask for the `not reviewed:` note")
+        self.assertIn("coverage.unreadable", flat)
+        self.assertIn("coverage.files_complete", flat)
+        self.assertIn("not read in full: <path> (<reason>)", flat)
+        self.assertRegex(flat, r"not read in full[^.]*at most 3 paths")
+        self.assertIn("not reviewed:", norm(self.ref), "runner.md's NOTE row does not carry the not-reviewed lines to the walk")
+
+    def test_unsettled_coverage_caps_recommend_at_comment(self):
+        """The unattended approve_on_clean gate never reads coverage: the runner's text is the guard."""
+        flat = norm(self.runner)
+        for needle in ("`coverage.files_complete` is not `true`", "`coverage.unreadable` names a path that was not settled as above",
+                       "`recommend` is `COMMENT` at most, never `APPROVE-if-user-agrees`",
+                       "the live read or the compare of the copies"):
+            self.assertIn(needle, flat, f"review-runner.md lost the recommend cap: {needle}")
+        self.assertIn("`APPROVE-if-user-agrees` stays open", flat)
+        self.assertNotIn("read in full through the one allowed live read", flat)
+        self.assertIn("the script does not check the coverage yet", norm(self.ref))
+
+    def test_auto_runner_falls_back_on_the_coverage_record_only(self):
+        """The rule is keyed on bundle.json's coverage: missing record, files_complete not true, unreadable non-empty.
+        A skipped.tsv row alone is no reason (a glob-skipped lockfile keeps its patch: the patch-bump class stays on)."""
+        flat = norm(AUTO_RUNNER.read_text(encoding="utf-8"))
+        for needle in ("no `coverage` record in `bundle.json`", "`coverage.files_complete` not `true`",
+                       "a non-empty `coverage.unreadable`", "AUTO: fallback — bundle cannot show every touched file",
+                       "A `skipped.tsv` row alone is no reason"):
+            self.assertIn(needle, flat, f"auto-runner.md lost its coverage fallback: {needle}")
+        self.assertNotIn("other `skipped.tsv` row", flat)
+
+    def test_the_walk_note_row_carries_not_reviewed_and_the_runner_names_the_null_diff(self):
+        row = norm(next(line for line in RUNNER_REF.read_text(encoding="utf-8").splitlines() if line.startswith("| `NOTE:`")))
+        self.assertIn("`not reviewed: <path> (<reason>)`", row)
+        self.assertIn("never read the sheet as covering it", row)
+        runner = norm(self.runner)
+        self.assertIn("whose `bundle.json` `diff` is null", runner)
+        self.assertIn("`coverage.no_content`", runner)
+
+    def test_the_generated_bundle_note_does_not_forbid_the_allowed_live_read(self):
+        fetch = (KIT / "skills" / "pr-review" / "scripts" / "fetch-context.sh").read_text(encoding="utf-8")
+        note = re.search(r'note: "([^"]*)"', fetch).group(1)
+        self.assertNotIn("do not gh api contents", note)
+        self.assertNotIn("git show", note)
+        self.assertIn("one bounded live read is allowed", note)
+        self.assertIn("agents/review-runner.md § Contract", note)
+
+
 class GhEnvBeforeLiveReads(unittest.TestCase):
     """A sandbox that needs `github.sandbox_token_prefix` must not have its live `gh` reads fail silently: every
     runner and triage-fork file names `$BATON/bin/kgh` (which applies the placeholder inside the call; the agent

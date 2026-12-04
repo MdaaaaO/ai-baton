@@ -122,6 +122,142 @@ class BundleBlobCap(unittest.TestCase):
         self.assertFalse((out / "head" / "huge.yaml").exists())
 
 
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
+class BundleCoverage(unittest.TestCase):
+    """#843: a touched file the bundle cannot show is recorded (skipped.tsv, null diff, coverage), never silent."""
+    def setUp(self):
+        self.h = base_tests.FetchContextStub("run_fetch")
+        self.h.setUp()
+        self.addCleanup(shutil.rmtree, self.h.tmp, True)
+        self.run_fetch = self.h.run_fetch
+
+    def pr_with_changed(self, n):
+        moved = json.loads(base_tests.PR_JSON)
+        moved["changed_files"] = n
+        return {"STUB_PR_JSON": json.dumps(moved)}
+
+    def test_a_file_without_patch_has_one_no_patch_row_and_a_null_diff(self):
+        files = [file_row("a.py"), file_row("img.png", patch=None), file_row("lock/uv.lock", patch=None)]
+        for f in files:
+            if f["patch"] is None:
+                del f["patch"]
+        r, out = self.run_fetch(files, extra_env=self.pr_with_changed(3))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rows = [ln.split("\t") for ln in (out / "skipped.tsv").read_text().splitlines()]
+        self.assertEqual(sorted(x[0] for x in rows), ["img.png", "lock/uv.lock"])   # one row each, the glob row is not doubled
+        by = {x[0]: x[1] for x in rows}
+        self.assertTrue(by["img.png"].startswith("no-patch: "), by)
+        self.assertTrue(by["lock/uv.lock"].startswith("glob: "), by)
+        b = json.loads((out / "bundle.json").read_text())
+        diffs = {f["filename"]: f["diff"] for f in b["files"]}
+        self.assertEqual(diffs, {"a.py": "diffs/a.py.patch", "img.png": None, "lock/uv.lock": None})
+        self.assertFalse((out / "diffs" / "img.png.patch").exists())
+        self.assertEqual(sorted(u["path"] for u in b["coverage"]["unreadable"]), ["img.png", "lock/uv.lock"])
+        self.assertEqual(json.loads((out / "manifest.json").read_text())["coverage"], b["coverage"])
+        self.assertEqual(b["bundle"]["skipped"], 2)
+        self.assertIn("no-patch 1", r.stdout)
+        self.assertIn("unreadable: 2 (img.png, lock/uv.lock)", r.stdout)
+
+    def stub_blobs(self):
+        """A stub gh whose blobs for `same*` paths are identical on both sides and for `empty*` paths are empty."""
+        gh = self.h.tmp / "bin" / "gh"
+        gh.write_text(gh.read_text().replace(
+            "      *gone*)", "      */same*|same*) printf 'same-bytes'; exit 0 ;;\n      */empty*|empty*) exit 0 ;;\n      *differ*) printf 'bytes-at-%s' \"${path##*ref=}\"; exit 0 ;;\n      *gone*)", 1))
+
+    @staticmethod
+    def nopatch(name, status, changes=0, previous=None):
+        r = {"filename": name, "status": status, "changes": changes, "additions": changes, "deletions": 0}
+        if previous:
+            r["previous_filename"] = previous
+        return r
+
+    def test_no_content_files_are_not_unreadable_and_a_changed_or_binary_one_is(self):
+        self.stub_blobs()
+        files = [self.nopatch("same_new.py", "renamed", previous="same_old.py"),   # pure rename: identical copies
+                 self.nopatch("same_run.sh", "modified"),                           # mode-only change
+                 self.nopatch("empty__init__.py", "added"),                         # empty added file
+                 self.nopatch("empty_gone.py", "removed"),                          # empty removed file
+                 self.nopatch("logo.png", "added"),                                 # binary: non-empty blob, no changed lines
+                 self.nopatch("differ_data.bin", "modified"),                      # binary changed: copies differ
+                 self.nopatch("renamed_bin", "renamed", previous="old_bin"),        # rename whose copies differ
+                 self.nopatch("big.json", "modified", changes=500),                 # patch too large for the API
+                 file_row("with_patch.py")]
+        r, out = self.run_fetch(files, extra_env=self.pr_with_changed(len(files)))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        cov = json.loads((out / "bundle.json").read_text())["coverage"]
+        self.assertEqual(sorted(u["path"] for u in cov["unreadable"]), ["big.json", "differ_data.bin", "logo.png", "renamed_bin"])
+        self.assertEqual(sorted(u["path"] for u in cov["no_content"]),
+                         ["empty__init__.py", "empty_gone.py", "same_new.py", "same_run.sh"])
+        tsv = {ln.split("\t")[0]: ln.split("\t")[1] for ln in (out / "skipped.tsv").read_text().splitlines()}
+        self.assertEqual(sorted(tsv), ["big.json", "differ_data.bin", "logo.png", "renamed_bin"])   # no row for a no-content file
+        self.assertTrue(all(v.startswith("no-patch: ") for v in tsv.values()), tsv)
+        self.assertEqual(json.loads((out / "manifest.json").read_text())["coverage"], cov)
+
+    def test_a_deleted_or_added_file_with_a_patch_and_a_skipped_one_with_a_patch_are_not_unreadable(self):
+        files = [file_row("gone_for_good.py", status="removed", patch="@@ -1 +0,0 @@\n-a"),
+                 file_row("fresh.py", status="added", patch="@@ -0,0 +1 @@\n+a"),
+                 file_row("package-lock.json"),
+                 file_row("pyproject.toml")]
+        r, out = self.run_fetch(files, extra_env=self.pr_with_changed(4))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        cov = json.loads((out / "bundle.json").read_text())["coverage"]
+        self.assertEqual((cov["unreadable"], cov["no_content"], cov["files_complete"]), ([], [], True))
+        tsv = (out / "skipped.tsv").read_text()
+        self.assertIn("package-lock.json\tglob:", tsv)   # a glob row with a patch: skipped, still readable from diffs/
+        self.assertEqual(json.loads((out / "bundle.json").read_text())["files"][2]["diff"], "diffs/package-lock.json.patch")
+
+    def test_a_size_skipped_file_with_a_patch_stays_readable(self):
+        r, out = self.run_fetch([file_row("huge.yaml", changes=9000)], extra_env=self.pr_with_changed(1))
+        cov = json.loads((out / "bundle.json").read_text())["coverage"]
+        self.assertEqual(cov["unreadable"], [])
+        self.assertIn("size: ", (out / "skipped.tsv").read_text())
+
+    def test_a_list_at_the_files_api_cap_is_never_complete(self):
+        files = [self.nopatch(f"f{i}", "added") for i in range(3000)]   # no patch: the per-patch loop of the script is the slow part
+        listed = self.h.tmp / "files-3000.json"   # too long for one env value: the stub reads the list from a file
+        listed.write_text(json.dumps(files))
+        gh = self.h.tmp / "bin" / "gh"
+        gh.write_text(gh.read_text().replace("""printf '%s\\n' "$STUB_FILES_JSON";""", f"cat '{listed}';", 1))
+        r, out = self.run_fetch([], extra_env=self.pr_with_changed(3000))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        cov = json.loads((out / "bundle.json").read_text())["coverage"]
+        self.assertEqual((cov["files_listed"], cov["files_complete"]), (3000, False))
+        self.assertIn("INCOMPLETE", r.stdout)
+
+    def test_a_big_file_without_patch_keeps_its_size_row_only_and_stays_unreadable(self):
+        big = file_row("huge.yaml", changes=9000)
+        del big["patch"]
+        r, out = self.run_fetch([big, file_row("a.py")], extra_env=self.pr_with_changed(2))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rows = [ln.split("\t") for ln in (out / "skipped.tsv").read_text().splitlines()]
+        self.assertEqual([x[0] for x in rows], ["huge.yaml"])
+        self.assertTrue(rows[0][1].startswith("size: "), rows)
+        cov = json.loads((out / "bundle.json").read_text())["coverage"]
+        self.assertEqual([u["path"] for u in cov["unreadable"]], ["huge.yaml"])
+
+    def test_more_changed_files_than_listed_is_files_complete_false_and_said_in_the_summary(self):
+        r, out = self.run_fetch([file_row("a.py"), file_row("b.py"), file_row("c.py")], extra_env=self.pr_with_changed(3500))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        cov = json.loads((out / "bundle.json").read_text())["coverage"]
+        self.assertEqual((cov["files_listed"], cov["changed_files"], cov["files_complete"], cov["unlisted"]), (3, 3500, False, 3497))
+        self.assertIn("INCOMPLETE", r.stdout)
+        self.assertIn("3 of 3500", r.stdout)
+
+    def test_a_full_list_is_complete_and_has_nothing_unreadable(self):
+        r, out = self.run_fetch([file_row("a.py")], extra_env=self.pr_with_changed(1))
+        cov = json.loads((out / "bundle.json").read_text())["coverage"]
+        self.assertTrue(cov["files_complete"])
+        self.assertEqual(cov["unreadable"], [])
+        self.assertNotIn("INCOMPLETE", r.stdout)
+
+    def test_an_unknown_changed_files_count_is_never_complete(self):
+        moved = json.loads(base_tests.PR_JSON)
+        del moved["changed_files"]
+        r, out = self.run_fetch([file_row("a.py")], extra_env={"STUB_PR_JSON": json.dumps(moved)})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(json.loads((out / "bundle.json").read_text())["coverage"]["files_complete"])
+
+
 class OrphanSweep(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="kit-orphan-sweep."))
