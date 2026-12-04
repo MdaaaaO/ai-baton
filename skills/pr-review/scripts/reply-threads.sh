@@ -23,7 +23,8 @@
 # Replies inside existing review threads (GraphQL). `resolve:true` is honoured ONLY for threads whose
 # root comment is ours AND whose last comment is by us or the PR author — never resolve a thread that waits
 # on a named third party (WORKSPACE.md § Rules). Thread state is cursor-paginated; the `replied` ledger row is
-# written only when at least one reply actually landed. Bodies get the same outbound lint as reviews (outbound_lint.py).
+# written only when at least one reply actually landed. Bodies get the same outbound lint as reviews (outbound_lint.py),
+# with the same one exemption: a path the PR changes (files.json beside --request, pinned by manifest.json to this head).
 set -uo pipefail
 KIT="$(cd "$(dirname "$0")/../../.." && pwd)"
 # shellcheck source=../../_lib/portable.sh
@@ -53,11 +54,25 @@ o=${repo%/*}; r=${repo#*/}
 # the outbound lint (context-db/bin/outbound_lint.py, the same one submit-review.sh calls) — before any gh read:
 # local paths, secret shapes, attribution lines and bare tracker keys, each reply body labelled replies[i]. reply-threads.sh appends no footer.
 items=$(jq -c '[.replies | to_entries[] | {label: "replies[\(.key)]", text: .value.body}]' "$req")
+# As submit-review.sh does it: a path the PR changes under .claude/, .context/ or .worktrees/ is exempt, read from
+# the bundle's files.json beside --request when its manifest.json names this repo, PR and --head; else none is.
+lint_files=""; rdir=$(dirname "$req")
+if [ -f "$rdir/files.json" ]; then
+  if jq -e --arg r "$repo" --arg n "$pr" --arg h "$head" '.repo == $r and (.pr|tostring) == $n and .head == $h' "$rdir/manifest.json" >/dev/null 2>&1; then
+    lint_files="$rdir/files.json"
+  else echo "note: the files.json beside the replies is not this PR's at ${head:0:9} (its manifest.json says otherwise or is missing): no changed path is exempt from the lint" >&2
+  fi
+fi
 lerr=$(mktemp)
-lout=$(printf '%s' "$items" | python3 "$KIT/context-db/bin/outbound_lint.py" - --surface reply --items 2>"$lerr"); lrc=$?
-# every hit is a block on this surface: only exit 0 with an empty stderr passes. Exit 2 with hit lines and an empty
-# stderr is a refusal; anything else (stderr text, exit 3, Python's own exit 2 with no hit line) did not check.
-if [ $lrc -eq 0 ] && [ ! -s "$lerr" ]; then :
+if [ -n "$lint_files" ]; then
+  lout=$(printf '%s' "$items" | python3 "$KIT/context-db/bin/outbound_lint.py" - --surface reply --items --pr-files "$lint_files" 2>"$lerr"); lrc=$?
+else
+  lout=$(printf '%s' "$items" | python3 "$KIT/context-db/bin/outbound_lint.py" - --surface reply --items 2>"$lerr"); lrc=$?
+fi
+# exit 0 with an empty stderr passes (its stdout holds only `exempt` lines, shown as a note); exit 2 with hit lines and
+# an empty stderr is a refusal; anything else (stderr text, exit 3, Python's own exit 2 with no hit line) did not check.
+if [ $lrc -eq 0 ] && [ ! -s "$lerr" ]; then
+  [ -z "$lout" ] || { echo "note: the outbound lint let these through as paths this PR changes (files.json at ${head:0:9}):"; printf '%s\n' "$lout"; } >&2
 elif [ $lrc -eq 2 ] && [ -n "$lout" ] && [ ! -s "$lerr" ]; then
   { echo "error: the outbound lint refused the replies (one line per hit: class, rule, item, line, matched text; a secret by its kind only) — link the PR/ticket or inline the evidence instead, and drop any secret or attribution line:"
     printf '%s\n' "$lout"; } >&2; rm -f "$lerr"; exit 2

@@ -1321,7 +1321,7 @@ Stdlib only.
 ```text
 usage: outbound_lint.py [-h]
                         --surface {review,reply,pr,comment,chat,doc-comment,report}
-                        [--items] [--json]
+                        [--items] [--json] [--pr-files FILES_JSON]
                         file
 
 outbound_lint.py — one lint for every text that leaves the workspace (a review, a thread reply, a PR body, a
@@ -1342,6 +1342,14 @@ Rules, one list each, so every posting path and every after-the-fact finder read
 Classes: `secret` and `attribution` are `block` on every surface; `local-path` and `tracker-key` are `block` on
 `review` and `reply` and `warn` elsewhere; the chat rules are `warn`.
 
+The one exemption on `review` and `reply` (owner decision 2026-12-03: these two surfaces only, never the
+hook): with `--pr-files <files.json>` (the PR's file list at the reviewed head, GitHub's `pulls/<n>/files` shape),
+a `.claude/`, `.context/` or `.worktrees/` hit passes as `exempt` when the whole path it sits in (cut at whitespace,
+a quote, a backtick, a bracket, `,;|*`; then a trailing `.,!?:`, `:<line>[-<line>]` or `#L<n>[-L<n>]` dropped) is a
+`filename` of that list, or a directory (ending in `/`) one starts with. Exact and case-sensitive: `./x`, `../x`, an
+absolute or URL form, a longer or shorter name, other case and a `previous_filename` stay refused, and so does
+every other shape (a home dir, `/tmp/`, `~/`). `PATH_SHAPES` is unchanged.
+
 Posts from a tool call (the PreToolUse hook, `ctx_adapter.py hook pre-tool-use`, and `session_retro.py`):
   `extract(tool_name, tool_input, cwd)` returns the post a call makes — `gh pr|issue create|comment|edit|review`,
   `gh pr|issue close|reopen --comment`, `gh pr merge` (its subject and body), `gh release create|edit --notes`,
@@ -1359,11 +1367,15 @@ Posts from a tool call (the PreToolUse hook, `ctx_adapter.py hook pre-tool-use`,
 
 Usage:
   outbound_lint.py <file | -> --surface review|reply|pr|comment|chat|doc-comment|report [--items] [--json]
+                   [--pr-files <files.json>]
       One line per hit on stdout: `<class> <rule> [<item>] line <n>: <matched text>` (a secret prints its kind).
       `--items`: the input is a JSON array of `{"label": "…", "text": "…"}` objects (or plain strings, labelled
       by their index); each hit names its item. `--json`: one JSON array of hit objects instead.
+      `--pr-files <files.json>` (review and reply only; any other surface is a bad flag): the exemption above;
+      each exempt path prints as `exempt local-path [<item>] line <n>: <path>` and leaves the exit as it was.
       Exit 0 clean, 1 only `warn` hits, 2 a `block` hit, 3 not checked (unreadable input, a bad flag, an
-      unreadable env store, a `tracker.key_regex` that does not compile cleanly, a POSIX class included).
+      unreadable env store, a `tracker.key_regex` that does not compile cleanly, a POSIX class included, a
+      `--pr-files` that is unreadable or not a JSON array of `{filename}` objects or strings).
       Nothing goes to stderr unless the exit is 3, so a caller treats any stderr as "not checked".
       A home shape inside a URL (`https://host/home/x`) is exempt: a web path, not a local one.
 Stdlib only.
@@ -1377,6 +1389,10 @@ options:
   --items               the input is a JSON array of {label, text} (or
                         strings)
   --json                print the hits as one JSON array
+  --pr-files FILES_JSON
+                        the PR's file list: a path it changes under .claude/,
+                        .context/ or .worktrees/ is exempt (review and reply
+                        only)
 ```
 
 ## `gen_eval_rules.py`

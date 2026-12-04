@@ -381,5 +381,78 @@ class Extract(unittest.TestCase):
         self.assertIsNone(ol.extract("Read", {"file_path": "x"}))
 
 
+class PrFilesExemption(unittest.TestCase):
+    """`--pr-files` exempts a `.claude/`, `.context/` or `.worktrees/` path the PR itself changes, on `review`
+    and `reply` only; the hook (`check_post`) never passes it, and every other shape, form and surface is as before."""
+
+    OWN = "." + "claude" + SL + "settings.json"  # assembled: no path-shaped literal in the source
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kit-prfiles-test."))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.files = self.tmp / "files.json"
+        self.files.write_text(json.dumps([{"filename": self.OWN}, {"filename": "a.py",
+                                           "previous_filename": "." + "context" + SL + "old.md"}]))
+
+    def lint(self, text, pr_paths=frozenset(), surface="review"):
+        return [(h["cls"], h["match"]) for h in ol.lint_text(text, surface, None, pr_paths or None)]
+
+    def test_dw1_a_changed_claude_path_passes_with_files_json_and_exits_2_without(self):
+        text = f"`{self.OWN}` turns the hook off"
+        r = run_lint(text, "--surface", "review", "--pr-files", str(self.files))
+        self.assertEqual((r.returncode, r.stderr), (0, ""), r.stdout)
+        self.assertEqual(r.stdout, f"exempt local-path line 1: {self.OWN}\n")
+        r = run_lint(text, "--surface", "review")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("block local-path line 1: ." + "claude" + SL, r.stdout)
+
+    def test_dw2_an_absolute_home_path_still_exits_2_with_that_files_json(self):
+        for text in (SL + "home" + SL + "someone" + SL + self.OWN, f"`{SL}Users{SL}x{SL}proj{SL}a.py` and {self.OWN}"):
+            with self.subTest(text=text):
+                r = run_lint(text, "--surface", "reply", "--pr-files", str(self.files))
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("block local-path line 1: " + SL, r.stdout)
+
+    def test_look_alikes_stay_refused(self):
+        dot = "." + "claude" + SL
+        for text in ("./" + self.OWN, "../" + self.OWN, "." + self.OWN, self.OWN + ".bak", self.OWN[:-1],
+                     "x/" + self.OWN, dot + "other.json", "~" + SL + self.OWN,
+                     "https:" + SL * 2 + "github.com/o/r/blob/" + HEAD + SL + self.OWN,
+                     "." + "context" + SL + "old.md",  # only a previous_filename: refused
+                     "." + "Context" + SL + "x", "scratch" + "pad/" + self.OWN):
+            with self.subTest(text=text):
+                verdicts = self.lint(f"see {text} here", frozenset({self.OWN, "a.py"}))
+                self.assertIn("block", [c for c, _ in verdicts], verdicts)
+
+    def test_the_forms_that_pass_name_the_changed_path(self):
+        dot = "." + "claude" + SL
+        for text, own in ((f"({self.OWN}:12).", self.OWN), (f"{self.OWN}#L3-L5", self.OWN),
+                          (f"[{self.OWN}](#x)", self.OWN), (f"the `{dot}` dir", dot), (f"'{self.OWN}',", self.OWN)):
+            with self.subTest(text=text):
+                self.assertEqual(self.lint(text, frozenset({self.OWN})), [("exempt", own)])
+
+    def test_no_files_and_an_unrelated_list_change_nothing_on_every_path_case(self):
+        unrelated = frozenset({"src" + SL + "x.py", "README.md"})
+        for text, _ in PATH_CASES + [(self.OWN, True)]:
+            with self.subTest(text=text):
+                before = ol.lint_text(text, "review")
+                self.assertEqual(ol.lint_text(text, "review", None, None), before)
+                self.assertEqual(ol.lint_text(text, "review", None, unrelated), before)
+
+    def test_the_hook_path_and_the_other_surfaces_take_no_exemption(self):
+        for surface in ("pr", "comment", "chat", "doc-comment", "report"):
+            with self.subTest(surface=surface):
+                with self.assertRaises(ValueError):
+                    ol.lint_text(self.OWN, surface, None, frozenset({self.OWN}))
+        r = run_lint(self.OWN, "--surface", "comment", "--pr-files", str(self.files))
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        (self.tmp / "files.json").write_text("{}")
+        r = run_lint(self.OWN, "--surface", "review", "--pr-files", str(self.files))
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)  # a list it cannot read is not checked, never a pass
+        post = ol.extract("Bash", {"command": f"gh pr comment 1 --body 'see {self.OWN}'"}, str(self.tmp))
+        verdict = ol.check_post(post, tracker=False)
+        self.assertIn(f"local-path in the body line 1: .{'claude'}{SL}", " ".join(verdict["warn"]))
+
+
 if __name__ == "__main__":
     unittest.main()
