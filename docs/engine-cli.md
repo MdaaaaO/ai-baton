@@ -1321,7 +1321,7 @@ Stdlib only.
 ```text
 usage: outbound_lint.py [-h]
                         --surface {review,reply,pr,comment,chat,doc-comment,report}
-                        [--items] [--json]
+                        [--items] [--json] [--pr-files FILES_JSON]
                         file
 
 outbound_lint.py — one lint for every text that leaves the workspace (a review, a thread reply, a PR body, a
@@ -1342,6 +1342,26 @@ Rules, one list each, so every posting path and every after-the-fact finder read
 Classes: `secret` and `attribution` are `block` on every surface; `local-path` and `tracker-key` are `block` on
 `review` and `reply` and `warn` elsewhere; the chat rules are `warn`.
 
+The one exemption on `review` and `reply` (owner decision 2026-12-03: these two surfaces only, never the
+hook; this paragraph is the rule's one home): with `--pr-files <files.json>` (the PR's file list at the reviewed
+head, GitHub's `pulls/<n>/files` shape), a `.claude/`, `.context/` or `.worktrees/` hit passes as `exempt` only
+when it names a FILE the PR changes, read as GitHub renders the text:
+  1. the token: from the hit out to whitespace, a quote, a backtick, a bracket, `<>{}`, `,;|*`;
+  2. it, or it less a trailing `.,!?:` run and then a `:<line>[-<line>]` or `#L<n>[-L<n>]`, equals a `filename` of
+     the list, exactly and case-sensitively (a directory such as `.claude/` alone is never a filename: refused);
+  3. the rendered edges are clean. Backtick and `*` vanish when Markdown renders, so they are looked through: left
+     of the token only a run of `` ` `` `*` `([{"'` may stand, after the line start or a space or tab; right of the
+     name only the line suffix, then a run of `` ` `` `*` `.,!?:;` `)]}"'` and `](<target>)` (a link's target, linted
+     as its own hits), then a space, a tab or the line end. Anything else at an edge (a word or path character, `_`,
+     `~`, `/`, `-`, `:` before it, `<` of an HTML tag, `&` of an entity, `\`, a zero-width or other character) is
+     doubtful and refused: `_` and `~` are file-name characters inside a token and never looked through at an edge;
+  4. a text holding a line break other than `\n` or `\r` (`\v`, `\f`, `\x1c`-`\x1e`, `\x85`, U+2028, U+2029) exempts
+     nothing: those split the lint's lines but not the rendered paragraph.
+So `./x`, `../x`, an absolute or URL form, a longer or shorter name, another case, a `previous_filename`, a name
+split by a marker (``.claude/`x` ``, `.claude/x*.y*`) and every other shape (a home dir, `/tmp/`, `~/`) stay
+refused. `PATH_SHAPES` is unchanged. The posting scripts check every exempt path against GitHub's live file list
+before anything posts (`submit-review.sh`, `reply-threads.sh`).
+
 Posts from a tool call (the PreToolUse hook, `ctx_adapter.py hook pre-tool-use`, and `session_retro.py`):
   `extract(tool_name, tool_input, cwd)` returns the post a call makes — `gh pr|issue create|comment|edit|review`,
   `gh pr|issue close|reopen --comment`, `gh pr merge` (its subject and body), `gh release create|edit --notes`,
@@ -1359,11 +1379,15 @@ Posts from a tool call (the PreToolUse hook, `ctx_adapter.py hook pre-tool-use`,
 
 Usage:
   outbound_lint.py <file | -> --surface review|reply|pr|comment|chat|doc-comment|report [--items] [--json]
+                   [--pr-files <files.json>]
       One line per hit on stdout: `<class> <rule> [<item>] line <n>: <matched text>` (a secret prints its kind).
       `--items`: the input is a JSON array of `{"label": "…", "text": "…"}` objects (or plain strings, labelled
       by their index); each hit names its item. `--json`: one JSON array of hit objects instead.
+      `--pr-files <files.json>` (review and reply only; any other surface is a bad flag): the exemption above;
+      each exempt path prints as `exempt local-path [<item>] line <n>: <path>` and leaves the exit as it was.
       Exit 0 clean, 1 only `warn` hits, 2 a `block` hit, 3 not checked (unreadable input, a bad flag, an
-      unreadable env store, a `tracker.key_regex` that does not compile cleanly, a POSIX class included).
+      unreadable env store, a `tracker.key_regex` that does not compile cleanly, a POSIX class included, a
+      `--pr-files` that is unreadable or not a JSON array of `{filename}` objects or strings).
       Nothing goes to stderr unless the exit is 3, so a caller treats any stderr as "not checked".
       A home shape inside a URL (`https://host/home/x`) is exempt: a web path, not a local one.
 Stdlib only.
@@ -1377,6 +1401,10 @@ options:
   --items               the input is a JSON array of {label, text} (or
                         strings)
   --json                print the hits as one JSON array
+  --pr-files FILES_JSON
+                        the PR's file list: a file it changes under .claude/,
+                        .context/ or .worktrees/ is exempt (review and reply
+                        only)
 ```
 
 ## `gen_eval_rules.py`

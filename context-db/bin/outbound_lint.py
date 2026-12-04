@@ -17,6 +17,26 @@ Rules, one list each, so every posting path and every after-the-fact finder read
 Classes: `secret` and `attribution` are `block` on every surface; `local-path` and `tracker-key` are `block` on
 `review` and `reply` and `warn` elsewhere; the chat rules are `warn`.
 
+The one exemption on `review` and `reply` (owner decision 2026-12-03: these two surfaces only, never the
+hook; this paragraph is the rule's one home): with `--pr-files <files.json>` (the PR's file list at the reviewed
+head, GitHub's `pulls/<n>/files` shape), a `.claude/`, `.context/` or `.worktrees/` hit passes as `exempt` only
+when it names a FILE the PR changes, read as GitHub renders the text:
+  1. the token: from the hit out to whitespace, a quote, a backtick, a bracket, `<>{}`, `,;|*`;
+  2. it, or it less a trailing `.,!?:` run and then a `:<line>[-<line>]` or `#L<n>[-L<n>]`, equals a `filename` of
+     the list, exactly and case-sensitively (a directory such as `.claude/` alone is never a filename: refused);
+  3. the rendered edges are clean. Backtick and `*` vanish when Markdown renders, so they are looked through: left
+     of the token only a run of `` ` `` `*` `([{"'` may stand, after the line start or a space or tab; right of the
+     name only the line suffix, then a run of `` ` `` `*` `.,!?:;` `)]}"'` and `](<target>)` (a link's target, linted
+     as its own hits), then a space, a tab or the line end. Anything else at an edge (a word or path character, `_`,
+     `~`, `/`, `-`, `:` before it, `<` of an HTML tag, `&` of an entity, `\\`, a zero-width or other character) is
+     doubtful and refused: `_` and `~` are file-name characters inside a token and never looked through at an edge;
+  4. a text holding a line break other than `\\n` or `\\r` (`\\v`, `\\f`, `\\x1c`-`\\x1e`, `\\x85`, U+2028, U+2029) exempts
+     nothing: those split the lint's lines but not the rendered paragraph.
+So `./x`, `../x`, an absolute or URL form, a longer or shorter name, another case, a `previous_filename`, a name
+split by a marker (``.claude/`x` ``, `.claude/x*.y*`) and every other shape (a home dir, `/tmp/`, `~/`) stay
+refused. `PATH_SHAPES` is unchanged. The posting scripts check every exempt path against GitHub's live file list
+before anything posts (`submit-review.sh`, `reply-threads.sh`).
+
 Posts from a tool call (the PreToolUse hook, `ctx_adapter.py hook pre-tool-use`, and `session_retro.py`):
   `extract(tool_name, tool_input, cwd)` returns the post a call makes — `gh pr|issue create|comment|edit|review`,
   `gh pr|issue close|reopen --comment`, `gh pr merge` (its subject and body), `gh release create|edit --notes`,
@@ -34,11 +54,15 @@ Posts from a tool call (the PreToolUse hook, `ctx_adapter.py hook pre-tool-use`,
 
 Usage:
   outbound_lint.py <file | -> --surface review|reply|pr|comment|chat|doc-comment|report [--items] [--json]
+                   [--pr-files <files.json>]
       One line per hit on stdout: `<class> <rule> [<item>] line <n>: <matched text>` (a secret prints its kind).
       `--items`: the input is a JSON array of `{"label": "…", "text": "…"}` objects (or plain strings, labelled
       by their index); each hit names its item. `--json`: one JSON array of hit objects instead.
+      `--pr-files <files.json>` (review and reply only; any other surface is a bad flag): the exemption above;
+      each exempt path prints as `exempt local-path [<item>] line <n>: <path>` and leaves the exit as it was.
       Exit 0 clean, 1 only `warn` hits, 2 a `block` hit, 3 not checked (unreadable input, a bad flag, an
-      unreadable env store, a `tracker.key_regex` that does not compile cleanly, a POSIX class included).
+      unreadable env store, a `tracker.key_regex` that does not compile cleanly, a POSIX class included, a
+      `--pr-files` that is unreadable or not a JSON array of `{filename}` objects or strings).
       Nothing goes to stderr unless the exit is 3, so a caller treats any stderr as "not checked".
       A home shape inside a URL (`https://host/home/x`) is exempt: a web path, not a local one.
 Stdlib only.
@@ -85,6 +109,18 @@ PATH_SHAPES: list[tuple[str, str]] = [
     (r"(?<![\w/])~/", "a home dir"),
 ]
 PATH_RE = re.compile("|".join(f"(?:{rx})" for rx, _ in PATH_SHAPES))
+# The directory shapes a repo can track itself, the only ones `--pr-files` can exempt (see the module doc).
+# `changed_path_at` exempts a hit only when `REPO_DIR_RE.fullmatch` holds for the hit's own text, so a hit of any
+# other shape (`scratchpad`, `/tmp/`, a home dir) is never exempt, even when its token equals a listed filename.
+REPO_DIR_KINDS = ("the workspace store", "a worktree dir", "a .claude dir")
+REPO_DIR_RE = re.compile("|".join(f"(?:{rx})" for rx, what in PATH_SHAPES if what in REPO_DIR_KINDS))
+_PATH_STOP = frozenset(" \t\r\n`'\"()[]<>{},;|*")  # what ends the path a hit sits in
+_LINE_SUFFIX_RE = re.compile(r"(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)$")  # `:12`, `:12-14`, `#L12`, `#L12-L14`
+# The rendered edges (module doc, rule 3): what may stand left of the token, and right of the name.
+_LEFT_EDGE_RE = re.compile(r"(?:^|[ \t])[`*(\[{\"']*$")
+_RIGHT_EDGE_RE = re.compile(r"(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?(?:\]\([^()\s]*\)|[`*.,!?:;)\]}\"'])*(?:[ \t]|$)")
+# The line breaks `str.splitlines` cuts at that Markdown does not (module doc, rule 4).
+_ODD_BREAK_RE = re.compile("[\v\f\x1c\x1d\x1e\x85  ]")
 URL_RE = re.compile(r"https?://[^\s<>()\[\]\"'`,]+", re.I)  # a web URL, cut at a link or list delimiter
 SECRET_RES = [(re.compile(rx), what) for rx, what in SECRET_SHAPES]
 
@@ -132,16 +168,50 @@ def tracker_rule() -> tuple[re.Pattern, str] | None:
         raise NotChecked(f"tracker.key_regex unreadable: does not compile cleanly in Python re ({e})") from None
 
 
-def path_hits(line: str) -> list[str]:
+def _path_matches(line: str) -> list[re.Match]:
     """Every local-path match in one line, minus a home shape wholly inside a web URL (the one exemption, see
     PATH_SHAPES): a match that runs past the URL (`(https://e.com)/home/<user>`) is still a hit."""
     urls = [m.span() for m in URL_RE.finditer(line)]
-    out = []
-    for m in PATH_RE.finditer(line):
-        if m.group("home") and any(a <= m.start() and m.end() <= b for a, b in urls):
-            continue
-        out.append(m.group(0))
-    return out
+    return [m for m in PATH_RE.finditer(line)
+            if not (m.group("home") and any(a <= m.start() and m.end() <= b for a, b in urls))]
+
+
+def path_hits(line: str) -> list[str]:
+    """The text of every `_path_matches` hit in one line."""
+    return [m.group(0) for m in _path_matches(line)]
+
+
+def pr_path_set(data) -> frozenset[str]:
+    """The changed paths of a `--pr-files` list: each entry's `filename` (an object, GitHub's shape) or the entry
+    itself (a string); `previous_filename` is never read. Anything else raises NotChecked: never a silent default."""
+    if not isinstance(data, list):
+        raise NotChecked("--pr-files is not a JSON array")
+    out = set()
+    for i, it in enumerate(data):
+        name = it.get("filename") if isinstance(it, dict) else it
+        if not isinstance(name, str) or not name:
+            raise NotChecked(f"--pr-files entry {i} has no filename string")
+        out.add(name)
+    return frozenset(out)
+
+
+def changed_path_at(line: str, m: re.Match, pr_paths: frozenset[str]) -> str | None:
+    """The file a `REPO_DIR_RE` hit sits in when it is one the PR changes, standing alone in the rendered text
+    (the module doc's rules 1-3), else None."""
+    if not pr_paths or not REPO_DIR_RE.fullmatch(m.group(0)):
+        return None
+    a, b = m.start(), m.end()
+    while a > 0 and line[a - 1] not in _PATH_STOP:
+        a -= 1
+    while b < len(line) and line[b] not in _PATH_STOP:
+        b += 1
+    if not _LEFT_EDGE_RE.search(line[:a]):
+        return None
+    tok = line[a:b]
+    for cand in dict.fromkeys((tok, tok.rstrip(".,!?:"), _LINE_SUFFIX_RE.sub("", tok.rstrip(".,!?:")))):
+        if cand in pr_paths and _RIGHT_EDGE_RE.match(line, a + len(cand)):
+            return cand
+    return None
 
 
 def path_hit(text: str) -> str | None:
@@ -160,10 +230,17 @@ def redact(text: str) -> str:
     return text
 
 
-def lint_text(text: str, surface: str, tracker: tuple[re.Pattern, str] | None = None) -> list[dict]:
+def lint_text(text: str, surface: str, tracker: tuple[re.Pattern, str] | None = None,
+              pr_paths: frozenset[str] | None = None) -> list[dict]:
     """Every hit in one text: {rule, cls, line, match}. A secret's `match` is its kind, and every other match has
-    its secret shapes replaced by their kind, so no hit carries a token."""
+    its secret shapes replaced by their kind, so no hit carries a token. `pr_paths` (the PR's changed paths) turns
+    a hit on a path the PR changes into cls `exempt`, on `review` and `reply` only (ValueError elsewhere); None,
+    the default and what the hook passes, exempts nothing."""
     strict = surface in STRICT_SURFACES
+    if pr_paths is not None and not strict:
+        raise ValueError(f"pr_paths exempts on review and reply only, not on {surface}")
+    if pr_paths and _ODD_BREAK_RE.search(text):
+        pr_paths = frozenset()  # rule 4: a break the renderer does not see could join two lint lines into one path
     hits: list[dict] = []
     fenced = False
 
@@ -176,8 +253,12 @@ def lint_text(text: str, surface: str, tracker: tuple[re.Pattern, str] | None = 
                 add("secret", "block", n, what)
         for m in ATTRIBUTION_RE.finditer(line):
             add("attribution", "block", n, m.group(0))
-        for m in path_hits(line):
-            add("local-path", "block" if strict else "warn", n, m)
+        for m in _path_matches(line):
+            own = changed_path_at(line, m, pr_paths) if pr_paths else None
+            if own is not None:
+                add("local-path", "exempt", n, own)
+            else:
+                add("local-path", "block" if strict else "warn", n, m.group(0))
         if tracker:
             for m in tracker[0].finditer(LINK_RE.sub("", line)):
                 add("tracker-key", "block" if strict else "warn", n,
@@ -975,8 +1056,21 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--surface", required=True, choices=SURFACES)
     ap.add_argument("--items", action="store_true", help="the input is a JSON array of {label, text} (or strings)")
     ap.add_argument("--json", action="store_true", help="print the hits as one JSON array")
+    ap.add_argument("--pr-files", metavar="FILES_JSON",
+                    help="the PR's file list: a file it changes under .claude/, .context/ or .worktrees/ is exempt "
+                         "(review and reply only)")
     args = ap.parse_args(argv)
+    if args.pr_files is not None and args.surface not in STRICT_SURFACES:
+        ap.error(f"--pr-files is for --surface review or reply only, not {args.surface}")
+    if args.pr_files == "":
+        ap.error("--pr-files needs a file")
     try:
+        pr_paths = None
+        if args.pr_files is not None:
+            try:
+                pr_paths = pr_path_set(json.loads(Path(args.pr_files).read_text(encoding="utf-8")))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+                raise NotChecked(f"cannot read --pr-files {args.pr_files}: {e}") from None
         try:
             raw = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as e:
@@ -985,7 +1079,7 @@ def main(argv: list[str]) -> int:
         tracker = tracker_rule()
         hits: list[dict] = []
         for label, text in items:
-            for h in lint_text(text, args.surface, tracker):
+            for h in lint_text(text, args.surface, tracker, pr_paths):
                 hits.append({**h, "item": label} if label else h)
     except NotChecked as e:
         print(f"outbound_lint.py: not checked — {e}", file=sys.stderr)
@@ -998,7 +1092,7 @@ def main(argv: list[str]) -> int:
             print(f"{h['cls']} {h['rule']} {where}line {h['line']}: {h['match']}")
     if any(h["cls"] == "block" for h in hits):
         return 2
-    return 1 if hits else 0
+    return 1 if any(h["cls"] != "exempt" for h in hits) else 0
 
 
 if __name__ == "__main__":

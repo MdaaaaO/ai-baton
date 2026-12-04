@@ -9,21 +9,22 @@
 #   0 done (or preview ok)
 #   1 a reply or a resolve failed: `status: partial` when at least one reply landed (its `replied` row is written, the lock
 #     stays), `status: failed` when none did (no row, the lock is freed); a failed resolve counts in `failed`
-#   2 request refused (shape, lint, a bad --pr, or a plan problem: thread not found/resolved, resolve refused, already replied),
+#   2 request refused (shape, lint or a lint-exempt path not in GitHub's file list, a bad --pr, or a plan problem: thread not found/resolved, resolve refused, already replied),
 #     or the ledger exists and cannot be read (the already-replied check needs it)
 #   3 the head moved: re-fetch the context and re-read the threads; nothing posted
 #   4 --confirm does not match the digest
 #   5 this exact batch was already submitted (the lock stays, so a retry never posts a second copy)
 #   9 posted, ledger write failed: at least one reply landed and ledger-append.sh refused its `replied` row; the run prints
 #     the row and the lock stays (wins over 1)
-#   10 a GitHub read failed (the PR or the thread state): nothing posted
+#   10 a GitHub read failed (the PR, its file list or the thread state): nothing posted
 #          What the caller does: 1 -> a NEW request holding only the threads still missing (a reply that landed with a
 #          failed resolve: resolve it on GitHub, never reply again); 3 -> re-fetch; 10 -> retry later; 9 -> stop every
 #          unattended post, tell the user, append the printed row with ledger-append.sh once the ledger is writable.
 # Replies inside existing review threads (GraphQL). `resolve:true` is honoured ONLY for threads whose
 # root comment is ours AND whose last comment is by us or the PR author — never resolve a thread that waits
 # on a named third party (WORKSPACE.md § Rules). Thread state is cursor-paginated; the `replied` ledger row is
-# written only when at least one reply actually landed. Bodies get the same outbound lint as reviews (outbound_lint.py).
+# written only when at least one reply actually landed. Bodies get the same outbound lint as reviews (outbound_lint.py),
+# with the same one exemption: a file the PR changes, proposed by the bundle and checked against GitHub's live file list.
 set -uo pipefail
 KIT="$(cd "$(dirname "$0")/../../.." && pwd)"
 # shellcheck source=../../_lib/portable.sh
@@ -53,11 +54,27 @@ o=${repo%/*}; r=${repo#*/}
 # the outbound lint (context-db/bin/outbound_lint.py, the same one submit-review.sh calls) — before any gh read:
 # local paths, secret shapes, attribution lines and bare tracker keys, each reply body labelled replies[i]. reply-threads.sh appends no footer.
 items=$(jq -c '[.replies | to_entries[] | {label: "replies[\(.key)]", text: .value.body}]' "$req")
-lerr=$(mktemp)
-lout=$(printf '%s' "$items" | python3 "$KIT/context-db/bin/outbound_lint.py" - --surface reply --items 2>"$lerr"); lrc=$?
-# every hit is a block on this surface: only exit 0 with an empty stderr passes. Exit 2 with hit lines and an empty
-# stderr is a refusal; anything else (stderr text, exit 3, Python's own exit 2 with no hit line) did not check.
-if [ $lrc -eq 0 ] && [ ! -s "$lerr" ]; then :
+# The same one exemption as submit-review.sh (the rule: outbound_lint.py's module doc): a file this PR changes under
+# .claude/, .context/ or .worktrees/. The bundle's files.json beside --request is read only when the plain lint refused
+# on local-path hits alone, and only when neither file is a symlink and manifest.json is one document naming this
+# repo, PR and --head. Each exempted path is checked against GitHub's live file list after the live-head check below.
+lerr=$(mktemp); exempt_paths=""
+run_lint(){ printf '%s' "$items" | python3 "$KIT/context-db/bin/outbound_lint.py" - --surface reply --items "$@" 2>"$lerr"; }
+lout=$(run_lint); lrc=$?
+if [ $lrc -eq 2 ] && [ -n "$lout" ] && [ ! -s "$lerr" ] && ! grep -qv '^block local-path ' <<<"$lout"; then
+  rdir=$(dirname "$req")
+  if [ -f "$rdir/files.json" ] && [ ! -L "$rdir/files.json" ] && [ -f "$rdir/manifest.json" ] && [ ! -L "$rdir/manifest.json" ] \
+     && jq -se --arg r "$repo" --arg n "$pr" --arg h "$head" 'length == 1 and (.[0] | type == "object" and .repo == $r and (.pr|tostring) == $n and .head == $h)' "$rdir/manifest.json" >/dev/null 2>&1; then
+    lout=$(run_lint --pr-files "$rdir/files.json"); lrc=$?
+    [ $lrc -ne 0 ] || exempt_paths=$(sed -n 's/^exempt local-path [^:]*: //p' <<<"$lout")
+  elif [ -e "$rdir/files.json" ] || [ -L "$rdir/files.json" ] || [ -e "$rdir/manifest.json" ] || [ -L "$rdir/manifest.json" ]; then
+    echo "note: no changed path is exempt from the lint: the bundle beside the replies is not this PR's at ${head:0:9} (files.json or manifest.json missing or a symlink, or manifest.json is not one document naming this repo, PR and head)" >&2
+  fi
+fi
+# exit 0 with an empty stderr passes (its stdout holds only `exempt` lines, shown as a note); exit 2 with hit lines and
+# an empty stderr is a refusal; anything else (stderr text, exit 3, Python's own exit 2 with no hit line) did not check.
+if [ $lrc -eq 0 ] && [ ! -s "$lerr" ]; then
+  [ -z "$lout" ] || { echo "note: the outbound lint let these through as files this PR changes (checked against GitHub's file list before anything posts):"; printf '%s\n' "$lout"; } >&2
 elif [ $lrc -eq 2 ] && [ -n "$lout" ] && [ ! -s "$lerr" ]; then
   { echo "error: the outbound lint refused the replies (one line per hit: class, rule, item, line, matched text; a secret by its kind only) — link the PR/ticket or inline the evidence instead, and drop any secret or attribution line:"
     printf '%s\n' "$lout"; } >&2; rm -f "$lerr"; exit 2
@@ -68,6 +85,14 @@ live=$(gh api "repos/$repo/pulls/$pr" 2>/dev/null) && jq -e '.head.sha|type=="st
   || { echo "error: cannot read repos/$repo/pulls/$pr (a GitHub read failed; nothing posted, retry later)" >&2; exit 10; }
 live_head=$(jq -r .head.sha <<<"$live"); pr_author=$(jq -r .user.login <<<"$live")
 [ "$live_head" = "$head" ] || { echo "error: head moved $head -> $live_head; re-fetch context and re-read the threads first" >&2; exit 3; }
+# the lint's exemption rests on GitHub's live file list, never on the bundle alone (one paginated read, only when a
+# path was exempted): every exempted path must be a filename there, else nothing posts
+if [ -n "$exempt_paths" ]; then
+  files_raw=$(gh api --paginate "repos/$repo/pulls/$pr/files?per_page=100" 2>/dev/null) && files=$(jq -sc '[add[]?.filename]' <<<"$files_raw" 2>/dev/null) \
+    || { echo "error: cannot read the PR file list (a GitHub read failed; nothing posted, retry later)" >&2; exit 10; }
+  unlisted=$(jq -rn --argjson f "$files" --arg e "$exempt_paths" '$e | split("\n") | map(select(. != "" and (IN($f[]) | not))) | unique | join(", ")')
+  [ -z "$unlisted" ] || { echo "error: the outbound lint exempted path(s) GitHub's file list for this PR does not hold: $unlisted — the bundle's files.json is not this PR's; nothing posted" >&2; exit 2; }
+fi
 # fresh thread state (cursor-paginated)
 q='query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$c){pageInfo{hasNextPage endCursor}nodes{id isResolved path line root:comments(first:1){nodes{author{login}}} last:comments(last:1){nodes{author{login}}} recent:comments(last:10){totalCount nodes{author{login} body}}}}}}}'
 cursor=""; raw=""
