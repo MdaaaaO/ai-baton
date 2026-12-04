@@ -147,10 +147,18 @@ lookup (step 2) is tracker enrichment, not a repo read.
    consumer kinds and the exact search per kind: `$BATON/skills/pr-review/reference/stakeholder-impact.md`.
 6. Write `$CTX/triage.json`: `[{n, sev, class, path, line, side, finding, evidence, comment, decision:null}]`,
    STOP → WARN → NIT, file order within a severity, `evidence` mandatory (what was run/read and what it
-   showed), `comment` = the exact inline text proposed for posting. `path`/`line` must be a line present in
+   showed; for a STOP or WARN it also names the check that could have refuted the finding and its result), `comment` = the exact inline text proposed for posting. `path`/`line` must be a line present in
    `diffs/<path>.patch`. Voice (home: `$BATON/skills/pr-review/reference/review-writing.md` § Body, rule 9 for NITs): the
    posted body is empty when every finding is anchored, an inline comment is at most ~350 chars, a NIT only per rule 9,
    nothing a bot already raised.
+   In `follow_up` and `replies_only` mode also write `$CTX/replies.draft.json`:
+   `{"threads":[{"thread_id","location","role","last_said","proposed_reply","can_resolve"}]}`, from `threads.json`
+   and `review-writing.md` § Replies, one per unresolved thread whose last comment is not ours (an `again` case excepted).
+   `role` is inferred from the bundle alone, for the thread's `last_author`: `author` when it equals
+   `manifest.json` `pr_meta.author`; `reviewer` when it is a `login` in `manifest.humans` (people who reviewed, bots
+   and our own login excluded) and not the author; any other login is `bot`. A thread whose last comment is ours gets no
+   row (already replied; an `again` case is the exception, its `role` that of the last comment not ours);
+   `last_said` is that comment, at most 3 lines; `can_resolve` is true only for a thread we opened.
    Also `$CTX/traps.json` (`[{trap, result: hit|n/a|unverified}]`), `$CTX/ff.json` if any, and `$CTX/sheet.json`
    `{repo, pr, head, recommend, needs, unverified_traps, demoted}` — repo/pr/head copied from `manifest.json`,
    `unverified_traps` = the list of trap names with result `unverified`; `demoted` = the list of lens claims you made body questions (the gate counts each list, a bare number also reads; both must be empty); the unattended approve gate refuses a stale or missing sheet.
@@ -179,6 +187,7 @@ CTX: <absolute path>
 NEEDS nothing | datalake reauth (findings #…) | gh reauth (a live `gh` read hit an auth failure) | <one line>   ← a missing env fact instead: `NEEDS <system>.<kind> <name>`
 (kit-wide form, no colon — one spelling, docs/env-facts.md § Environment facts)
 IMPACT: <n> consumers (<kind:name owner …>) · <what changes, how many rows/values> | none found | not assessed (<why>)
+T<n> · <location> · <one line>   ← one row per drafted thread, only in follow_up / replies_only (the rows of replies.draft.json)
 WBD: covered | gap <question>[, <question>] | not assessed (diagram-plan failed — <reason>)
 NOTE: ≤ 5 lines the walk needs (stacked base, human approval already present, prior-review ledger summary in follow_up mode, FF count)
 ```

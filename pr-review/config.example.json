@@ -177,5 +177,9 @@
   "bundle_max_kb": 200,
   "bundle_blob_max_kb": 256,
   "bundle_skip_globs": ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "*.lock", "go.sum", "*.min.*", "*.snap", "*/__snapshots__/*", "*.generated.*", "*_pb2.py", "*.pb.go"],
-  "submitted_retention_days": 14
+  "submitted_retention_days": 14,
+  "walk": {
+    "auto_dive": "none",
+    "_auto_dive_note": "none (default) | warn | all. What each does: skills/pr-review/reference/walk.md § 5b."
+  }
 }
