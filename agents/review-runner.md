@@ -2,8 +2,8 @@
 name: review-runner
 description: "Opus worker for pr-review steps 1-4 plus the modelling-PR checks: writes $CTX/triage.json, returns only the overview block. Use when pr-review spawns a per-PR runner; never posts. Trivial-PR --auto goes to auto-runner."
 metadata:
-  version: "30"
-  updated: "2026-12-03"
+  version: "33"
+  updated: "2026-12-04"
   reviewed: "2026-12-03"
   facts: "tracker.mcp_tools.search,tracker.kind,tracker.key_regex,tracker.url_template,github.sandbox_token_prefix,datalake.mcp_tools.probe"
 model: opus
@@ -50,8 +50,23 @@ lookup (step 2) is tracker enrichment, not a repo read.
      unresolved threads with their last comment, checks+statuses), `diff.patch` and `diffs/<path>.patch`,
      `head/<path>` (file at the PR head), `base/<path>` (file at the merge base when `manifest.json.merge_base` is set, else at the base sha — this IS the baseline, and its ref is the baseline ref; no `bundle.json` = no complete bundle),
      `kb-traps.md` (repo KB: any `##`/`###` heading containing "traps" + sections matching touched paths), `threads.json`,
-     `review_comments.json`, `issue_comments.json`, `skipped.tsv` (touched files left out of `head/` and `base/` and why;
-     their diff is still in `diffs/`).
+     `review_comments.json`, `issue_comments.json`, `skipped.tsv` (touched files the bundle cannot show in full, and why: left out of `head/` and `base/`, or a `no-patch` row;
+     their diff is still in `diffs/`, except a file whose `bundle.json` `diff` is null — every path of `coverage.unreadable`, whatever its row says: GitHub sent no patch).
+     For a `no-patch` row with `head/` and `base/` both present, comparing the two copies is the read and needs no live read.
+   **What the bundle could not show.** For each `skipped.tsv` path, review its patch. When the full file could change a
+   finding and no live read was made, add `NOTE: not read in full: <path> (<reason>)`, at most 3 paths, then
+   `not read in full: <n> more`. A path in `bundle.json` `coverage.unreadable` (a touched file with no patch) is not
+   reviewed unless the one bounded live read, or a compare of its `head/` and `base/` copies, settled it (then name it as
+   `read from the copies, no patch`): otherwise add `NOTE: not reviewed: <path> (<reason>)`, one line per path, never cut
+   (when 4 or more share one reason: `not reviewed: <n> files (<first 3>, …) (<reason>)`, the full list stays in `coverage.unreadable`).
+   A path in `coverage.no_content` (pure rename, mode-only change, empty file) has nothing to read; a mode change is still a behaviour
+   change, so say an exec-bit flip in the finding when `files[].filename` is a script. `coverage.files_complete: false` means GitHub
+   listed fewer files than the PR changed: add `NOTE: not reviewed: <n> changed files beyond the listed ones` (`coverage.unlisted`).
+   Never write a sheet that reads as clean over a file you could not read. **Recommend:** when `bundle.json` has no `coverage`
+   record, or `coverage.files_complete` is not `true`, or `coverage.unreadable` names a path that was not settled as above (the live read or the
+   compare of the copies), `recommend` is `COMMENT` at most, never
+   `APPROVE-if-user-agrees`, and the `NOTE: not reviewed:` line stays. When every unreadable path was settled, or none is
+   unreadable, this rule changes nothing: `APPROVE-if-user-agrees` stays open.
    Respect `mode`: `full` (no prior review by us: the whole diff) / `follow_up` (build the
    Addressed/Outstanding/Superseded/Reversed ledger of our previous review, `scope.md`, from `reviews.json` +
    `threads.json` first, then review only the delta — `git`-less: compare `diffs/<path>.patch` (or `diff.patch`) with our
@@ -189,5 +204,5 @@ NEEDS nothing | datalake reauth (findings #…) | gh reauth (a live `gh` read hi
 IMPACT: <n> consumers (<kind:name owner …>) · <what changes, how many rows/values> | none found | not assessed (<why>)
 T<n> · <location> · <one line>   ← one row per drafted thread, only in follow_up / replies_only (the rows of replies.draft.json)
 WBD: covered | gap <question>[, <question>] | not assessed (diagram-plan failed — <reason>)
-NOTE: ≤ 5 lines the walk needs (stacked base, human approval already present, prior-review ledger summary in follow_up mode, FF count)
+NOTE: ≤ 5 lines the walk needs, plus every `not reviewed:` line and the `not read in full:` lines of step 1 (stacked base, human approval already present, prior-review ledger summary in follow_up mode, FF count)
 ```
