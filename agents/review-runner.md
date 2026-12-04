@@ -5,7 +5,7 @@ metadata:
   version: "30"
   updated: "2026-12-03"
   reviewed: "2026-12-03"
-  facts: "tracker.mcp_tools.search"
+  facts: "tracker.mcp_tools.search,tracker.kind,tracker.key_regex,tracker.url_template,github.sandbox_token_prefix,datalake.mcp_tools.probe"
 model: opus
 effort: medium
 omitClaudeMd: true

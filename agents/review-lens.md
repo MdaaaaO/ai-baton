@@ -2,7 +2,7 @@
 name: review-lens
 description: "One --deep PR review lens over the bundle; Use when review-runner fans out a lens."
 metadata:
-  version: "1"
+  version: "2"
   updated: "2026-12-03"
   reviewed: "2026-12-03"
 model: opus
@@ -20,8 +20,8 @@ Lenses:
 - **design & contracts** — grain, keys, consumers, layer placement rules.
 - **failure modes** — NULLs, timezones, idempotency, backfill races, write-audit-publish routing, secrets and grants.
 - **verification & maintainability** — tests present and meaningful, CI coverage, docs, AI residue.
-- **security** (only with a `Scope:` line) — read for security alone: does the diff widen a grant, leak a credential,
-  or let PR-controlled input reach a shell or `eval`? Your scope is the `Scope:` line, verbatim.
+- **security** (only with a `Scope:` line) — read for security alone: does the diff widen a grant or who must approve,
+  leak a credential, turn a check off or load untrusted data, or let PR-controlled input reach a shell or `eval`? Your scope is the `Scope:` line, verbatim.
 
 Read only under `$CTX`: `bundle.json`, `diff.patch`, `head/`, `base/`, `kb-traps.md`. Your tools are `Read`, `Grep`
 and `Glob`; you cannot run `gh`, git or SQL, so nothing outside the bundle is checked.
