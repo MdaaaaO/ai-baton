@@ -188,7 +188,7 @@ APPROVE_CLEAN=$(jq -r '.auto_comment.approve_on_clean // "off" | if type=="objec
 # the clean_pending retry window, hours (a positive number; anything else reads as the 6 h default)
 PEND_H=$(jq -r '.auto_comment.approve_pending_hours | if type=="number" and . > 0 then . else 6 end' "$ROOT/config.json")
 # max_sentence_words: the preview's sentence-length warning (unset: no check; a bad value: one warning there, no refusal, no exit change)
-MAXW=$(jq -r 'if (.max_sentence_words // null) == null then "unset" else .max_sentence_words as $v | if ($v | type) == "number" and $v >= 1 and $v == ($v | floor) then ($v | floor | tostring) else "bad" end end' "$ROOT/config.json" 2>/dev/null) || MAXW=unset
+MAXW=$(jq -r 'if (.max_sentence_words // null) == null then "unset" else .max_sentence_words as $v | if ($v | type) == "number" and $v >= 1 and $v == ($v | floor) then ($v | floor | tostring) else "bad" end end' "$ROOT/config.json" 2>/dev/null) || MAXW="unset"
 TRIVIAL=$(dirname "$0")/trivial-check.py
 mkdir -p "$ROOT/.submitted"; find "$ROOT/.submitted" -mindepth 1 -maxdepth 1 -type d -mtime +"$RET" -exec rm -rf {} + 2>/dev/null
 usage(){ echo "usage: submit-review.sh preview|submit|post --repo O/R --pr N --head SHA --request FILE [--confirm DIGEST] [--auto] [--auto-comment [--triage FILE]] [--list-waits \"S1 S2 S3\"]" >&2; exit 2; }
