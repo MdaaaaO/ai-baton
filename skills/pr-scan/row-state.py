@@ -54,23 +54,39 @@ SECTION_FOLLOWUP = "Follow-up — manual"
 SECTION_WATCHING = "Watching"
 
 
+def _objects(line):
+    """The JSON objects a line holds, back to back; [] when any part is not an object."""
+    dec, i, out = json.JSONDecoder(), 0, []
+    try:
+        while i < len(line):
+            obj, i = dec.raw_decode(line, i)
+            if not isinstance(obj, dict):
+                return []
+            out.append(obj)
+            while i < len(line) and line[i] in " \t":
+                i += 1
+    except ValueError:
+        return []
+    return out
+
+
 def load_ledger(path):
     rows = []
     try:
-        with open(path) as f:
+        with open(path, errors="replace") as f:
             for n, line in enumerate(f, 1):
                 line = line.strip()
                 if not line:
                     continue
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    row = None
-                if not isinstance(row, dict):
-                    # one stderr line per skipped line: a glued or hand-written row is visible, not silent
+                objs = _objects(line)
+                if not objs:
+                    # one stderr line per skipped line: a hand-written row is visible, not silent
                     print(f"row-state: skipped ledger line {n} of {path}: not a JSON object: {line[:80]}", file=sys.stderr)
                     continue
-                rows.append(row)
+                if len(objs) > 1:
+                    # glued objects: every one still counts, so a head's status is never lost with its neighbour
+                    print(f"row-state: ledger line {n} of {path} holds {len(objs)} objects, all read: {line[:80]}", file=sys.stderr)
+                rows.extend(objs)
     except FileNotFoundError:
         pass
     return rows

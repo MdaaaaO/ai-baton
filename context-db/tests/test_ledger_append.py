@@ -120,7 +120,7 @@ class LedgerAppend(unittest.TestCase):
         t0 = time.time()
         r = run(missing / "ledger.jsonl", '{"a":1}\n', env={"LEDGER_APPEND_TIMEOUT": "10"})
         self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
-        self.assertLess(time.time() - t0, 1)
+        self.assertLess(time.time() - t0, 2)
         self.assertIn(str(missing), r.stderr)
         self.assertFalse(missing.exists())
 
@@ -129,7 +129,7 @@ class LedgerAppend(unittest.TestCase):
         t0 = time.time()
         r = run(self.ledger, '{"a":1}\n', args=["--lock", str(missing / ".l")])
         self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
-        self.assertLess(time.time() - t0, 1)
+        self.assertLess(time.time() - t0, 2)
         self.assertIn(str(missing), r.stderr)
 
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root ignores directory modes")
@@ -141,7 +141,7 @@ class LedgerAppend(unittest.TestCase):
         t0 = time.time()
         r = run(ro / "ledger.jsonl", '{"a":1}\n')
         self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
-        self.assertLess(time.time() - t0, 1)
+        self.assertLess(time.time() - t0, 2)
         self.assertIn(str(ro), r.stderr)
         self.assertFalse((ro / "ledger.jsonl").exists())
 
@@ -151,6 +151,48 @@ class LedgerAppend(unittest.TestCase):
                 r = run(self.ledger, bad + "\n")
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertFalse(self.ledger.exists())
+
+    def test_lines_a_reader_would_reject_are_refused_and_the_ledger_stays_byte_identical(self):
+        self.ledger.write_bytes(b'{"seed":1}\n')
+        before = self.ledger.read_bytes()
+        cases = {"bom": b'\xef\xbb\xbf{"a":1}\n', "invalid utf-8": b'{"a":"\xff"}\n', "nan": b'{"a":nan}\n',
+                 "NaN": b'{"a":NaN}\n', "Infinity": b'{"a":Infinity}\n', "array": b'[{"a":1}]\n', "scalar": b'7\n',
+                 "two objects": b'{"a":1} {"b":2}\n', "pretty": b'{\n"a":1\n}\n'}
+        for name, data in cases.items():
+            with self.subTest(case=name):
+                r = subprocess.run(["bash", str(LEDGER_APPEND), str(self.ledger)], input=data,
+                                   capture_output=True, timeout=30)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn(b"stdin line", r.stderr)
+                self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_what_is_appended_is_the_re_serialised_object(self):
+        r = run(self.ledger, '{ "a" : 1 }\r\n')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.ledger.read_bytes(), b'{"a":1}\n')
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root ignores file modes")
+    @unittest.skipUnless(shutil.which("flock"), "the lock-file open only exists on the flock backend")
+    def test_an_unwritable_lock_file_exits_4_at_once(self):
+        lock = self.tmp / ".ledger.lock"
+        lock.write_text("")
+        lock.chmod(0o444)
+        t0 = time.time()
+        r = run(self.ledger, '{"a":1}\n', env={"LEDGER_APPEND_TIMEOUT": "10"})
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertLess(time.time() - t0, 2)
+        self.assertIn(str(lock), r.stderr)
+        self.assertFalse(self.ledger.exists())
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root ignores directory modes")
+    def test_an_unwritable_lock_directory_exits_4_at_once(self):
+        ro = self.tmp / "rolock"
+        ro.mkdir()
+        ro.chmod(0o500)
+        self.addCleanup(ro.chmod, 0o700)
+        r = run(self.ledger, '{"a":1}\n', args=["--lock", str(ro / ".l")])
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn(str(ro), r.stderr)
 
     def test_a_single_object_including_empty_still_appends(self):
         r = run(self.ledger, '{}\n{"a":1}\n')

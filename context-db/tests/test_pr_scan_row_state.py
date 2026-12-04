@@ -180,17 +180,33 @@ class RowStateSections(unittest.TestCase):
         self.assertEqual(by_pr[609]["section"], "Handled this tick")  # no ledger event to stand in for it
         self.assertIn("600006", by_pr[606]["state_label"])            # review id off the row when the ledger has none
 
-    def test_a_skipped_ledger_line_prints_one_stderr_line(self):
+    def test_a_skipped_ledger_line_prints_one_stderr_line_and_the_rest_still_count(self):
+        # line 1: glued objects (read, one note); line 2: a scalar (skipped, one note); line 3: a valid hold
         self.ledger_path.write_text('{"repo":"a/b","pr":1} {"x":2}\n7\n{"repo":"a/b","pr":2,"head":"h","status":"held"}\n')
-        r = subprocess.run(
-            [sys.executable, str(ROW_STATE), "--queue", str(self.queue_path), "--ledger", str(self.ledger_path)],
-            capture_output=True, text=True, timeout=30,
-        )
+        r = self.run_raw()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         lines = [ln for ln in r.stderr.splitlines() if ln.strip()]
         self.assertEqual(len(lines), 2, r.stderr)
         self.assertIn("ledger line 1", lines[0])
-        self.assertIn("ledger line 2", lines[1])
+        self.assertIn("skipped ledger line 2", lines[1])
+
+    def test_a_glued_line_keeps_its_head_from_looking_new(self):
+        self.queue_path.write_text(json.dumps([{"repo": "a/b", "pr": 5, "head": "h5", "kind": "new"}]))
+        self.ledger_path.write_text('{"repo":"a/b","pr":5,"head":"h5","status":"held"}{"repo":"x/y","pr":9}\n')
+        r = self.run_raw()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout)[0]["state"], "needs_you")
+
+    def test_invalid_utf8_in_the_ledger_skips_nothing_and_does_not_crash(self):
+        self.ledger_path.write_bytes(b'{"repo":"a/b","pr":1,"note":"\xff"}\n')
+        r = self.run_raw()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def run_raw(self):
+        return subprocess.run(
+            [sys.executable, str(ROW_STATE), "--queue", str(self.queue_path), "--ledger", str(self.ledger_path)],
+            capture_output=True, text=True, timeout=30,
+        )
 
 
 if __name__ == "__main__":

@@ -159,6 +159,6 @@ reports eligibility in the `**AUTO-COMMENT**` line; the scan never spawns a runn
 
 ## Skip / tune (the user's call, main session executes)
 
-- Skip a PR for its current head: append `{"repo":"<org>/x","pr":N,"head":"<sha>","status":"skipped","ts":"…"}` to the ledger: pipe the row to `bash $BATON/skills/pr-review/scripts/ledger-append.sh .context/state/pr-review/ledger.jsonl` (the one locked writer; never a bare `>>`).
+- Skip a PR for its current head: `printf '%s\n' '{"repo":"<o/r>","pr":<n>,"head":"<sha>","status":"skipped","ts":"<iso utc>"}' | bash $BATON/skills/pr-review/scripts/ledger-append.sh "${PR_REVIEW_HOME:-$(python3 $BATON/context-db/bin/kit_profile.py context)/state/pr-review}/ledger.jsonl"` (the sweep's own ledger path, one locked writer, never a bare `>>`; exit 0 appended, 1 bad JSON and nothing written, 3 lock busy so retry, 4 directory or write failure).
 - Change repos, freshness window, bot list, or row cap: edit `.context/state/pr-review/config.json`.
 - Change the cadence: `/loop 4h /pr-scan`, or re-arm the Monitor with `--every <seconds>` (`--every 14400` for 4 hours).
