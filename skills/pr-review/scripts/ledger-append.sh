@@ -50,7 +50,7 @@ esac; done
 [ -n "$LEDGER" ] || usage
 
 # read stdin once, drop blank lines (a trailing newline from `printf '%s\n'` is not a row)
-rows=$(cat); rows=$(printf '%s\n' "$rows" | sed '/^[[:space:]]*$/d')
+rows=$(cat); rows=$(printf '%s\n' "$rows" | LC_ALL=C sed '/^[[:space:]]*$/d')
 [ -n "$rows" ] || exit 0   # nothing to append — not an error
 
 # Validate and WRITE THE SAME THING: what is appended is jq's re-serialised object (`jq -c .`), never the raw
