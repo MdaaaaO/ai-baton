@@ -158,7 +158,11 @@ class ApproveOnClean(unittest.TestCase):
         self.put("sheet.json", SHEET if sheet is None else sheet)
         self.put("traps.json", TRAPS if traps is None else traps)
         self.put("bundle.json", BUNDLE if bundle is None else bundle)  # the coverage record the gate reads beside the triage (#783)
-        (self.ctx / "skipped.tsv").write_text(skipped)
+        sk = self.ctx / "skipped.tsv"
+        if skipped is None:  # no rule-file rows at all: the gate must fail closed (#783)
+            sk.unlink(missing_ok=True)
+        else:
+            sk.write_text(skipped)
         if triage:
             args += ["--triage", self.put("triage.json", findings if findings is not None else [])]
         args += list(extra)
@@ -203,6 +207,7 @@ class ApproveOnClean(unittest.TestCase):
              "no settled_unreadable list"),
             ("unread rule file", dict(skipped="repo-rules/CLAUDE.md\tsize: 900 bytes > bundle_blob_max_kb=1\n"),
              "rule file(s) not read"),
+            ("no skipped.tsv", dict(skipped=None), "no skipped.tsv in the bundle"),
         )
         for name, kw, needle in cases:
             with self.subTest(name):

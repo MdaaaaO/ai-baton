@@ -77,7 +77,8 @@ in the body only on an interactive APPROVE under thread resolution, `review-writ
   "ff_redirects": [{"n": <n>, "to": "<ask the author | open a ticket | …>"}]}` (its three keys; `ff_redirects` is `[]` when
   nothing was redirected). With `triage.json` it is all a resumed session needs to post.
 - `--post` (or "review and post") skips 5b/5c **only** for a COMMENT with no STOP finding; the overview is still
-  printed. It records the decisions the walk would have: `post` for every finding, and `walk.json` with `COMMENT` and
+  printed. It records the decisions the walk would have: `post` for a finding with a `path` and `line`, `body` for one
+  without (the runner's draft body already carries its text), and `walk.json` with `COMMENT` and
   the body of the runner's `request.draft.json`.
 
 ## 6. Post exactly one review

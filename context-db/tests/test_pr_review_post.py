@@ -394,6 +394,24 @@ class Interactive(PostBase):
         c = json.loads((self.ctx / "request.json").read_text())["comments"][0]
         self.assertEqual((c["start_line"], c["start_side"]), (2, "RIGHT"))
 
+    def test_post_records_body_for_an_unanchored_finding_and_posts_the_anchored_one(self):
+        # walk.md § 5: `--post` records `post` for a finding with a path and line, `body` for one without (#783 fix 2)
+        f1 = {"n": 1, "sev": "WARN", "path": "a.py", "line": 2, "side": "RIGHT", "comment": "Why y?", "decision": "post"}
+        f2 = {"n": 2, "sev": "WARN", "comment": "The release note is missing.", "decision": "body"}
+        self.bundle(findings=[f1, f2])
+        (self.ctx / "walk.json").write_text(json.dumps({"event": "COMMENT", "body_draft": "The release note is missing.",
+                                                        "ff_redirects": []}))
+        r = self.post("--interactive")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        req = json.loads((self.ctx / "request.json").read_text())
+        self.assertEqual([(c["path"], c["line"]) for c in req["comments"]], [("a.py", 2)])
+        self.assertEqual(req["body"], "The release note is missing.")
+        self.bundle(findings=[f1, {**f2, "decision": "post"}])  # the old `post for every finding` is still refused
+        (self.ctx / "walk.json").write_text(json.dumps({"event": "COMMENT", "body_draft": "", "ff_redirects": []}))
+        r = self.post("--interactive")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("#2 are to be posted but lack path, line or comment", self.one_line(r))
+
     def test_a_finding_not_walked_is_refused(self):
         self.bundle(findings=[{"n": 3, "sev": "WARN", "path": "a.py", "line": 2, "comment": "x", "decision": None}])
         (self.ctx / "walk.json").write_text(json.dumps({"event": "COMMENT", "body_draft": "", "ff_redirects": []}))
