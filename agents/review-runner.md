@@ -154,8 +154,11 @@ lookup (step 2) is tracker enrichment, not a repo read.
    In `follow_up` and `replies_only` mode also write `$CTX/replies.draft.json`:
    `{"threads":[{"thread_id","location","role","last_said","proposed_reply","can_resolve"}]}`, from `threads.json`
    and `review-writing.md` § Replies, one per unresolved thread whose last comment is not ours (an `again` case excepted).
-   `role` is who wrote the last comment: `author` (the PR author), `bot` (`github.bots`) or `reviewer` (any other
-   human); `last_said` is that comment, at most 3 lines; `can_resolve` is true only for a thread we opened.
+   `role` is inferred from the bundle alone, for the thread's `last_author`: `author` when it equals
+   `manifest.json` `pr_meta.author`; `reviewer` when it is a `login` in `manifest.humans` (people who reviewed, bots
+   and our own login excluded) and not the author; any other login is `bot`. A thread whose last comment is ours gets no
+   row (already replied; an `again` case is the exception, its `role` that of the last comment not ours);
+   `last_said` is that comment, at most 3 lines; `can_resolve` is true only for a thread we opened.
    Also `$CTX/traps.json` (`[{trap, result: hit|n/a|unverified}]`), `$CTX/ff.json` if any, and `$CTX/sheet.json`
    `{repo, pr, head, recommend, needs, unverified_traps, demoted}` — repo/pr/head copied from `manifest.json`,
    `unverified_traps` = the list of trap names with result `unverified`; `demoted` = the list of lens claims you made body questions (the gate counts each list, a bare number also reads; both must be empty); the unattended approve gate refuses a stale or missing sheet.

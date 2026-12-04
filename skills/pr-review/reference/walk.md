@@ -100,7 +100,7 @@ The runner wrote `$CTX/replies.draft.json` (shape: `agents/review-runner.md` ste
 return); read that file, never `threads.json` (the never-open rule of
 `runner.md`). With `threads_complete: false` (the runner's `NOTE:` says so) reply to nothing and resolve nothing.
 Otherwise run the **same loop as 5b**, 4 threads per `AskUserQuestion`:
-- `header`: `"T<n> <role>"`, `<role>` is the draft's `role` (`author`, `bot` or `reviewer`; never a login: the limit is 12 characters); `question`: thread location + what `last_said` quotes (≤ 3 lines), blank line,
+- `header`: `"T<n> <role>"`, `<role>` is the draft's `role` (`author`, `bot` or `reviewer`, inferred by the runner; never a login: the limit is 12 characters; a thread whose last comment is ours has no row); `question`: thread location + what `last_said` quotes (≤ 3 lines), blank line,
   `Proposed reply:` in quotes, blank line, `Reply?`.
 - options: **Reply (Recommended)** · **Reply + resolve** (only offered where `can_resolve` is true and the point is
   settled — otherwise omit it) · **Deep dive** · **Skip**. A free-text answer = rewrite → `vN` next batch.
