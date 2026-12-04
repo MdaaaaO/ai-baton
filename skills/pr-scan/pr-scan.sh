@@ -241,6 +241,12 @@ cat "$OUT/direct.jsonl" "$OUT/team.jsonl" "$OUT/sweep.jsonl" | jq -sc --slurpfil
   || { FAILS=$((FAILS+1)); echo "FAIL union: jq could not order the requests; the queue is incomplete, not empty" >> "$ERR"; : > "$OUT/union.jsonl"; }
 total=$(wc -l < "$OUT/union.jsonl")
 
+# review claims (#784): `session_claims.py list` reads the live `sessions/*/prs.tsv` claims (an `author` or `review` row of an
+# active session with a heartbeat under 12 h; the caller's own claim never counts). A claim only ever LEAVES A ROW OUT of the
+# unattended C path (below); a claim file that cannot be read, a stale claim and an ended session read as no claim, so the row
+# is treated exactly as it was before claims existed. The claimant is shown as `lane: <session>` in the brief (`.claimed_by`).
+CLAIMS=$(python3 "$KIT/context-db/bin/session_claims.py" list 2>>"$ERR.raw") && jq -e 'type=="object"' >/dev/null 2>&1 <<<"$CLAIMS" || CLAIMS='{}'
+
 # 3. enrich (3 calls per candidate: pull, reviews, threads) — the cap counts surviving candidates only
 : > "$OUT/candidates.jsonl"; n=0; dropped_bot=$pre_bot; dropped_stale=$pre_stale; dropped_draft=0; dropped_done=$pre_done; dropped_skip=0; dropped_approved=0; dropped_cap=0; dropped_fail=0; degraded=0; ac_count=0
 threads_q1='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{isResolved opener:comments(first:1){nodes{author{login}}} last:comments(last:1){nodes{author{login}}}}}}}}'
@@ -457,6 +463,7 @@ while IFS= read -r row; do
   # reviewed (unless `auto_comment.include_re_review`), never a bot author, never a head already `held` (a
   # STOP finding sent it back to the interactive walk — it stays an ordinary row but never re-counts toward
   # the cap), `uncertain` (a submit that ended in exit 7 with no review id) or blocked by `post_failed` rows (row-state.py 5d), capped at `max_per_tick` runners this tick.
+  claimed_by=$(jq -r --arg k "$(tr '[:upper:]' '[:lower:]' <<<"$key")" '(.[$k] // []) | join(", ")' <<<"$CLAIMS" 2>/dev/null) || claimed_by=""
   ac_eligible=false; ac_reason="mode off"
   if [ "$AUTOC_MODE" != off ]; then
     if [ "$kind" = follow_up ]; then ac_reason="follow-up"
@@ -467,6 +474,7 @@ while IFS= read -r row; do
     elif [ "$post_uncertain" = 1 ]; then ac_reason="uncertain"   # exit 7: the review may have landed; no runner posts again (row-state.py 5c)
     elif [ "$post_failed" = 1 ]; then ac_reason="$pf"   # GitHub refused the request; a person fixes it (row-state.py 5d)
     elif in_list "$author" "$BOTS"; then ac_reason="bot author"
+    elif [ -n "$claimed_by" ]; then ac_reason="claimed by $claimed_by"   # another lane holds it: no runner, and no max_per_tick slot used
     elif ! jq -ne --argjson p "$prio_val" --argjson list "$AUTOC_PRIOS" '$list | index($p) != null' >/dev/null; then ac_reason="prio $prio_val not in auto_comment.prios"
     elif [ "$ac_count" -ge "$AUTOC_MAX" ]; then ac_reason="max_per_tick reached"
     else ac_eligible=true; ac_reason=""; ac_count=$((ac_count+1))
@@ -478,11 +486,11 @@ while IFS= read -r row; do
     --argjson humans "$humans" --argjson approved "$approved" --argjson changes "$changes" --argjson threads "$threads" \
     --arg bot "$bot" --arg lstatus "$lstatus" --argjson surfaced "$surfaced" --argjson announced "$announced" --argjson deg "$deg" --argjson deep "$DEEP" --arg url "$(jq -r .html_url <<<"$pr")" --argjson auto "$auto" \
     --argjson req "$(jq -c '[.requested_reviewers[].login] + [.requested_teams[].slug | "@"+.]' <<<"$pr")" \
-    --argjson prio "$prio_val" --argjson mine "$mine_cur" --argjson ac_eligible "$ac_eligible" --arg ac_reason "$ac_reason" \
+    --argjson prio "$prio_val" --argjson mine "$mine_cur" --argjson ac_eligible "$ac_eligible" --arg ac_reason "$ac_reason" --arg claimed_by "$claimed_by" \
     '{repo:$repo, pr:$pr, head:$head, src:$src, kind:$kind, author:$author, title:$title, updated:$upd, base:$base,
       lines:($add+$del), files:$files, humans:$humans, approved:$approved, changes_requested:$changes, threads:$threads,
       bot:$bot, ledger:$lstatus, surfaced:$surfaced, announced:$announced, degraded:$deg, deep:(($add+$del)>$deep), url:$url, requested:$req, auto:$auto,
-      auto_comment: {eligible:$ac_eligible, reason:$ac_reason},
+      auto_comment: {eligible:$ac_eligible, reason:$ac_reason}, claimed_by:$claimed_by,
       mine:$mine, prio:$prio}' >> "$OUT/candidates.jsonl"
 done < "$OUT/union.jsonl"
 # the cache for the next sweep: this sweep's clean entries over the old ones still in the union (a cap-deferred row keeps its entry)

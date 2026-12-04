@@ -161,6 +161,17 @@ a re-register clears it — the zombie sweep's `--min-ended-minutes` reads it). 
 swarm ledgers and `sessions/<name>/prs.tsv`, so the owner of the leftovers is visible. A row that ends by
 supersession prints the same line. Rename and archive carry `sessions/<name>/` (the `prs.tsv`) with the row.
 
+## Review claims
+
+`session-register … CLAIM=<repo#n:role>[,…]` (role `author`, `review` or `watch`; a bare repo takes `github.org`) upserts one
+six-column row per PR into `sessions/<name>/prs.tsv`: `repo\tpr\thead7\tstate\tticket\trole`, the `role` column last and
+optional (a five-column row, as `swarm.py render` writes it, reads as `author`). `session_claims.py who <owner/repo#n>` prints
+the live claimant: a session whose doc is `active`, not `retired`, with a heartbeat at most 12 hours old, holding an `author` or
+`review` row (`watch` claims nothing); its own claim, an ended or stale session and a file it cannot read count as no claim, so a
+claim only ever makes a caller act less (`pr-scan.sh` leaves such a row out of its auto-COMMENT cap and the brief shows
+`lane: <session>`; `pr-review` step 0 asks the one question). A claim ends with its session: `session-end` or 12 hours without a
+heartbeat voids it, and the next `swarm.py render` rewrites the file without it.
+
 ## Liveness and failover
 
 **A successor orchestrator re-briefs.** For each worker in the `live assignments` block send one

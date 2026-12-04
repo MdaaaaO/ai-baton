@@ -2,8 +2,8 @@
 name: session-register
 description: "Register this session in the live registry (`.context/SESSION_INDEX.md`), narrate back when paste-started as a successor, re-arm PR-watch, rename, keep heartbeat/stats fresh. Use when starting a session on an epic/feature, when responsibilities change, on every flush, and before ending."
 metadata:
-  version: "47"
-  updated: "2026-12-03"
+  version: "48"
+  updated: "2026-12-04"
   reviewed: "2026-11-05"
 user-invocable: true
 ---
@@ -56,8 +56,10 @@ entries before touching a shared epic, PR or worktree.
    ```sh
    make -C $BATON/context-db session-register NAME=<name> REF=<ref> EPIC=<tracker-key> \
         REPOS=<repo[,repo]> WORKING="<current ticket/PR in one line>" \
-        RESP="<what you own; what others should coordinate with you on>"
+        RESP="<what you own; what others should coordinate with you on>" [CLAIM=<owner/repo#n:role>[,…]]
    ```
+   `CLAIM` records the PRs you hold (role `author`, `review` or `watch`) as six-column rows of `sessions/<name>/prs.tsv`;
+   `session_claims.py who <owner/repo#n>` and `pr-scan` read them (`reference/lifecycle.md` § Review claims).
    A successor adds `SUCCESSOR_OF=<predecessor>`: registration then prints `predecessor <name> open PRs:` from that
    session's `sessions/<name>/prs.tsv` (the prose `## Open PRs` only as a fallback; `none` when empty) - the list
    step 4 re-arms or drives - and, for an orchestrator, a `live assignments` block from the swarm ledger. It also
@@ -96,8 +98,8 @@ entries before touching a shared epic, PR or worktree.
    the user signed off, or the only pending event is a human approval / host-only gate: then park
    (`session-handoff` and end the session; `pr-watch` § Park when the gates are not yours).
    Skip a PR only if `SESSION_INDEX.md` shows another *active* session already watching it. Then list the armed
-   PRs in `sessions/<name>/prs.tsv` (`repo\tpr\thead7\tstate\tticket`; a swarm orchestrator's `swarm.py` writes it,
-   anyone else appends the row). Registration is not complete until the watches are up.
+   PRs in `sessions/<name>/prs.tsv` (`repo\tpr\thead7\tstate\tticket[\trole]`; a swarm orchestrator's `swarm.py` writes it,
+   anyone else appends the row; a row without `role` reads as `author`). Registration is not complete until the watches are up.
 
 Registering records the name: `python3 $BATON/context-db/bin/kit_profile.py session-name` prints it, and the
 session self-identifier — `session \`<name>\`` — is the `footer:` line of the resolved-profile block the

@@ -2,7 +2,7 @@
 name: pr-review
 description: "Reviews another's PR as the user: snapshot, trap KB, Opus pass, walks findings, posts one review, replies in threads, writes notes back to the KB and self-assessment; a trivial PR auto-approves via Sonnet. Use when reviewing a PR pr-scan surfaces or the user names; the user's own only on their explicit ask."
 metadata:
-  version: "71"
+  version: "72"
   updated: "2026-12-04"
   reviewed: "2026-11-04"
   facts: "systems.jira,systems.datalake,systems.slack,tracker.mcp_tools.search,datalake.mcp_tools.probe"
@@ -26,8 +26,11 @@ else `kit_profile.py get systems.<x>`) is skipped with one `n/a` line in the ove
 
 ## 0. Coordinate *(main session)*
 
-`grep -n "<repo>" .context/SESSION_INDEX.md` — another *active* session on this PR → agree ownership with one
-`SendMessage` before posting. Parallel reads are fine; two reviews on one PR are not.
+`python3 $BATON/context-db/bin/session_claims.py who <owner/repo>#<n>` prints the live session that claimed the PR
+(an `author` or `review` row of its `prs.tsv`; a session with no heartbeat for 12 h holds nothing), or nothing. Nothing
+→ the PR is free: claim it (`session-register … CLAIM=<owner/repo>#<n>:review`) and go on. A name other than your own →
+agree ownership with one `SendMessage` before posting; two names → that is the collision, one message to settle it.
+Parallel reads are fine; two reviews on one PR are not.
 
 ## 1–4. Snapshot, trap KB, review pass, verification *(`review-runner` child)*
 

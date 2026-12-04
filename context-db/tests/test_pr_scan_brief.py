@@ -190,6 +190,7 @@ class BriefRendersTheDocumentedTemplate(unittest.TestCase):
         # W2 of the review: every label row-state.py makes, in the section it puts it in
         states = [("needs you (author replied)", "Needs you"), ("needs you (body refused)", "Needs you"),
                   ("needs you (STOP)", "Needs you"), ("needs you (post uncertain)", "Needs you"),
+                  ("needs you (datalake reauth)", "Needs you"),
                   ("new (auto)", "New — not started"), ("new (manual)", "New — not started"),
                   ("follow-up (auto)", "New — not started"), ("follow-up (manual)", "Follow-up — manual"),
                   ("approve pending checks (retry gate)", "New — not started"),
@@ -205,6 +206,19 @@ class BriefRendersTheDocumentedTemplate(unittest.TestCase):
                 continue   # the doc writes the id as <id>
             self.assertIn(f"| `{lb}` |", doc)
             self.assertIn(f"| `{form}` |", doc)
+
+    def test_a_claimed_row_shows_its_lane_and_stays_within_the_width_rule(self):
+        # #784: `lane: <session>` joins the Why now cell; a long name is cut and the row still fits 95 columns
+        rows = fixture_rows()
+        rows[0]["claimed_by"] = "lane-x"
+        rows[1]["claimed_by"] = "a-very-long-session-name-of-32-chars, lane-y"
+        r = self.render(rows, FIXTURE_SUMMARY)
+        data = [ln for ln in r.stdout.splitlines() if re.match(r"\| \d \|", ln)]
+        self.assertIn("; lane: l", next(ln for ln in data if ln.startswith("| 1 |")))
+        self.assertIn("; lane: a", next(ln for ln in data if ln.startswith("| 2 |")))
+        for ln in data:
+            self.assertLessEqual(columns(ln), 95, ln)
+        self.assertNotIn("lane:", "".join(ln for ln in data if ln.startswith(("| 3 |", "| 4 |"))))
 
     def test_a_follow_up_auto_row_in_new_keeps_its_meaning(self):
         rows = fixture_rows()

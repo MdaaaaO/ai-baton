@@ -820,6 +820,63 @@ def my_review(state: str, head: str, review_id: int) -> dict:
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
+class ClaimedRows(ScanHarness, unittest.TestCase):
+    """#784: a row another live session claims in its `prs.tsv` is left out of the C cap; a stale, ended or unreadable claim
+    changes nothing (the row is treated as it was before claims existed)."""
+
+    def claim(self, num: int, session: str = "lane-x", hours: float = 0.5, status: str = "active", row: str = "") -> None:
+        from datetime import datetime, timedelta, timezone
+        hb = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        sess = self.tmp / "ws" / ".context" / "sessions"
+        (sess / session).mkdir(parents=True, exist_ok=True)
+        sess.joinpath(f"{session}.md").write_text(f"---\nsession: {session}\nstatus: {status}\nheartbeat: {hb}\n---\n\n# Session\n")
+        sess.joinpath(session, "prs.tsv").write_text(
+            "repo\tpr\thead7\tstate\tticket\trole\n" + (row or f"{REPO}\t{num}\t\tclaimed\t\treview") + "\n")
+
+    def two(self):
+        return AutoCommentGate._two_direct(self)
+
+    def test_a_claimed_row_takes_no_c_slot_and_the_next_row_gets_it(self):
+        # DW-2: 202 is the older request and would take the one slot; its claim passes the slot to 201
+        self.write_config(prios=[1], max_per_tick=1)
+        self.claim(202)
+        r = self.run_scan(self.two())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        row201, row202 = self.row(201), self.row(202)
+        self.assertTrue(row201["auto_comment"]["eligible"], row201["auto_comment"])
+        self.assertFalse(row202["auto_comment"]["eligible"])
+        self.assertEqual(row202["auto_comment"]["reason"], "claimed by lane-x")
+        self.assertEqual(row202["claimed_by"], "lane-x")
+        self.assertEqual(row201["claimed_by"], "")
+
+    def test_a_stale_an_ended_and_a_garbled_claim_leave_the_cap_as_it_was(self):
+        self.write_config(prios=[1], max_per_tick=1)
+        for kw in ({"hours": 13}, {"status": "ended"}, {"row": f"{REPO}\t202\t\tclaimed\t\tnonsense"}):
+            with self.subTest(**kw):
+                self.claim(202, **kw)
+                r = self.run_scan(self.two())
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertTrue(self.row(202)["auto_comment"]["eligible"], self.row(202)["auto_comment"])
+                self.assertEqual(self.row(202)["claimed_by"], "")
+                self.assertIn("max_per_tick", self.row(201)["auto_comment"]["reason"])
+
+    def test_a_claims_reader_that_fails_reads_as_no_claim_and_the_sweep_stays_clean(self):
+        self.write_config(prios=[1], max_per_tick=1)
+        self.claim(202)
+        shim = '#!/usr/bin/env bash\ncase "$*" in *session_claims.py*) echo boom >&2; exit 1;; esac\nexec "__REAL_PYTHON3__" "$@"\n'
+        r = self.run_scan(self.env(use_py_shim=True, py_shim=shim, **{k: v for k, v in self.two().items() if k.startswith("STUB_")}))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.row(202)["auto_comment"]["eligible"], self.row(202)["auto_comment"])
+
+    def test_pending_auto_does_not_count_a_claimed_row(self):
+        self.write_config(prios=[1], max_per_tick=3)
+        self.claim(202)
+        r = self.run_scan(self.two())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(" pending_auto=1 ", r.stdout)
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
 class ReviewedHeadRows(ScanHarness, unittest.TestCase):
     """A head that already carries our review, with no reply waiting on us: the row stays in the queue
     as `kind=done` while our verdict stands, once for a review the kit posted, and drops otherwise."""

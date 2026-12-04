@@ -1,0 +1,114 @@
+"""The `role` column of `sessions/<name>/prs.tsv` (#784): `session-register CLAIM=` writes six-column rows with an
+`owner/repo` and a role, and every reader of the file takes a six-column row as it takes a five-column one. Stdlib
+unittest. Run: make -C .claude/context-db test."""
+from __future__ import annotations
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+import unittest.mock
+from pathlib import Path
+
+BIN = Path(__file__).resolve().parents[1] / "bin"
+KIT = BIN.parents[1]
+sys.path.insert(0, str(BIN))
+sys.path.insert(0, str(KIT / "skills" / "cost-report"))
+import gen_sessions  # noqa: E402
+import mission  # noqa: E402
+import session  # noqa: E402
+import session_claims  # noqa: E402
+import swarm  # noqa: E402
+
+SIX = "acme/widgets\t12\t\tclaimed\t\treview"
+FIVE = "acme/widgets\t5\tabc1234\topen\tK-1"
+
+
+class Writer(unittest.TestCase):
+    """DW-3: the rows a CLAIM= writes."""
+
+    def register(self, root, *claim):
+        env = {**os.environ, "CONTEXT_ROOT": str(root)}
+        return subprocess.run([sys.executable, str(BIN / "session.py"), "register", "--name", "lane-w", "--no-stats", *claim],
+                              env=env, cwd=BIN, capture_output=True, text=True)
+
+    def test_claim_rows_use_owner_repo_and_a_role_and_replace_the_same_pr(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / ".context"
+            env_dir = root / "reference" / "env"; env_dir.mkdir(parents=True)
+            env_dir.joinpath("config.json").write_text(json.dumps({"github": {"org": "acme"}}))
+            r = self.register(root, "--claim", "widgets#12:review,acme/gadgets#3:watch")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            tsv = root / "sessions" / "lane-w" / "prs.tsv"
+            rows = [ln.split("\t") for ln in tsv.read_text().splitlines()]
+            self.assertEqual(rows[0][-1], "role")
+            self.assertEqual([(c[0], c[1], c[5]) for c in rows[1:]], [("acme/widgets", "12", "review"), ("acme/gadgets", "3", "watch")])
+            self.assertTrue(all(len(c) == 6 for c in rows))
+            self.assertEqual(self.register(root, "--claim", "acme/widgets#12:author").returncode, 0)   # same PR: replaced
+            rows = [ln.split("\t") for ln in tsv.read_text().splitlines()[1:]]
+            self.assertEqual(sorted((c[0], c[1], c[5]) for c in rows), [("acme/gadgets", "3", "watch"), ("acme/widgets", "12", "author")])
+
+    def test_a_bad_claim_exits_non_zero_and_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / ".context"
+            env_dir = root / "reference" / "env"; env_dir.mkdir(parents=True)
+            env_dir.joinpath("config.json").write_text(json.dumps({"github": {"org": "acme"}}))
+            for bad in ("widgets#12:owner", "widgets#x:review", "widgets:review", "a/b/c#1:review"):
+                r = self.register(root, "--claim", bad)
+                self.assertNotEqual(r.returncode, 0, bad)
+            self.assertFalse((root / "sessions" / "lane-w.md").exists())
+            env_dir.joinpath("config.json").write_text("{}")   # a bare repo and no github.org
+            self.assertNotEqual(self.register(root, "--claim", "widgets#12:review").returncode, 0)
+
+
+class Readers(unittest.TestCase):
+    """DW-5: session.py, mission.py, gen_sessions.py, swarm.py and cost_report.py against a six-column file."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.sess = Path(self.tmp.name, "sessions"); (self.sess / "lane-r").mkdir(parents=True)
+        self.tsv = self.sess / "lane-r" / "prs.tsv"
+        self.tsv.write_text("repo\tpr\thead7\tstate\tticket\trole\n" + SIX + "\n" + FIVE + "\n")
+        self.sess.joinpath("lane-r.md").write_text("---\nsession: lane-r\nstatus: active\n---\n\n# Session\n")
+
+    def test_session_py_reads_both_widths(self):
+        with unittest.mock.patch.object(session, "SESS_DIR", str(self.sess)):
+            self.assertEqual(session._prs_tsv_rows("lane-r"), [SIX, FIVE])
+            self.assertEqual(session._owned("lane-r", {})[1], ["acme/widgets#12", "acme/widgets#5"])
+            out = session._predecessor_open_prs("lane-r")
+        self.assertIn(SIX, out)
+        self.assertIn(FIVE, out)
+
+    def test_mission_py_reads_both_widths(self):
+        rows = mission.prs_tsv_entries(self.sess / "lane-r.md")
+        self.assertEqual([(r["repo"], r["number"]) for r in rows], [("acme/widgets", 12), ("acme/widgets", 5)])
+
+    def test_gen_sessions_py_carries_the_six_column_file_with_its_row(self):
+        dst_md = str(self.sess / "archive" / "lane-r-20260101.md")
+        os.makedirs(os.path.dirname(dst_md))
+        with unittest.mock.patch.object(gen_sessions, "SESS_DIR", str(self.sess)):
+            gen_sessions._archive_session_dir("lane-r", dst_md)
+        moved = self.sess / "archive" / "lane-r-20260101" / "prs.tsv"
+        self.assertIn(SIX, moved.read_text())
+
+    def test_swarm_py_writes_five_columns_and_session_claims_reads_them_as_author(self):
+        led = {"repo": "acme/widgets", "tickets": {"K-1": {"repo": "acme/widgets", "pr": 5, "head": "abc1234def", "status": "pr",
+                                                           "pr_state": "open"}}}
+        with unittest.mock.patch.object(swarm, "pr_open", return_value=True):
+            written = swarm.prs_tsv(led)
+        row = written.splitlines()[1]
+        self.assertEqual(len(row.split("\t")), 5)
+        self.assertEqual(session_claims.parse_row(row, "acme"), ("acme/widgets#5", "author"))
+        self.assertEqual(session_claims.parse_row(SIX, "acme"), ("acme/widgets#12", "review"))
+
+    def test_cost_report_py_keeps_its_own_prs_tsv_and_never_reads_the_registry_file(self):
+        src = (KIT / "skills" / "cost-report" / "cost_report.py").read_text()
+        self.assertIn('work / "prs.tsv"', src)          # a different file: the report's own work dir
+        self.assertNotIn('"sessions"', src)
+        self.assertNotIn("SESS_DIR", src)
+
+
+if __name__ == "__main__":
+    unittest.main()
