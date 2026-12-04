@@ -3,8 +3,8 @@ name: notion-page-review
 description: "Reviews a Notion page tree (sub-pages, every thread) against the user's position, walks proposals in batches of 4, posts approved ones as replies or inline comments. Invoke when the user asks to \"go through\", \"catch up on\" or \"comment on\" a Notion page."
 compatibility: "Designed for Claude Code; needs notion (systems.*)"
 metadata:
-  version: "15"
-  updated: "2026-12-02"
+  version: "16"
+  updated: "2026-12-03"
   reviewed: "2026-11-04"
   requires: "notion"
   facts: "systems.slack"
@@ -62,7 +62,7 @@ Rules for the proposals:
 - `question`: `PAGE → section → anchor` line, blank line, `Proposed text:` + the exact text in quotes,
   blank line, `Post this?`. For inline items name the anchor phrase; for replies name the thread owner.
 - options, always these three, in this order: **Comment (Recommended)** · **Update wording** (the user types
-  the change via Other) · **Skip**.
+  the change in the free-text row) · **Skip**.
 - Any free-text answer = a wording change or a redirect. Rewrite, then **re-present it as `vN` in the
   next batch** — never post a rewrite unseen. A redirect ("send this to X instead") leaves the loop.
 - **Before each post, read that discussion again** (`notion-get-comments`): ingest read it once, and people reply

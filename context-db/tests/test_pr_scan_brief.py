@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -77,6 +78,12 @@ FIXTURE_SUMMARY = ("summary: union=40 candidates=5 shown=4 new=2 auto=1 auto_mod
                    "approved=2 cap=0 failed=0) degraded=1 errors=0 retries=0 out=/x")
 
 
+def columns(line: str) -> int:
+    """Terminal columns of a table row, link targets left out, wide characters as 2 (the rule of answer-format.md § Width)."""
+    text = re.sub(r"\]\([^)]*\)", "]", line)
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
+
+
 def documented_example() -> str:
     text = ANSWER_FORMAT.read_text()
     tail = text[text.index("## Worked example"):]
@@ -129,6 +136,95 @@ class BriefRendersTheDocumentedTemplate(unittest.TestCase):
         self.assertEqual(r.stdout, "NO-OP\n")
         self.assertEqual(json.loads((self.run_dir / "printed.json").read_text()), [])
 
+    def test_hidden_new_prints_the_extra_line_and_is_not_noop(self):
+        # DW-2 (#863): more unseen rows than max_rows -> the summary holds hidden_new and the brief says so.
+        # Fails on origin/main, which neither reads hidden_new nor prints the line.
+        summary = (FIXTURE_SUMMARY.replace(" new=2 ", " new=0 hidden_new=3 ")
+                   .replace(" pending_auto=1 ", " pending_auto=0 "))
+        r = self.render(fixture_rows(), summary)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotEqual(r.stdout, "NO-OP\n")
+        self.assertIn("\n+3 more unseen, not shown: [widgets#50](", r.stdout)
+        self.assertEqual([x["pr"] for x in json.loads((self.run_dir / "announced.json").read_text())], [50])
+        self.assertNotIn("more unseen", self.render(fixture_rows(), FIXTURE_SUMMARY).stdout)
+
+    def test_an_announced_hidden_row_is_not_named_again_and_a_noop_announces_nothing(self):
+        rows = fixture_rows()
+        rows[4]["announced"] = True
+        summary = FIXTURE_SUMMARY.replace(" new=2 ", " new=2 hidden_new=0 ")
+        r = self.render(rows, summary)
+        self.assertNotIn("more unseen", r.stdout)
+        self.assertEqual(json.loads((self.run_dir / "announced.json").read_text()), [])
+        r = self.render(rows, summary.replace(" new=2 ", " new=0 ").replace(" pending_auto=1 ", " pending_auto=0 "))
+        self.assertEqual(r.stdout, "NO-OP\n")
+        self.assertEqual(json.loads((self.run_dir / "announced.json").read_text()), [])
+
+    def test_every_row_of_the_worked_example_is_within_95_columns(self):
+        # DW-4 (#867): link targets left out. Fails on origin/main, whose first row is 173 wide.
+        rows = [ln for ln in documented_example().splitlines() if ln.startswith("| ")]
+        self.assertGreaterEqual(len(rows), 7)   # 4 rows and 3 table heads
+        for ln in rows:
+            self.assertLessEqual(columns(ln), 95, f"{columns(ln)} wide: {ln}")
+
+    def test_a_long_title_is_cut_to_keep_the_row_within_95(self):
+        rows = fixture_rows()
+        rows[0]["title"] = "Z" * 200
+        r = self.render(rows, FIXTURE_SUMMARY)
+        line = next(ln for ln in r.stdout.splitlines() if ln.startswith("| 1 |"))
+        self.assertLessEqual(columns(line), 95, line)
+        self.assertIn("…", line)
+
+    def test_a_cjk_title_and_a_long_login_stay_within_95_terminal_columns(self):
+        # N1/N2 of the review: wide characters count 2; a long name gives way before the row overflows
+        rows = fixture_rows()
+        rows[0]["title"] = "中文标题" * 20
+        rows[1].update(repo="acme/widgets", url=URL.format("widgets", 12345), author="some-very-long-login-name", lines=1234, files=12, pr=12345,
+                       humans=[{"login": "a", "state": "APPROVED"}, {"login": "b", "state": "COMMENTED"}])
+        r = self.render(rows, FIXTURE_SUMMARY)
+        data = [ln for ln in r.stdout.splitlines() if re.match(r"\| \d \|", ln)]
+        self.assertEqual(len(data), 4)
+        for ln in data:
+            self.assertLessEqual(columns(ln), 95, f"{columns(ln)}: {ln}")
+
+    def test_no_two_states_share_a_short_form_and_the_doc_lists_each(self):
+        # W2 of the review: every label row-state.py makes, in the section it puts it in
+        states = [("needs you (author replied)", "Needs you"), ("needs you (body refused)", "Needs you"),
+                  ("needs you (STOP)", "Needs you"), ("needs you (post uncertain)", "Needs you"),
+                  ("new (auto)", "New — not started"), ("new (manual)", "New — not started"),
+                  ("follow-up (auto)", "New — not started"), ("follow-up (manual)", "Follow-up — manual"),
+                  ("approve pending checks (retry gate)", "New — not started"),
+                  ("handled (review #7)", "Handled this tick"), ("handled", "Handled this tick"),
+                  ("watching (you approved)", "Watching"), ("watching (you requested changes)", "Watching")]
+        sys.path.insert(0, str(SCAN_DIR))
+        import brief
+        forms = [brief.state_cell({"state_label": lb, "section": sec}) for lb, sec in states]
+        self.assertEqual(len(set(forms)), len(forms), forms)
+        doc = ANSWER_FORMAT.read_text()
+        for (lb, _), form in zip(states, forms):
+            if "#7" in lb:
+                continue   # the doc writes the id as <id>
+            self.assertIn(f"| `{lb}` |", doc)
+            self.assertIn(f"| `{form}` |", doc)
+
+    def test_a_follow_up_auto_row_in_new_keeps_its_meaning(self):
+        rows = fixture_rows()
+        rows[1]["state_label"] = "follow-up (auto)"
+        r = self.render(rows, FIXTURE_SUMMARY)
+        line = next(ln for ln in r.stdout.splitlines() if ln.startswith("| 2 |"))
+        self.assertTrue(line.endswith("| follow-up auto |"), line)
+
+    def test_hidden_needs_prints_its_line_and_alone_is_not_a_wake(self):
+        summary = FIXTURE_SUMMARY.replace(" new=2 ", " new=0 hidden_needs=2 ").replace(" pending_auto=1 ", " pending_auto=0 ")
+        self.assertEqual(self.render(fixture_rows(), summary).stdout, "NO-OP\n")
+        r = self.render(fixture_rows(), FIXTURE_SUMMARY.replace(" new=2 ", " new=2 hidden_needs=2 "))
+        self.assertIn("\n+2 more rows that need you beyond max_rows\n", r.stdout)
+
+    def test_answer_format_states_the_width_rule(self):
+        # DW-5 (#867): the rule is in the doc; the example equal to the output is the test above
+        text = ANSWER_FORMAT.read_text()
+        self.assertIn("## Width", text)
+        self.assertIn("at most 95 terminal columns wide", text)
+
     def test_pending_auto_alone_is_not_noop(self):
         summary = FIXTURE_SUMMARY.replace(" new=2 ", " new=0 ")
         r = self.render(fixture_rows(), summary)
@@ -166,7 +262,7 @@ class BriefRendersTheDocumentedTemplate(unittest.TestCase):
 
     def test_follow_up_with_unreadable_threads_says_question_mark(self):
         row = {**fixture_rows()[0], "threads": {"open": None, "mine": None}}
-        self.assertEqual(self.why_now([row]), "author replied in ? threads")
+        self.assertEqual(self.why_now([row]), "replied in ?")
 
     def test_auto_comment_line_counts_pending_rows_none_of_which_is_shown(self):
         rows = [{**r, "auto_comment": {"eligible": False, "reason": "max_per_tick reached"}} for r in fixture_rows()]
@@ -259,9 +355,10 @@ class BriefAndMarkThroughASweep(unittest.TestCase):
         return subprocess.run(["bash", str(PR_SCAN), *args], env=self.env(fail_brief), capture_output=True, text=True,
                               timeout=90)
 
-    def ledger(self) -> list[dict]:
+    def ledger(self, status: str = "") -> list[dict]:
         p = self.state / "ledger.jsonl"
-        return [json.loads(ln) for ln in p.read_text().splitlines() if ln.strip()] if p.exists() else []
+        rows = [json.loads(ln) for ln in p.read_text().splitlines() if ln.strip()] if p.exists() else []
+        return [x for x in rows if x["status"] == status] if status else rows
 
     def latest(self) -> Path:
         return (self.out / "latest").resolve()
@@ -282,12 +379,13 @@ class BriefAndMarkThroughASweep(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         printed = json.loads((self.latest() / "printed.json").read_text())
         self.assertEqual(len(printed), 2)
-        shown_in_text = sorted(int(n) for n in re.findall(r"\[widgets#(\d+)\]", r.stdout.split("**Auto**")[0]))
-        marked = sorted(x["pr"] for x in self.ledger())
+        shown_in_text = sorted(int(n) for n in re.findall(r"\[(?:widgets)?#(\d+)\]", r.stdout.split("more unseen")[0]))
+        marked = sorted(x["pr"] for x in self.ledger("surfaced"))
+        self.assertEqual([x["pr"] for x in self.ledger("announced")], [101])   # the cut row: named, not seen
         self.assertEqual(marked, sorted(x["pr"] for x in printed))
         self.assertEqual(marked, shown_in_text)
         self.assertEqual(len(set(self.PRS) - set(marked)), 1)
-        self.assertTrue(all(x["status"] == "surfaced" for x in self.ledger()), self.ledger())
+        self.assertEqual(sorted(x["status"] for x in self.ledger()), ["announced", "surfaced", "surfaced"])
         self.assertNotIn("MARK —", r.stdout)   # marked already: no trailer to run
 
     def test_noop_after_the_printed_rows_were_marked_and_noop_marks_nothing(self):
@@ -313,7 +411,7 @@ class BriefAndMarkThroughASweep(unittest.TestCase):
         (run / "printed.json").write_text(json.dumps(json.loads((run / "printed.json").read_text())[:1]))
         m = self.scan("--mark-only", "--run", str(run), "--quiet")
         self.assertEqual(m.returncode, 0, m.stdout + m.stderr)
-        self.assertEqual(len(self.ledger()), 1)
+        self.assertEqual(len(self.ledger("surfaced")), 1)
 
     def test_mark_without_brief_is_a_usage_error(self):
         r = self.scan("--mark")
@@ -373,8 +471,13 @@ class BriefAndMarkThroughASweep(unittest.TestCase):
         self.assertRegex(lines[0], r"^PR QUEUE: 2 new · pending_auto=0 · errors=0 — read the brief: cat '.+/brief\.md'$")
         brief = Path(re.search(r"cat '(.+)'", lines[0]).group(1))
         self.assertTrue(brief.read_text().startswith("**PR QUEUE**"))
-        self.assertEqual(len(self.ledger()), 2)   # the loop marked the run after announcing it
-        r = self.monitor()   # the two shown rows are marked, the cut one is not shown: NO-OP, silence
+        self.assertEqual(len(self.ledger("surfaced")), 2)   # the loop marked the run after announcing it
+        self.assertEqual(len(self.ledger("announced")), 1)   # the cut row, named once
+        r = self.monitor()   # #863: the cut row was never seen, so it is shown first next tick, not hidden for good
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"^PR QUEUE: 1 new · ")
+        self.assertEqual(len(self.ledger("surfaced")), 3)
+        r = self.monitor()   # every row is marked now: NO-OP, silence
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout, "")
 
