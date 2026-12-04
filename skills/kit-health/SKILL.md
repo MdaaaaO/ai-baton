@@ -2,8 +2,8 @@
 name: kit-health
 description: "Audits the kit on this machine: frontmatter versioning, env-value leaks, env-store coverage, wiring, an engine smoke; `lint` mode checks the store. Run after `make claude_sync`, monthly, when a skill misbehaves, or to lint the store."
 metadata:
-  version: "91"
-  updated: "2026-12-02"
+  version: "92"
+  updated: "2026-12-03"
   reviewed: "2026-11-04"
   facts: "aws.profile kit-health"
 user-invocable: true
@@ -71,7 +71,7 @@ a health run: it stamps nothing in HEALTH and changes no kit file.
    unwanted). One line per finding (`ORPHAN`, `DEAD`, `STALE`, `AGED`, `UNCHECKED`) or `CLEAN`; read-only.
    Config enums too: `python3 $BATON/skills/kit-health/kit-health.py --lint-config` checks the pr-review config's
    `auto_approve.mode`, `auto_comment.mode`, `auto_comment.approve_on_clean` (a string, or an object whose `.mode`
-   counts) and `auto_comment.on_stop` (null or false read as off, as the script does), plus `auto_comment.approve_pending_hours` (a positive number); each bad value is one line, exit 2; no pr-review config at all: a "no config" line, exit 0 (the full run reports it as an error).
+   counts), `auto_comment.on_stop` (null or false read as off, as the script does) and `walk.auto_dive` (none, warn or all), plus `auto_comment.approve_pending_hours` (a positive number); each bad value is one line, exit 2; no pr-review config at all: a "no config" line, exit 0 (the full run reports it as an error).
 2. **Plan.** `ctx_lint.py plan` lists `FORK <domain> <model> <bytes>` lines (changed since the lint stamp, haiku, sonnet
    past 60 KB, at most 6) and `NOT READ <domain>` for the rest. Per `FORK` line, call `Agent` with that model and the
    brief in `docs/knowledge-lint.md`, the input being `ctx_lint.py bundle <domain>`; the forks run in parallel and use
