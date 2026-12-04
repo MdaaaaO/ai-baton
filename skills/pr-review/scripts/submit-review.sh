@@ -437,7 +437,7 @@ if [ "$cmd" = preview ]; then
   # Text is always printed indented six spaces, so a typed line never sits at column 0. A text holding a control character
   # (any of U+0000-U+0009, U+000B-U+001F, U+007F; line feed only breaks lines) is shown JSON-escaped line by line (backslash
   # as \\, TAB \t, CR \r, BS \b, FF \f, every other one \u00XX): the encoding is injective, two texts never share a preview.
-  # A "!! " note at column 0, a prefix the script prints for nothing else, sits directly above each such text and once at the end.
+  # A "!! " note at column 0, a prefix the script prints for nothing else, sits directly above each such field (path, comment, body: "!! <field> shown JSON-escaped") and once at the end; every field is marked on its own.
   # Only the display is encoded: the payload and the digest are as requested.
   vis='def ctl: "[\u0000-\u0009\u000b-\u001f\u007f]"; def cnt: [match(ctl; "g")] | length;
     def hx: "0123456789abcdef"[.:.+1];
@@ -447,14 +447,15 @@ if [ "$cmd" = preview ]; then
     def lines: if test(ctl) then split("\n") | map(enc(false)) else split("\n") end;
     def pvis: if test("[\u0000-\u001f\u007f]") then enc(true) else . end;
     def pcnt: [match("[\u0000-\u001f\u007f]"; "g")] | length;
-    def mark($n): if $n > 0 then "!! shown JSON-escaped (\($n) control characters):" else empty end;'
+    def mark($f; $n): if $n > 0 then "!! \($f) shown JSON-escaped (\($n) control characters):" else empty end;'
   jq -r "$vis"'
-    .comments[] | "  - \(.path|pvis):\(if .start_line then "\(.start_line)[\(.start_side)]-" else "" end)\(.line) [\(.side)]",
-      mark((.path|pcnt) + (.body|cnt)), (.body | lines[] | "      " + .)' <<<"$payload"
+    .comments[] | mark("path"; .path|pcnt),
+      "  - \(.path|pvis):\(if .start_line then "\(.start_line)[\(.start_side)]-" else "" end)\(.line) [\(.side)]",
+      mark("comment"; .body|cnt), (.body | lines[] | "      " + .)' <<<"$payload"
   jq -r '.comments | to_entries[] | select((.value.body | length) > 350) | "warning: inline comment \(.key + 1) (\(.value.path):\(.value.line)) is \(.value.body | length) characters (soft cap about 350) — review-writing.md § Body"' <<<"$payload" >&2
-  echo "-- body --"; jq -r "$vis"'mark(.body|cnt), (.body | lines[] | "      " + .)' <<<"$payload"; echo "-- end body --"
-  escaped=$(jq -r "$vis"'([.comments[] | (.path|pcnt) + (.body|cnt)] | add // 0) as $c | (.body|cnt) as $b
-    | if $c + $b > 0 then "!! shown JSON-escaped in this preview: \($c + $b) control characters (\($c) in inline comments, \($b) in the body); the posted text and the digest are unchanged" else empty end' <<<"$payload")
+  echo "-- body --"; jq -r "$vis"'mark("body"; .body|cnt), (.body | lines[] | "      " + .)' <<<"$payload"; echo "-- end body --"
+  escaped=$(jq -r "$vis"'([.comments[] | .path|pcnt] | add // 0) as $p | ([.comments[] | .body|cnt] | add // 0) as $c | (.body|cnt) as $b
+    | if $p + $c + $b > 0 then "!! shown JSON-escaped in this preview: \($p + $c + $b) control characters (\($p) in paths, \($c) in inline comments, \($b) in the body); the posted text and the digest are unchanged" else empty end' <<<"$payload")
   [ -z "$escaped" ] || echo "$escaped"
   echo "digest: $digest"
   [ "$shadow_eval" = 1 ] && echo "note: approve_on_clean is shadow — submit posts this COMMENT, then ledgers the gate's verdict: $shadow_verdict"

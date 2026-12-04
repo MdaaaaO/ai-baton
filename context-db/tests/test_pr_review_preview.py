@@ -191,6 +191,43 @@ class PreviewShowsWhatPosts(unittest.TestCase):
                 seen[out] = text
             self.assertEqual(len(seen), len(self.TEXTS))
 
+    def request_preview(self, path, comment, body="", files=None):
+        """Preview one request (typed path, comment, review body) and return (stdout, the payload the stub gh would receive)."""
+        files = files or [{"filename": path, "status": "modified", "patch": PATCH2}]
+        req = self.tmp / "req.json"
+        req.write_text(json.dumps({"event": "COMMENT", "body": body, "comments": [{"path": path, "line": 4, "body": comment}]}))
+        r = subprocess.run(["bash", str(SUBMIT), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD,
+                            "--request", str(req)], env=self.env(files), capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        digest = next(l.split()[-1] for l in r.stdout.splitlines() if l.startswith("digest:"))
+        return r.stdout, digest  # the digest is over the posted bytes: equal digests = identical payloads
+
+    def test_the_verifiers_pair_gives_two_previews(self):
+        a, _ = self.request_preview("a\tb.py", "x\\u0007")  # path with a real TAB, comment: typed backslash-u0007
+        b, _ = self.request_preview("a\\tb.py", "x\x07")  # typed backslash-t in the path, comment with a real BEL
+        self.assertNotEqual(a, b)
+        self.assertIn("!! path shown JSON-escaped (1 control characters):\n  - a\\tb.py:4", a)
+        self.assertNotIn("!! comment shown", a)
+        self.assertIn("!! comment shown JSON-escaped (1 control characters):\n      x\\u0007\n", b)
+        self.assertNotIn("!! path shown", b)
+
+    def test_no_two_requests_with_different_paths_comments_or_bodies_share_a_preview(self):
+        paths = ["a\tb.py", "a\\tb.py", "ab.py"]
+        texts = ["x", "x\x07", "x\\u0007", "x\\x07"]
+        bodies = ["", "x", "x\n", "y\x07", "y\\u0007"]
+        files = [{"filename": p, "status": "modified", "patch": PATCH2} for p in paths]
+        seen = {}
+        for p in paths:
+            for c in texts:
+                for b in bodies:
+                    out, digest = self.request_preview(p, c, b, files)
+                    if out in seen:
+                        # only requests that post the same bytes may share a preview: the review body loses its trailing
+                        # line feed before the marker, so "x" and "x\n" post identically (compared by the digest)
+                        self.assertEqual(digest, seen[out][1], f"{(p, c, b)!r} and {seen[out][0]!r} share a preview")
+                    else:
+                        seen[out] = ((p, c, b), digest)
+
     def test_the_note_is_at_column_zero_only_for_a_text_with_a_control_character_and_counts_them(self):
         for where in ("comment", "body"):
             for text in self.TEXTS:
@@ -203,8 +240,9 @@ class PreviewShowsWhatPosts(unittest.TestCase):
                         self.assertIn("      " + line + "\n", out)
                 else:
                     self.assertEqual(len(notes), 2, f"{text!r}: {out}")  # at the text, once in the summary
-                    self.assertEqual(notes[0], f"!! shown JSON-escaped ({n} control characters):")
+                    self.assertEqual(notes[0], f"!! {where} shown JSON-escaped ({n} control characters):")
                     self.assertIn(f"{n} control characters (", notes[1])
+                    self.assertIn(f"{n} in the body)" if where == "body" else f"{n} in inline comments, 0 in the body)", notes[1])
                     for ch in text:
                         if ch != "\n" and (ord(ch) < 32 or ord(ch) == 127):
                             self.assertNotIn(ch, out)  # no raw control character reaches the terminal
