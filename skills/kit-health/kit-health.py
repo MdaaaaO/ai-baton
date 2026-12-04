@@ -1555,7 +1555,7 @@ def config_enum_errors(cfg: dict) -> list[str]:
 
 def config_placeholder_warnings(cfg: dict, today: dt.date | None = None) -> list[str]:
     """One line per `<...>` placeholder left in `decided`, `shadow_review_due` or a `require_bot_review` entry of
-    the auto_approve block, and one for a `shadow_review_due` date already past while `mode` is `shadow` (#861).
+    the auto_approve block, and one for a `shadow_review_due` date already past while `mode` is `shadow`.
     Nothing when `auto_approve.mode` is off or absent: a gate that is off reads none of them."""
     mode = pr_review_key(cfg, "auto_approve.mode")
     if not isinstance(mode, str) or mode == "off":
