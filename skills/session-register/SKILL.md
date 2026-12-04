@@ -50,7 +50,7 @@ entries before touching a shared epic, PR or worktree.
    *lane* = the repo or area, *topic* = what you own (a successor on the same lane adds `-2`, `-3`). The name is
    public (it ends every PR body and comment on your own PRs), so no person, org or private project in it — a new
    name embedding one of `tracker.repos`, a domain name or the `tracker.key_regex` shape is refused, and so is a
-   placeholder topic (`<lane>-lane-<n>`). Rules in full: `reference/lifecycle.md` § Naming. Get your `ref` from
+   placeholder topic (`<lane>-lane-<n>`). Rules in full: `reference/lifecycle.md` § Naming. `CLAIM` = the PRs you hold, role `author`/`review`/`watch`: § Review claims. Get your `ref` from
    `ListAgents` (your own row):
 
    ```sh
@@ -58,8 +58,6 @@ entries before touching a shared epic, PR or worktree.
         REPOS=<repo[,repo]> WORKING="<current ticket/PR in one line>" \
         RESP="<what you own; what others should coordinate with you on>" [CLAIM=<owner/repo#n:role>[,…]]
    ```
-   `CLAIM` records the PRs you hold (role `author`, `review` or `watch`) as six-column rows of `sessions/<name>/prs.tsv`;
-   `session_claims.py who <owner/repo#n>` and `pr-scan` read them (`reference/lifecycle.md` § Review claims).
    A successor adds `SUCCESSOR_OF=<predecessor>`: registration then prints `predecessor <name> open PRs:` from that
    session's `sessions/<name>/prs.tsv` (the prose `## Open PRs` only as a fallback; `none` when empty) - the list
    step 4 re-arms or drives - and, for an orchestrator, a `live assignments` block from the swarm ledger. It also
