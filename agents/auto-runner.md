@@ -25,9 +25,10 @@ gate's output object. Do this:
    Non-zero exit, no `$CTX/bundle.json` (the mark of a complete bundle), or `manifest.json.head != HEAD` →
    `AUTO: fallback — head moved / fetch failed`.
    Everything you need is under `$CTX`: `head/<path>` (file at head), `base/<path>`, `diffs/`, `bundle.json`.
-   A file the bundle could not show never counts as reviewed for an approval: `bundle.json` `coverage.files_complete` false,
-   a non-empty `coverage.unreadable`, or any touched file with a `no-patch` or other `skipped.tsv` row →
-   `AUTO: fallback — bundle cannot show every touched file`.
+   A file the bundle could not show never counts as reviewed for an approval: no `coverage` record in `bundle.json` (an older
+   script's bundle), `coverage.files_complete` not `true`, or a non-empty `coverage.unreadable` →
+   `AUTO: fallback — bundle cannot show every touched file`. A `skipped.tsv` row alone is no reason: a glob-skipped lockfile
+   keeps its patch in `diffs/` and is not listed in `coverage.unreadable`.
 2. Run each live `gh api` read below as `$BATON/bin/kgh api …` (it applies the token placeholder; `kgh` exit 3 means its `gh-env` failed: a `NEEDS gh reauth`, like an auth failure).
    **docs**: every path, command, flag, table, DAG id or model name the changed text names must exist at
    the head ref — grep `head/` first, then at most 5 `$BATON/bin/kgh api repos/<o>/<r>/contents/<path>?ref=<HEAD>`

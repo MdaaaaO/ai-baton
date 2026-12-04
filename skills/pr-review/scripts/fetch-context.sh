@@ -13,10 +13,16 @@
 # entry before any network call; never the completeness mark, that is bundle.json), manifest.json or pr.json (a failed pre-marker fetch).
 # A non-empty --out dir with none of them, one naming another repo or PR, or a symlinked head/base/diffs, is refused.
 # Base blobs come from the merge base of base and head (manifest.json merge_base), or from base.sha when the compare call fails.
-# Coverage (manifest.json and bundle.json `coverage`): files_listed vs pr_meta.changed_files (files_complete is false when the list is shorter, or
-# changed_files is unknown), and `unreadable` = every listed file GitHub sent no `patch` for (binary, or a diff too large), with a reason.
-# One row per file: a glob, cap, size or fetch-failed row wins, the `no-patch` row is added only when none of them names the file (the
-# file stays in coverage.unreadable either way). Such a file gets one `no-patch` row in skipped.tsv (when no other row names it) and a null `diff` in bundle.json. Recording only: nothing here
+# Coverage (manifest.json and bundle.json `coverage`, written before bundle.json so a complete bundle always has it): files_listed vs
+# pr_meta.changed_files; files_complete is true only when the list holds at least changed_files AND is under the files API cap (FILES_CAP=3000: the
+# script pages to the end, a failed page is exit 1, and a list at the cap may be cut by GitHub, so it is never called complete; an unknown
+# changed_files is not complete either). `unreadable` = a listed file with no `patch` whose content the bundle cannot show: it changed content
+# (additions+deletions > 0), or both copies are not in the bundle to prove it did not (binary, diff too large, size/cap/glob skip). NOT unreadable
+# (listed in `no_content`, no skipped.tsv row): no patch, no changed lines and the head/ and base/ copies are identical (pure rename, mode-only
+# change) or the file is empty (added or removed). A file with a patch is never unreadable, whatever skip row it has; one with no patch whose head/
+# and base/ copies exist stays unreadable (the interactive runner may read the two copies; an unattended approval falls back).
+# One row per file in skipped.tsv: a glob, cap, size or fetch-failed row wins; an unreadable file no other row names gets one `no-patch` row.
+# Every no-patch file has a null `diff` in bundle.json. Recording only: nothing here
 # changes what is deleted or when bundle.json is written.
 # Prints the manifest summary; the SKILL tells the model what to do with it.
 set -uo pipefail
@@ -157,8 +163,8 @@ jq -n --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg base "$base
   --argjson checks "$(jq -c --slurpfile s "$out/status.json" '{total: length, not_green: [.[] | select(.status=="completed" and (.conclusion!="success" and .conclusion!="skipped" and .conclusion!="neutral")) | "\(.name): \(.conclusion)"], pending: ([.[] | select(.status!="completed")] | length), status: {state: $s[0].state, total: $s[0].total_count, not_success: [$s[0].statuses[] | select(.state!="success") | "\(.context): \(.state)"]}}' "$out/checks.json")" \
   --argjson cov "$(jq -c --argjson cm "$(jq -c '.changed_files // null' "$out/pr.json")" '
       [.[] | select(.patch | not) | {path: .filename, reason: "no-patch: GitHub sent no patch (binary file, or a diff too large)"}] as $u
-      | {files_listed: length, changed_files: $cm, files_complete: ($cm != null and ($cm|type)=="number" and length >= $cm),
-         unlisted: (if ($cm|type)=="number" and $cm > length then $cm - length else 0 end), unreadable: $u}' "$out/files.json")" \
+      | {files_listed: length, changed_files: $cm, files_complete: ($cm != null and ($cm|type)=="number" and length >= $cm and length < 3000),
+         unlisted: (if ($cm|type)=="number" and $cm > length then $cm - length else 0 end), unreadable: $u, no_content: []}' "$out/files.json")" \
   --arg out "$out" --arg fetched "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   '{repo:$repo, pr:$pr, head:$head, base:$base, merge_base:(if $merge_base=="" then null else $merge_base end), merge_base_source:$mbsrc, mode:$mode, me:$me, pr_meta:$prj,
     my_last_review:(if $mine==null then null else {id:$mine.id, state:$mine.state, commit_id:$mine.commit_id, submitted_at:$mine.submitted_at, marker_head:$marker_head, html_url:$mine.html_url} end),
@@ -181,6 +187,7 @@ if [ "$bundle" = 1 ]; then
   jq -r '.[] | select(.patch) | @base64' "$out/files.json" | while IFS= read -r b; do
     f=$(base64 -d <<<"$b"); p=$(jq -r .filename <<<"$f"); mkdir -p "$out/diffs/$(dirname "$p")"
     jq -r '"--- a/\(.previous_filename // .filename)\n+++ b/\(.filename)\n\(.patch)"' <<<"$f" > "$out/diffs/$p.patch"; done
+  NOPATCH=$(jq -c '[.[] | select(.patch | not) | {path: .filename, status, prev: (.previous_filename // .filename), n: ((.additions // 0) + (.deletions // 0))}]' "$out/files.json") || fail "files.json unreadable for the coverage record"
   # files.json keeps no `patch` field from here on: the same text is in diffs/ and diff.patch (#781)
   jq -c 'map(del(.patch))' "$out/files.json" > "$out/files.json.tmp" && mv "$out/files.json.tmp" "$out/files.json" || { rm -f "$out/files.json.tmp"; echo "files.json patch strip failed" >> "$ERR"; }
   # contents at head (added/modified/renamed) and base (modified/removed/renamed) — capped by count and size.
@@ -273,7 +280,24 @@ if [ "$bundle" = 1 ]; then
     done
   fi
   rm -rf "$BLOBERR"
-  # a file GitHub sent no `patch` for has no diffs/ file: one `no-patch` row unless a glob, cap, size or fetch row already names it
+  # coverage, final: a no-patch file is unreadable unless nothing changed in it AND the copies in the bundle prove it (header)
+  unread="[]"; nocontent="[]"
+  while IFS=$'\t' read -r p st pv n; do
+    [ -n "$p" ] || continue
+    same=0
+    if [ "${n:-1}" = 0 ]; then
+      case $st in
+        added) [ -f "$out/head/$p" ] && [ ! -s "$out/head/$p" ] && same=1 ;;
+        removed) [ -f "$out/base/$p" ] && [ ! -s "$out/base/$p" ] && same=1 ;;
+        *) [ -f "$out/head/$p" ] && [ -f "$out/base/$pv" ] && cmp -s "$out/head/$p" "$out/base/$pv" && same=1 ;;
+      esac
+    fi
+    if [ "$same" = 1 ]; then nocontent=$(jq -c --arg p "$p" --arg s "$st" '. + [{path: $p, reason: ("no-content-change: " + $s + ", no changed lines, identical or empty")}]' <<<"$nocontent")
+    else unread=$(jq -c --arg p "$p" '. + [{path: $p, reason: "no-patch: GitHub sent no patch (binary file, or a diff too large)"}]' <<<"$unread"); fi
+  done < <(jq -r '.[] | [.path, .status, .prev, (.n|tostring)] | @tsv' <<<"$NOPATCH")
+  jq -c --argjson u "$unread" --argjson nc "$nocontent" '.coverage.unreadable = $u | .coverage.no_content = $nc' "$out/manifest.json" > "$out/manifest.json.tmp" \
+    && mv "$out/manifest.json.tmp" "$out/manifest.json" || { rm -f "$out/manifest.json.tmp"; fail "coverage record could not be written to manifest.json"; }
+  # a file GitHub sent no `patch` for and the bundle cannot show has no diffs/ file: one `no-patch` row unless a glob, cap, size or fetch row already names it
   while IFS= read -r p; do
     [ -n "$p" ] || continue
     cut -f1 "$out/skipped.tsv" | grep -qxF -- "$p" && continue
@@ -320,9 +344,9 @@ if [ "$bundle" = 1 ]; then
     fi
   fi
   jq -n --slurpfile m "$out/manifest.json" --slurpfile f "$out/files.json" --slurpfile t "$out/threads.json" --slurpfile c "$out/checks.json" --slurpfile s "$out/status.json" \
-     --argjson bh "$bundled_head" --argjson bb "$bundled_base" --argjson sk "$skipped" --arg kb "$out/kb-traps.md" --arg skd "$out/skipped.tsv" \
+     --argjson np "$(jq -c '[.[].path]' <<<"$NOPATCH")" --argjson bh "$bundled_head" --argjson bb "$bundled_base" --argjson sk "$skipped" --arg kb "$out/kb-traps.md" --arg skd "$out/skipped.tsv" \
      '{manifest: $m[0],
-       files: [$f[0][] | {filename, status, additions, deletions, changes, previous_filename, head: ("head/" + .filename), base: ("base/" + (.previous_filename // .filename)), diff: (.filename as $fn | if ($m[0].coverage.unreadable | map(.path == $fn) | any) then null else "diffs/" + .filename + ".patch" end)}],
+       files: [$f[0][] | {filename, status, additions, deletions, changes, previous_filename, head: ("head/" + .filename), base: ("base/" + (.previous_filename // .filename)), diff: (.filename as $fn | if ($np | map(. == $fn) | any) then null else "diffs/" + .filename + ".patch" end)}],
        unresolved_threads: [$t[0][] | select(.is_resolved|not) | {id, path, line, root_author, last_author, mine, n_comments, last_comment: (.comments[-1] | {author, body: .body[:600], url})}],
        checks: $c[0], status: $s[0],
        coverage: $m[0].coverage,

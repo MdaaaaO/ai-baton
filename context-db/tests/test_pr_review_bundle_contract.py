@@ -74,11 +74,23 @@ class BundleContract(unittest.TestCase):
         self.assertRegex(flat, r"not read in full[^.]*at most 3 paths")
         self.assertIn("not reviewed:", norm(self.ref), "runner.md's NOTE row does not carry the not-reviewed lines to the walk")
 
-    def test_auto_runner_falls_back_on_a_file_the_bundle_could_not_show(self):
+    def test_auto_runner_falls_back_on_the_coverage_record_only(self):
+        """The rule is keyed on bundle.json's coverage: missing record, files_complete not true, unreadable non-empty.
+        A skipped.tsv row alone is no reason (a glob-skipped lockfile keeps its patch: the patch-bump class stays on)."""
         flat = norm(AUTO_RUNNER.read_text(encoding="utf-8"))
-        for needle in ("coverage.files_complete", "coverage.unreadable", "`no-patch`", "`skipped.tsv`",
-                       "AUTO: fallback — bundle cannot show every touched file"):
+        for needle in ("no `coverage` record in `bundle.json`", "`coverage.files_complete` not `true`",
+                       "a non-empty `coverage.unreadable`", "AUTO: fallback — bundle cannot show every touched file",
+                       "A `skipped.tsv` row alone is no reason"):
             self.assertIn(needle, flat, f"auto-runner.md lost its coverage fallback: {needle}")
+        self.assertNotIn("other `skipped.tsv` row", flat)
+
+    def test_the_walk_note_row_carries_not_reviewed_and_the_runner_names_the_null_diff(self):
+        row = norm(next(line for line in RUNNER_REF.read_text(encoding="utf-8").splitlines() if line.startswith("| `NOTE:`")))
+        self.assertIn("`not reviewed: <path> (<reason>)`", row)
+        self.assertIn("never read the sheet as covering it", row)
+        runner = norm(self.runner)
+        self.assertIn("whose `bundle.json` `diff` is null", runner)
+        self.assertIn("`coverage.no_content`", runner)
 
     def test_the_generated_bundle_note_does_not_forbid_the_allowed_live_read(self):
         fetch = (KIT / "skills" / "pr-review" / "scripts" / "fetch-context.sh").read_text(encoding="utf-8")

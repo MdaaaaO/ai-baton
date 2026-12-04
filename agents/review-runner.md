@@ -50,13 +50,17 @@ lookup (step 2) is tracker enrichment, not a repo read.
      unresolved threads with their last comment, checks+statuses), `diff.patch` and `diffs/<path>.patch`,
      `head/<path>` (file at the PR head), `base/<path>` (file at the merge base when `manifest.json.merge_base` is set, else at the base sha — this IS the baseline, and its ref is the baseline ref; no `bundle.json` = no complete bundle),
      `kb-traps.md` (repo KB: any `##`/`###` heading containing "traps" + sections matching touched paths), `threads.json`,
-     `review_comments.json`, `issue_comments.json`, `skipped.tsv` (touched files left out of `head/` and `base/` and why;
-     their diff is still in `diffs/`, except a `no-patch` row: GitHub sent none, `bundle.json` has `diff: null`).
+     `review_comments.json`, `issue_comments.json`, `skipped.tsv` (touched files the bundle cannot show in full, and why: left out of `head/` and `base/`, or a `no-patch` row;
+     their diff is still in `diffs/`, except a file whose `bundle.json` `diff` is null — every path of `coverage.unreadable`, whatever its row says: GitHub sent no patch).
+     For a `no-patch` row with `head/` and `base/` both present, comparing the two copies is the read and needs no live read.
    **What the bundle could not show.** For each `skipped.tsv` path, review its patch. When the full file could change a
    finding and no live read was made, add `NOTE: not read in full: <path> (<reason>)`, at most 3 paths, then
    `not read in full: <n> more`. A path in `bundle.json` `coverage.unreadable` (a touched file with no patch) is not
-   reviewed unless the one bounded live read, or a compare of its `head/` and `base/` copies, settled it: otherwise add
-   `NOTE: not reviewed: <path> (<reason>)`, one line per path, never cut. `coverage.files_complete: false` means GitHub
+   reviewed unless the one bounded live read, or a compare of its `head/` and `base/` copies, settled it (then name it as
+   `read from the copies, no patch`): otherwise add `NOTE: not reviewed: <path> (<reason>)`, one line per path, never cut
+   (when 4 or more share one reason: `not reviewed: <n> files (<first 3>, …) (<reason>)`, the full list stays in `coverage.unreadable`).
+   A path in `coverage.no_content` (pure rename, mode-only change, empty file) has nothing to read; a mode change is still a behaviour
+   change, so say an exec-bit flip in the finding when `files[].filename` is a script. `coverage.files_complete: false` means GitHub
    listed fewer files than the PR changed: add `NOTE: not reviewed: <n> changed files beyond the listed ones` (`coverage.unlisted`).
    Never write a sheet that reads as clean over a file you could not read.
    Respect `mode`: `full` (no prior review by us: the whole diff) / `follow_up` (build the
