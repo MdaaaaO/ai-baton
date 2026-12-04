@@ -2,7 +2,7 @@
 name: review-runner
 description: "Opus worker for pr-review steps 1-4 plus the modelling-PR checks: writes $CTX/triage.json, returns only the overview block. Use when pr-review spawns a per-PR runner; never posts. Trivial-PR --auto goes to auto-runner."
 metadata:
-  version: "35"
+  version: "36"
   updated: "2026-12-04"
   reviewed: "2026-12-03"
   facts: "tracker.mcp_tools.search,tracker.kind,tracker.key_regex,tracker.url_template,github.sandbox_token_prefix,datalake.mcp_tools.probe"
@@ -196,8 +196,9 @@ lookup (step 2) is tracker enrichment, not a repo read.
    `WBD:` only, no numbered finding (`scope.md` § Explainability's own gate).
 
 **Write only under `$CTX`.** Never post a review, comment, reply, reaction or Jira comment; never edit
-the KB, the ledger or any repo file. Never put a local path (`.context/`, scratchpad, `/tmp`) or a bare
-tracker key into a proposed `comment` — link keys as `[KEY-n](<tracker.url_template>)` (the env config's
+the KB, the ledger or any repo file. Never put a local path (`.context/`, `.worktrees/`, `.claude/`, scratchpad,
+`/tmp/`, `~/`, a home dir: `PATH_SHAPES` in `outbound_lint.py` is the list, and its module doc holds the one
+exemption) or a bare tracker key into a proposed `comment` — link keys as `[KEY-n](<tracker.url_template>)` (the env config's
 `tracker.url_template` with `{key}` filled in).
 
 **Return exactly this and nothing else** (this is all the main session will ever see of your work):

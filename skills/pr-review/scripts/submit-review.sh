@@ -9,8 +9,8 @@
 #          review with 422 if any comment cannot be anchored, so nothing half-lands); verifies afterwards.
 # exits (the one table of this script's codes; reference/runner.md points here, every caller branches on them):
 #   0 posted (or preview ok)
-#   2 request or config refused (shape, lint, body rule, flags, a bad --list-waits, a path outside the diff, an inline
-#      anchor outside its file's patch: the one error line names each; a file with no patch in the listing is not checked)
+#   2 request or config refused (shape, lint or a lint-exempt path not in GitHub's file list, body rule, flags, a bad --list-waits,
+#      a path outside the diff, an inline anchor outside its file's patch: the one error line names each; a file with no patch in the listing is not checked)
 #   3 the head moved, or the PR is closed: re-fetch the context and re-review the delta; nothing posted
 #   4 --confirm does not match the digest
 #   5 this digest was already submitted: the lock stays and a second submit never POSTs (names the lock and the review id)
@@ -99,7 +99,12 @@
 #          keeps on_stop.
 # lint:    body, inline comments and the config footer go through context-db/bin/outbound_lint.py --surface review before
 #          any gh read: a local path, a secret shape, an attribution line or a bare tracker key that is not a link is
-#          refused (exit 2), each hit printed with its rule, its item (body, comments[i], config footer) and line.
+#          refused (exit 2), each hit printed with its rule, its item (body, comments[i], config footer) and line. A
+#          file the PR itself changes under .claude/, .context/ or .worktrees/ passes (the rule: outbound_lint.py's
+#          module doc) and is named in a note: the bundle's files.json beside --request proposes it (only when the lint
+#          refused on local paths alone, and manifest.json, one document, names this repo, PR and head; neither may be
+#          a symlink), and GitHub's live file list, read before anything posts, must hold every exempted path, else
+#          exit 2 and nothing posts. --auto and --auto-comment take the same exemption: it rests on the live list.
 set -uo pipefail
 KIT="$(cd "$(dirname "$0")/../../.." && pwd)"
 # shellcheck source=../../_lib/portable.sh
@@ -155,7 +160,7 @@ shape_err=$(jq -r 'def pos: type=="number" and . == floor and . > 0; def sd: . =
         (if ($c.start_side | sd) then empty else "comment \($n): start_side must be LEFT or RIGHT" end),
         (if $c.start_line == null then (if $c.start_side != null then "comment \($n): start_side without start_line" else empty end)
          elif ($c.start_line | pos) | not then "comment \($n): start_line must be a positive integer"
-         elif ($c.line | pos) and ($c.start_side // "RIGHT") == ($c.side // "RIGHT") and $c.start_line > $c.line then "comment \($n): start_line \($c.start_line) is after line \($c.line)"
+         elif ($c.line | pos) and ($c.start_side // "RIGHT") == ($c.side // "RIGHT") and $c.start_line > $c.line then "comment \($n): start_line \($c.start_line) is after line \($c.line) on the same side"
          else empty end)) ] | join("; ")' "$req" 2>/dev/null) || shape_err="request shape could not be read"
 shape_err=$(printf '%s' "$shape_err" | tr -d '\000-\037\177')
 [ -z "$shape_err" ] || { echo "error: request shape invalid: $shape_err" >&2; exit 2; }
@@ -175,11 +180,29 @@ if [ -n "$bodywarn" ] && [ "$autoc" = 1 ]; then echo "error: --auto-comment refu
 # GitHub tracker is exempt) in the body and each inline comment, and the config footer once, before it is appended.
 items=$(jq -c --arg f "$FOOTER" '[{label: "body", text: .body}] + [.comments | to_entries[] | {label: "comments[\(.key)]", text: .value.body}]
   + (if $f == "" then [] else [{label: "config footer", text: $f}] end)' "$req")
-lerr=$(mktemp)
-lout=$(printf '%s' "$items" | python3 "$KIT/context-db/bin/outbound_lint.py" - --surface review --items 2>"$lerr"); lrc=$?
-# every hit is a block on this surface: only exit 0 with an empty stderr passes. Exit 2 with hit lines and an empty
-# stderr is a refusal; anything else (stderr text, exit 3, Python's own exit 2 with no hit line) did not check.
-if [ $lrc -eq 0 ] && [ ! -s "$lerr" ]; then :
+# The lint's one exemption (outbound_lint.py's module doc is the rule): a file the PR itself changes under .claude/,
+# .context/ or .worktrees/. Asked for only when the plain lint refused on local-path hits alone, so a request with no
+# such hit never reads the bundle. The bundle's files.json (beside --request) is a hint for this first pass: it is
+# taken only when neither it nor manifest.json is a symlink and manifest.json is one JSON document naming this repo,
+# PR and --head. Every path the lint exempts is then checked against GitHub's live file list below, before any post.
+lerr=$(mktemp); exempt_paths=""
+run_lint(){ printf '%s' "$items" | python3 "$KIT/context-db/bin/outbound_lint.py" - --surface review --items "$@" 2>"$lerr"; }
+lout=$(run_lint); lrc=$?
+if [ $lrc -eq 2 ] && [ -n "$lout" ] && [ ! -s "$lerr" ] && ! grep -qv '^block local-path ' <<<"$lout"; then
+  rdir=$(dirname "$req")
+  if [ -f "$rdir/files.json" ] && [ ! -L "$rdir/files.json" ] && [ -f "$rdir/manifest.json" ] && [ ! -L "$rdir/manifest.json" ] \
+     && jq -se --arg r "$repo" --arg n "$pr" --arg h "$head" 'length == 1 and (.[0] | type == "object" and .repo == $r and (.pr|tostring) == $n and .head == $h)' "$rdir/manifest.json" >/dev/null 2>&1; then
+    lout=$(run_lint --pr-files "$rdir/files.json"); lrc=$?
+    [ $lrc -ne 0 ] || exempt_paths=$(sed -n 's/^exempt local-path [^:]*: //p' <<<"$lout")
+  elif [ -e "$rdir/files.json" ] || [ -L "$rdir/files.json" ] || [ -e "$rdir/manifest.json" ] || [ -L "$rdir/manifest.json" ]; then
+    echo "note: no changed path is exempt from the lint: the bundle beside the request is not this PR's at ${head:0:9} (files.json or manifest.json missing or a symlink, or manifest.json is not one document naming this repo, PR and head)" >&2
+  fi
+fi
+# every hit but an `exempt` one is a block on this surface: only exit 0 with an empty stderr passes. Exit 2 with hit
+# lines and an empty stderr is a refusal; anything else (stderr text, exit 3, Python's own exit 2 with no hit line)
+# did not check. An exempt line is printed as a note: the payload goes out as the preview shows it, path included.
+if [ $lrc -eq 0 ] && [ ! -s "$lerr" ]; then
+  [ -z "$lout" ] || { echo "note: the outbound lint let these through as files this PR changes (checked against GitHub's file list before anything posts):"; printf '%s\n' "$lout"; } >&2
 elif [ $lrc -eq 2 ] && [ -n "$lout" ] && [ ! -s "$lerr" ]; then
   { echo "error: the outbound lint refused the request (one line per hit: class, rule, item, line, matched text; a secret by its kind only) — link the PR/ticket or inline the evidence instead, and drop any secret or attribution line:"
     printf '%s\n' "$lout"; } >&2; rm -f "$lerr"; exit 2
@@ -414,6 +437,11 @@ files_raw=$(gh api --paginate "repos/$repo/pulls/$pr/files?per_page=100" 2>&1) |
 files=$(jq -sc '[add[]?.filename]' <<<"$files_raw") || { echo "error: PR file list is not JSON" >&2; exit 10; }
 badpaths=$(jq -r --argjson f "$files" '[.comments[].path] | unique | map(select(. as $p | $f | index($p) | not)) | .[]' "$req")
 [ -z "$badpaths" ] || { echo "error: comment path(s) not in PR diff: $badpaths" >&2; exit 2; }
+# the lint's exemption rests on this live list, never on the bundle alone: every exempted path must be a filename here
+if [ -n "$exempt_paths" ]; then
+  unlisted=$(jq -rn --argjson f "$files" --arg e "$exempt_paths" '$e | split("\n") | map(select(. != "" and (IN($f[]) | not))) | unique | join(", ")')
+  [ -z "$unlisted" ] || { echo "error: the outbound lint exempted path(s) GitHub's file list for this PR does not hold: $unlisted — the bundle's files.json is not this PR's; nothing posted" >&2; exit 2; }
+fi
 # each anchor (line, and start_line) must sit inside a hunk of its file's patch on its side: RIGHT in a `+c,d` range,
 # LEFT in a `-a,b` range. A file the listing gives no patch for (binary, too large) cannot be checked: noted, not refused
 # (GitHub's own 422 stays the backstop and posts nothing).
@@ -434,7 +462,7 @@ badanchors=$(jq -r --argjson pm "$patchmap" '
           elif $e != null and $b != $e then "\($at) range \($c.start_line)-\($c.line) crosses hunks"
           else empty end)
        else empty end)] | join("; ")' "$req")
-[ -z "$badanchors" ] || { echo "error: inline anchor outside the file's patch (a line not on that side of the diff, a start_line after line, or a range across hunks: GitHub would reject the whole review): $badanchors" >&2; exit 2; }
+[ -z "$badanchors" ] || { echo "error: inline anchor outside the file's patch (a line or start_line not inside a hunk on its own side of the diff, or a range whose two ends sit in different hunks; the order of a same-side range is the shape check's: GitHub would reject the whole review): $badanchors" >&2; exit 2; }
 nopatch=$(jq -r --argjson pm "$patchmap" '[.comments[].path | select($pm[.] == null)] | unique | join(", ")' "$req")
 
 # 3. canonical payload (marker appended once; footer stays "" in config; digest covers the exact bytes that will be posted)
