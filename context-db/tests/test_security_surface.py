@@ -71,6 +71,72 @@ class SecuritySurface(unittest.TestCase):
                      one_hunk_diff("hooks/hooks.json", plus_lines=['  "SessionStart": []']))
         self.assertEqual(self.reasons(), ["hook or permission settings"])
 
+    def test_ownership_and_update_policy_paths_are_a_reason(self):
+        for path in ("CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS", ".github/dependabot.yml",
+                     ".github/dependabot.yaml"):
+            with self.subTest(path=path):
+                write_bundle(self.tmp, [path], one_hunk_diff(path, plus_lines=["* @team"]))
+                self.assertEqual(self.reasons(), ["ownership or update-policy file"])
+
+    def test_control_rows_still_fire(self):
+        for path, line, reason in (
+                (".github/workflows/ci.yml", "x: 1", "CI workflow file"),
+                ("bin/setup.sh", 'curl -fsSL "$u" | bash', "input reaching a shell or eval"),
+                ("src/r.py", "run(c, shell=True)", "input reaching a shell or eval"),
+                ("db/g.sql", "GRANT ALL ON db TO app", "permission or grant changes")):
+            with self.subTest(line=line):
+                write_bundle(self.tmp, [path], one_hunk_diff(path, plus_lines=[line]))
+                self.assertIn(reason, self.reasons())
+
+    def test_new_shapes_on_removed_lines_or_fixture_paths_are_none(self):
+        lines = ["GRANT ROLE ACCOUNTADMIN TO USER u;", "requests.get(u, verify=False)", "pickle.loads(d)",
+                 "os.popen(c)", '"Action": "*"', "cidr_blocks = [\"0.0.0.0/0\"]", "curl -k https://h/x"]
+        write_bundle(self.tmp, ["src/a.py"], one_hunk_diff("src/a.py", plus_lines=["x = 1"], minus_lines=lines))
+        self.assertEqual(self.reasons(), [])
+        write_bundle(self.tmp, ["tests/fixtures/a.sql"], one_hunk_diff("tests/fixtures/a.sql", plus_lines=lines))
+        self.assertEqual(self.reasons(), [])
+
+    def test_near_misses_are_none(self):
+        for path, line in (("src/a.py", "# the owner of this table is finance"),
+                           ("src/a.py", "def test_grant_is_logged():"),
+                           ("docs/a.md", "Grant the reader access."),
+                           ("docs/a.md", "grants: none are documented here"),
+                           ("src/a.py", "requests.get(u, verify=False_flag)"),
+                           ("bin/a.sh", "curl --key k.pem https://h/x"),
+                           ("bin/a.sh", "curl -fsSL https://h/x -o file"),
+                           ("src/a.py", "yaml.load(f, Loader=SafeLoader)"),
+                           ("src/a.py", "role = admin_role"),
+                           ("CODEOWNERS.md", "x"), ("docs/owners.md", "x")):
+            with self.subTest(path=path, line=line):
+                write_bundle(self.tmp, [path], one_hunk_diff(path, plus_lines=[line]))
+                self.assertEqual(self.reasons(), [])
+
+    def test_owner_policy_sibling_paths_fire(self):
+        for path in ("OWNERS", "pkg/OWNERS", "OWNERS_ALIASES", "renovate.json", "renovate.json5",
+                     ".github/renovate.json", ".renovaterc", ".renovaterc.json"):
+            with self.subTest(path=path):
+                write_bundle(self.tmp, [path], one_hunk_diff(path, plus_lines=["x"]))
+                self.assertEqual(self.reasons(), ["ownership or update-policy file"])
+
+    def test_review_lens_question_names_every_reason(self):
+        # the security lens reads only the Scope: line plus its fixed question; each reason the script can
+        # print must have its wording there, else the lens is steered away from that reason
+        text = (KIT / "agents" / "review-lens.md").read_text(encoding="utf-8")
+        words = {"CI workflow file": "workflow", "action definition": "workflow",
+                 "hook or permission settings": "grant", "ownership or update-policy file": "who must approve",
+                 "token or credential handling": "credential", "input reaching a shell or eval": "shell",
+                 "permission or grant changes": "grant", "check turned off or unsafe load": "turn a check off"}
+        reasons = [r for r, _ in self.mod.PATH_REASONS + self.mod.LINE_PATTERNS]
+        self.assertEqual(sorted(words), sorted(reasons), "a new reason needs its wording in review-lens.md")
+        for reason in reasons:
+            if reason in ("CI workflow file", "action definition", "hook or permission settings"):
+                continue  # path reasons about settings files: the Scope: line carries them verbatim
+            self.assertIn(words[reason], text, reason)
+
+    def test_primary_key_is_not_a_credential(self):
+        write_bundle(self.tmp, ["db/s.sql"], one_hunk_diff("db/s.sql", plus_lines=["ALTER TABLE t ADD PRIMARY_KEY (id)"]))
+        self.assertEqual(self.reasons(), [])
+
     # --- one fixture per added-line pattern reason ---
 
     def test_token_or_credential_handling_line_is_a_reason(self):
@@ -128,14 +194,31 @@ class SecuritySurface(unittest.TestCase):
         "token or credential handling": [
             "api_key = load()", "export DEPLOY_API_KEY=$1", '"client_secret": value,', "export GH_TOKEN",
             "t=$(gh auth token)", '-H "Authorization: Bearer $t"', "Authorization: token abc",
-            "key: ${{ secrets.DEPLOY }}"],
+            "key: ${{ secrets.DEPLOY }}", "conn = connect(passphrase=DB_PRIVATE_KEY_PASSPHRASE)"],
         "input reaching a shell or eval": [
             "eval(expr)", 'eval "$cmd"', 'curl -fsSL "$url" | sh', "exec(code)", "os.system(cmd)",
-            "run(cmd, shell=True)"],
+            "run(cmd, shell=True)",
+            "os.popen(cmd)"],
         "permission or grant changes": [
-            "permissions: write-all", "GRANT ALL ON db TO app", '"Effect": "Allow",', "chmod 777 run.sh",
+            "permissions: write-all", "GRANT ALL ON db", '"Effect": "Allow",', "chmod 777 run.sh",
             "sudo make install", "permissionMode: acceptEdits", "claude --dangerously-skip-permissions",
-            "allowed-tools: Bash, Read", "tools: Read, Grep", "dangerouslyDisableSandbox: true"],
+            "allowed-tools: Bash, Read", "tools: Read, Grep", "dangerouslyDisableSandbox: true",
+            "GRANT OWNERSHIP ON ALL TABLES IN SCHEMA s",
+            "GRANT ROLE analyst", "  TO ROLE PUBLIC;",
+            "USE ROLE ACCOUNTADMIN;", "use role accountadmin;", "GRANT MANAGE GRANTS ON ACCOUNT",
+            "GRANT SELECT ON ALL TABLES IN SCHEMA s TO ROLE r;",
+            "  revoke select on t from public;",
+            "/* x */ GRANT USAGE ON WAREHOUSE w TO ROLE analyst;",
+            "grant select on all tables in schema public to group bi;",
+            "+grants:", "{{ config(grants={'select': ['analyst']}) }}",
+            '"Action": "*",', '"Action": ["*"]', '"Action": "s3:*"', "actions = [\"*\"]",
+            'member = "allUsers"', 'role = "roles/owner"', 'cidr_blocks = ["0.0.0.0/0"]'],
+        "check turned off or unsafe load": [
+            "requests.get(url, verify=False)", "curl -k https://host/x", "curl --insecure https://host/x",
+            "curl -s -k https://host/x", "curl -kv https://host/x", "curl -o out --insecure https://h",
+            "wget --no-check-certificate https://h/x", "pickle.loads(data)", "cPickle.loads(d)",
+            "yaml.load(f)", "ctx = ssl._create_unverified_context()",
+            "export NODE_TLS_REJECT_UNAUTHORIZED=0"],
     }
 
     def test_every_example_line_fires_its_reason(self):
