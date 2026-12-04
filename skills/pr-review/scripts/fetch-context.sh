@@ -43,7 +43,17 @@ SKIPGLOBS=$(jq -r '(.bundle_skip_globs // ["package-lock.json","pnpm-lock.yaml",
   || { echo "fetch-context.sh: bundle_skip_globs in $ROOT/config.json must be a list of strings ($(printf '%s' "$SKIPGLOBS" | head -1))" >&2; exit 2; }
 repo=${1:?usage: fetch-context.sh <owner/repo> <pr> [--out DIR] [--no-bundle]}; pr=${2:?pr number}; shift 2; out=""; bundle=1; own_default=0
 while [ $# -gt 0 ]; do case $1 in --out) out=$2; shift 2;; --no-bundle) bundle=0; shift;; *) echo "unknown arg $1" >&2; exit 2;; esac; done
-if [ -z "$out" ]; then base=$(python3 "$(dirname "$0")/../../../context-db/bin/kit_profile.py" scratch pr-review) && [ -n "$base" ] || { echo "error: cannot resolve the snapshot dir (kit_profile.py scratch failed)" >&2; exit 2; }; out="$base/${repo//\//_}/$pr"; own_default=1; fi
+if [ -z "$out" ]; then base=$(python3 "$(dirname "$0")/../../../context-db/bin/kit_profile.py" scratch pr-review) && [ -n "$base" ] || { echo "error: cannot resolve the snapshot dir (kit_profile.py scratch failed)" >&2; exit 2; }; out="$base/${repo//\//_}/$pr"; own_default=1
+  # the default path is its own only if it REALLY sits at <scratch root>/pr-review/<slug>/<pr>: no symlink between the root and it, nothing escapes
+  # (the root itself may be reached through a symlink: resolved paths are compared, never raw strings)
+  if [ "${base##*/}" != pr-review ]; then own_default=0
+  else
+    for c in "$base" "$base/${repo//\//_}" "$out"; do [ ! -L "$c" ] || own_default=0; done
+    if [ "$own_default" = 1 ] && [ -e "$out" ]; then
+      rroot=$(cd "${base%/*}" 2>/dev/null && pwd -P) && rout=$(cd "$out" 2>/dev/null && pwd -P) && [ "$rout" = "$rroot/pr-review/${repo//\//_}/$pr" ] || own_default=0
+    fi
+  fi
+fi
 # the bundle dirs are deleted below: never with an empty, root or relative-climbing out dir
 case $out in ""|/|.|..|*/..|*/../*|*/.) echo "fetch-context.sh: --out '$out' is not a usable snapshot directory" >&2; exit 2;; esac
 # a non-empty dir that is not this repo+PR's own bundle is refused before any write or network call; so is a symlinked head/base/diffs.

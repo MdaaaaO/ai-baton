@@ -306,6 +306,58 @@ class FreshBundle(unittest.TestCase):
         self.assertTrue((d / "bundle.json").exists())
         self.assertTrue((d / ".bundle-owner").exists())
 
+    def default_dir(self, scratch):
+        env = self.fetch_env([row("a.py")], {"KIT_SCRATCH": str(scratch)})
+        base = subprocess.run(["python3", str(base_tests.KIT / "context-db" / "bin" / "kit_profile.py"), "scratch", "pr-review"],
+                              env=env, capture_output=True, text=True, timeout=60).stdout.strip()
+        return env, Path(base)
+
+    def run_default(self, env):
+        return subprocess.run(["bash", str(base_tests.FETCH), base_tests.REPO, base_tests.PR], env=env, capture_output=True,
+                              text=True, timeout=60, cwd=str(self.h.tmp))
+
+    def foreign(self):
+        f = self.h.tmp / "foreign"
+        (f / base_tests.PR / "head").mkdir(parents=True)
+        (f / base_tests.PR / "head" / "p").write_text("keep")
+        return f
+
+    def test_a_symlinked_repo_slug_dir_on_the_default_path_is_refused(self):
+        env, base = self.default_dir(self.h.tmp / "scr1")
+        f = self.foreign()
+        (base / base_tests.REPO.replace("/", "_")).symlink_to(f)
+        self.h.log.write_text("")
+        r = self.run_default(env)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((f / base_tests.PR / "head" / "p").read_text(), "keep")
+        self.assertEqual(self.h.log.read_text(), "")   # no gh call
+
+    def test_a_symlinked_pr_review_component_on_the_default_path_is_refused(self):
+        scratch = self.h.tmp / "scr2"
+        env, base = self.default_dir(scratch)
+        base.rmdir()
+        slug = self.foreign()
+        (slug.parent / "fs").mkdir()
+        (slug.parent / "fs" / base_tests.REPO.replace("/", "_")).symlink_to(slug)
+        base.symlink_to(slug.parent / "fs")
+        self.h.log.write_text("")
+        r = self.run_default(env)
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((slug / base_tests.PR / "head" / "p").read_text(), "keep")
+        self.assertEqual(self.h.log.read_text(), "")
+
+    def test_a_scratch_root_reached_through_a_symlink_still_works(self):
+        real = self.h.tmp / "realroot"
+        real.mkdir()
+        link = self.h.tmp / "linkroot"
+        link.symlink_to(real)
+        env, base = self.default_dir(link)
+        d = base / base_tests.REPO.replace("/", "_") / base_tests.PR
+        self.old_leftover(d)
+        r = self.run_default(env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((d / "bundle.json").exists())
+
     def test_a_pr_json_of_another_pr_is_refused_and_untouched(self):
         d = self.h.tmp / "old-other"
         self.old_leftover(d, int(base_tests.PR) + 1)
