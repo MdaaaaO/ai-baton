@@ -213,7 +213,7 @@ class BundleCoverage(unittest.TestCase):
         self.assertIn("size: ", (out / "skipped.tsv").read_text())
 
     def test_a_list_at_the_files_api_cap_is_never_complete(self):
-        files = [file_row(f"f{i}") for i in range(3000)]
+        files = [self.nopatch(f"f{i}", "added") for i in range(3000)]   # no patch: the per-patch loop of the script is the slow part
         listed = self.h.tmp / "files-3000.json"   # too long for one env value: the stub reads the list from a file
         listed.write_text(json.dumps(files))
         gh = self.h.tmp / "bin" / "gh"

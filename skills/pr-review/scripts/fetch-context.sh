@@ -16,7 +16,7 @@
 # Coverage (manifest.json and bundle.json `coverage`, written before bundle.json so a complete bundle always has it): files_listed vs
 # pr_meta.changed_files; files_complete is true only when the list holds at least changed_files AND is under the files API cap (FILES_CAP=3000: the
 # script pages to the end, a failed page is exit 1, and a list at the cap may be cut by GitHub, so it is never called complete; an unknown
-# changed_files is not complete either). `unreadable` = a listed file with no `patch` whose content the bundle cannot show: it changed content
+# changed_files is not complete either). Until the bundle step has looked at the copies, `unreadable` and `no_content` are null (--no-bundle keeps null: unknown, never empty). `unreadable` = a listed file with no `patch` whose content the bundle cannot show: it changed content
 # (additions+deletions > 0), or both copies are not in the bundle to prove it did not (binary, diff too large, size/cap/glob skip). NOT unreadable
 # (listed in `no_content`, no skipped.tsv row): no patch, no changed lines and the head/ and base/ copies are identical (pure rename, mode-only
 # change) or the file is empty (added or removed). A file with a patch is never unreadable, whatever skip row it has; one with no patch whose head/
@@ -162,9 +162,8 @@ jq -n --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg base "$base
   --argjson threads "$(jq -c --arg me "$ME" '{total: length, unresolved: ([.[] | select(.is_resolved|not)] | length), mine_unresolved: ([.[] | select(.mine and (.is_resolved|not))] | length), mine_awaiting_me: ([.[] | select(.mine and (.is_resolved|not) and .last_author!=$me)] | length)}' "$out/threads.json")" \
   --argjson checks "$(jq -c --slurpfile s "$out/status.json" '{total: length, not_green: [.[] | select(.status=="completed" and (.conclusion!="success" and .conclusion!="skipped" and .conclusion!="neutral")) | "\(.name): \(.conclusion)"], pending: ([.[] | select(.status!="completed")] | length), status: {state: $s[0].state, total: $s[0].total_count, not_success: [$s[0].statuses[] | select(.state!="success") | "\(.context): \(.state)"]}}' "$out/checks.json")" \
   --argjson cov "$(jq -c --argjson cm "$(jq -c '.changed_files // null' "$out/pr.json")" '
-      [.[] | select(.patch | not) | {path: .filename, reason: "no-patch: GitHub sent no patch (binary file, or a diff too large)"}] as $u
-      | {files_listed: length, changed_files: $cm, files_complete: ($cm != null and ($cm|type)=="number" and length >= $cm and length < 3000),
-         unlisted: (if ($cm|type)=="number" and $cm > length then $cm - length else 0 end), unreadable: $u, no_content: []}' "$out/files.json")" \
+      {files_listed: length, changed_files: $cm, files_complete: ($cm != null and ($cm|type)=="number" and length >= $cm and length < 3000),
+         unlisted: (if ($cm|type)=="number" and $cm > length then $cm - length else 0 end), unreadable: null, no_content: null}' "$out/files.json")" \
   --arg out "$out" --arg fetched "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   '{repo:$repo, pr:$pr, head:$head, base:$base, merge_base:(if $merge_base=="" then null else $merge_base end), merge_base_source:$mbsrc, mode:$mode, me:$me, pr_meta:$prj,
     my_last_review:(if $mine==null then null else {id:$mine.id, state:$mine.state, commit_id:$mine.commit_id, submitted_at:$mine.submitted_at, marker_head:$marker_head, html_url:$mine.html_url} end),
@@ -281,7 +280,7 @@ if [ "$bundle" = 1 ]; then
   fi
   rm -rf "$BLOBERR"
   # coverage, final: a no-patch file is unreadable unless nothing changed in it AND the copies in the bundle prove it (header)
-  unread="[]"; nocontent="[]"
+  UNR=$(mktemp "${TMPDIR:-/tmp}/fetch-unread.XXXXXX") && NOC=$(mktemp "${TMPDIR:-/tmp}/fetch-nocontent.XXXXXX") || fail "cannot create a temp file for the coverage record"
   while IFS=$'\t' read -r p st pv n; do
     [ -n "$p" ] || continue
     same=0
@@ -292,17 +291,17 @@ if [ "$bundle" = 1 ]; then
         *) [ -f "$out/head/$p" ] && [ -f "$out/base/$pv" ] && cmp -s "$out/head/$p" "$out/base/$pv" && same=1 ;;
       esac
     fi
-    if [ "$same" = 1 ]; then nocontent=$(jq -c --arg p "$p" --arg s "$st" '. + [{path: $p, reason: ("no-content-change: " + $s + ", no changed lines, identical or empty")}]' <<<"$nocontent")
-    else unread=$(jq -c --arg p "$p" '. + [{path: $p, reason: "no-patch: GitHub sent no patch (binary file, or a diff too large)"}]' <<<"$unread"); fi
+    if [ "$same" = 1 ]; then printf '%s\tno-content-change: %s, no changed lines, identical or empty\n' "$p" "$st" >> "$NOC"
+    else printf '%s\tno-patch: GitHub sent no patch (binary file, or a diff too large)\n' "$p" >> "$UNR"; fi
   done < <(jq -r '.[] | [.path, .status, .prev, (.n|tostring)] | @tsv' <<<"$NOPATCH")
-  jq -c --argjson u "$unread" --argjson nc "$nocontent" '.coverage.unreadable = $u | .coverage.no_content = $nc' "$out/manifest.json" > "$out/manifest.json.tmp" \
-    && mv "$out/manifest.json.tmp" "$out/manifest.json" || { rm -f "$out/manifest.json.tmp"; fail "coverage record could not be written to manifest.json"; }
+  tsv_list(){ jq -Rn '[inputs | split("\t") | {path: .[0], reason: .[1]}]' "$1"; }
+  jq -c --slurpfile u <(tsv_list "$UNR") --slurpfile nc <(tsv_list "$NOC") '.coverage.unreadable = $u[0] | .coverage.no_content = $nc[0]' "$out/manifest.json" > "$out/manifest.json.tmp" \
+    && mv "$out/manifest.json.tmp" "$out/manifest.json" || { rm -f "$out/manifest.json.tmp" "$UNR" "$NOC"; fail "coverage record could not be written to manifest.json"; }
   # a file GitHub sent no `patch` for and the bundle cannot show has no diffs/ file: one `no-patch` row unless a glob, cap, size or fetch row already names it
-  while IFS= read -r p; do
-    [ -n "$p" ] || continue
-    cut -f1 "$out/skipped.tsv" | grep -qxF -- "$p" && continue
-    printf '%s\tno-patch: GitHub sent no patch (binary file, or a diff too large); no diffs/ file\n' "$p" >> "$out/skipped.tsv"; skipped=$((skipped+1))
-  done < <(jq -r '.coverage.unreadable[].path' "$out/manifest.json")
+  NEWROWS=$(mktemp "${TMPDIR:-/tmp}/fetch-nopatch.XXXXXX") || fail "cannot create a temp file for the no-patch rows"
+  awk -F'\t' -v seenf="$out/skipped.tsv" 'FILENAME == seenf {seen[$1] = 1; next} !($1 in seen)' "$out/skipped.tsv" "$UNR" > "$NEWROWS"
+  nrows=$(wc -l < "$NEWROWS"); cat "$NEWROWS" >> "$out/skipped.tsv"; rm -f "$NEWROWS" "$UNR" "$NOC"
+  skipped=$((skipped + nrows))
   bundled_head=$(find "$out/head" -type f | wc -l); bundled_base=$(find "$out/base" -type f | wc -l)
   # KB traps pre-grepped: every `## ` or `### ` section whose heading contains the word "traps" (case-insensitive, word-bounded so "Trapsheet" is not kept: "Known
   # traps", "Repo-specific traps", "Traps", "Traps & machinery facts"), plus every `## ` section whose heading shares
@@ -344,9 +343,9 @@ if [ "$bundle" = 1 ]; then
     fi
   fi
   jq -n --slurpfile m "$out/manifest.json" --slurpfile f "$out/files.json" --slurpfile t "$out/threads.json" --slurpfile c "$out/checks.json" --slurpfile s "$out/status.json" \
-     --argjson np "$(jq -c '[.[].path]' <<<"$NOPATCH")" --argjson bh "$bundled_head" --argjson bb "$bundled_base" --argjson sk "$skipped" --arg kb "$out/kb-traps.md" --arg skd "$out/skipped.tsv" \
+     --slurpfile np <(jq -c '[.[].path]' <<<"$NOPATCH") --argjson bh "$bundled_head" --argjson bb "$bundled_base" --argjson sk "$skipped" --arg kb "$out/kb-traps.md" --arg skd "$out/skipped.tsv" \
      '{manifest: $m[0],
-       files: [$f[0][] | {filename, status, additions, deletions, changes, previous_filename, head: ("head/" + .filename), base: ("base/" + (.previous_filename // .filename)), diff: (.filename as $fn | if ($np | map(. == $fn) | any) then null else "diffs/" + .filename + ".patch" end)}],
+       files: [$f[0][] | {filename, status, additions, deletions, changes, previous_filename, head: ("head/" + .filename), base: ("base/" + (.previous_filename // .filename)), diff: (.filename as $fn | if ($np[0] | map(. == $fn) | any) then null else "diffs/" + .filename + ".patch" end)}],
        unresolved_threads: [$t[0][] | select(.is_resolved|not) | {id, path, line, root_author, last_author, mine, n_comments, last_comment: (.comments[-1] | {author, body: .body[:600], url})}],
        checks: $c[0], status: $s[0],
        coverage: $m[0].coverage,
