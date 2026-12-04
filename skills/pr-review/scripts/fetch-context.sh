@@ -9,6 +9,7 @@
 # or `git show`: head/<path> and base/<path> for every touched file, diffs/<path>.patch, checks+statuses,
 # kb-traps.md (repo KB traps sections + sections matching touched paths), bundle.json (per-file stats, unresolved
 # threads with their last comment). A fetch rebuilds head/, base/ and diffs/ from nothing: a file of an earlier head is never kept.
+# Deletes only head/, base/, diffs/ of a dir holding this repo+PR's manifest.json (a non-empty dir without it, or a symlinked one of the three, is refused).
 # Base blobs come from the merge base of base and head (manifest.json merge_base), or from base.sha when the compare call fails.
 # Prints the manifest summary; the SKILL tells the model what to do with it.
 set -uo pipefail
@@ -43,6 +44,13 @@ while [ $# -gt 0 ]; do case $1 in --out) out=$2; shift 2;; --no-bundle) bundle=0
 if [ -z "$out" ]; then base=$(python3 "$(dirname "$0")/../../../context-db/bin/kit_profile.py" scratch pr-review) && [ -n "$base" ] || { echo "error: cannot resolve the snapshot dir (kit_profile.py scratch failed)" >&2; exit 2; }; out="$base/${repo//\//_}/$pr"; fi
 # the bundle dirs are deleted below: never with an empty, root or relative-climbing out dir
 case $out in ""|/|.|..|*/..|*/../*|*/.) echo "fetch-context.sh: --out '$out' is not a usable snapshot directory" >&2; exit 2;; esac
+# a non-empty dir that is not this repo+PR's own bundle is refused before any write or network call; so is a symlinked head/base/diffs
+if [ -e "$out" ] || [ -L "$out" ]; then
+  for d in head base diffs; do [ ! -L "$out/$d" ] || { echo "fetch-context.sh: $out/$d is a symlink: refusing to delete through it" >&2; exit 2; }; done
+  if [ -n "$(ls -A "$out" 2>/dev/null)" ] && ! jq -e --arg r "$repo" --arg n "$pr" '.repo == $r and ((.pr|tostring) == $n)' "$out/manifest.json" >/dev/null 2>&1; then
+    echo "fetch-context.sh: --out '$out' is not a bundle of $repo#$pr (no matching manifest.json): refusing to delete from it" >&2; exit 2
+  fi
+fi
 mkdir -p "$out"; ERR=$out/errors.txt; : > "$ERR"
 fail(){ echo "error: $*" >&2; echo "FATAL: $*" >> "$ERR"; exit 1; }
 # get <args…>: 2 attempts, valid non-empty output required; stdout = the response

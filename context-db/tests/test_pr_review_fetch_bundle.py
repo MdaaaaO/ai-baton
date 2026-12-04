@@ -208,6 +208,45 @@ class FreshBundle(unittest.TestCase):
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                 self.assertIn("not a usable snapshot directory", r.stderr)
 
+    def fetch_at(self, out, extra=None):
+        return subprocess.run(["bash", str(base_tests.FETCH), base_tests.REPO, base_tests.PR, "--out", str(out)],
+                              env=self.fetch_env([row("a.py")], extra or {}), capture_output=True, text=True, timeout=60,
+                              cwd=str(self.h.tmp))
+
+    def test_a_non_empty_dir_without_a_manifest_is_refused_and_keeps_its_files(self):
+        d = self.h.tmp / "notabundle"
+        (d / "base").mkdir(parents=True)
+        (d / "base" / "mine.txt").write_text("keep")
+        r = self.fetch_at(d)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("not a bundle", r.stderr)
+        self.assertEqual((d / "base" / "mine.txt").read_text(), "keep")
+        self.assertEqual(sorted(p.name for p in d.iterdir()), ["base"])   # nothing written either
+
+    def test_a_bundle_of_another_pr_is_refused_and_untouched(self):
+        d = self.h.tmp / "other"
+        (d / "head").mkdir(parents=True)
+        (d / "head" / "x.py").write_text("keep")
+        (d / "manifest.json").write_text(json.dumps({"repo": base_tests.REPO, "pr": int(base_tests.PR) + 1, "head": "0" * 40}))
+        r = self.fetch_at(d)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual((d / "head" / "x.py").read_text(), "keep")
+        self.assertEqual(json.loads((d / "manifest.json").read_text())["pr"], int(base_tests.PR) + 1)
+
+    def test_a_symlinked_head_is_refused_and_its_target_untouched(self):
+        r, out = self.run_fetch([row("a.py")])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        target = self.h.tmp / "elsewhere"
+        target.mkdir()
+        (target / "precious.txt").write_text("keep")
+        shutil.rmtree(out / "head")
+        (out / "head").symlink_to(target)
+        r = self.fetch_at(out, {"STUB_PR_JSON": moved_head()})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("symlink", r.stderr)
+        self.assertEqual((target / "precious.txt").read_text(), "keep")
+        self.assertEqual(self.tree(target), ["precious.txt"])
+
     # --- a blob failing on one side drops the other too; the summary names the baseline ---
 
     def test_one_failing_side_of_a_rename_drops_both_sides(self):
