@@ -142,7 +142,7 @@ jq -e 'type=="object" and (.event|IN("COMMENT","APPROVE","REQUEST_CHANGES")) and
   || { echo "error: request shape invalid (event/body/comments[{path,line,side,body}])" >&2; exit 2; }
 # 1'. closed shapes: every value the preview prints is from a closed set or escaped, every key is one the preview shows,
 # so two different accepted requests never share a preview. side and start_side: LEFT or RIGHT (null = absent); line and
-# start_line: positive integers, start_line not after line; start_side without start_line is refused (the payload would drop
+# start_line: positive integers, start_line not after line on the same side (the one order rule; a cross-side range is ordered by GitHub, not by us); start_side without start_line is refused (the payload would drop
 # it silently); a key outside event/body/comments (top level) or path/line/side/start_line/start_side/body (comment) is refused,
 # never passed through silently. One error line, exit 2.
 shape_err=$(jq -r 'def pos: type=="number" and . == floor and . > 0; def sd: . == null or . == "LEFT" or . == "RIGHT";
@@ -155,7 +155,7 @@ shape_err=$(jq -r 'def pos: type=="number" and . == floor and . > 0; def sd: . =
         (if ($c.start_side | sd) then empty else "comment \($n): start_side must be LEFT or RIGHT" end),
         (if $c.start_line == null then (if $c.start_side != null then "comment \($n): start_side without start_line" else empty end)
          elif ($c.start_line | pos) | not then "comment \($n): start_line must be a positive integer"
-         elif ($c.line | pos) and $c.start_line > $c.line then "comment \($n): start_line \($c.start_line) is after line \($c.line)"
+         elif ($c.line | pos) and ($c.start_side // "RIGHT") == ($c.side // "RIGHT") and $c.start_line > $c.line then "comment \($n): start_line \($c.start_line) is after line \($c.line)"
          else empty end)) ] | join("; ")' "$req" 2>/dev/null) || shape_err="request shape could not be read"
 shape_err=$(printf '%s' "$shape_err" | tr -d '\000-\037\177')
 [ -z "$shape_err" ] || { echo "error: request shape invalid: $shape_err" >&2; exit 2; }
@@ -431,7 +431,6 @@ badanchors=$(jq -r --argjson pm "$patchmap" '
     | (if $e == null then "\($at) [\($s)] (line) is outside the patch" else empty end),
       (if $c.start_line then
          (if $b == null then "\($at) start_line \($c.start_line) [\($ss)] is outside the patch"
-          elif $ss == $s and $c.start_line > $c.line then "\($at) start_line \($c.start_line) is after line"
           elif $e != null and $b != $e then "\($at) range \($c.start_line)-\($c.line) crosses hunks"
           else empty end)
        else empty end)] | join("; ")' "$req")

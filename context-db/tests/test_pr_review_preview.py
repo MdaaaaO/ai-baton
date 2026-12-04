@@ -273,6 +273,17 @@ class PreviewShowsWhatPosts(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("request key commit_id is not one the preview shows", r.stderr)
 
+    def test_a_cross_side_range_with_start_after_line_is_accepted_and_a_same_side_one_refused(self):
+        files = [{"filename": "k.py", "status": "modified", "patch": "@@ -100,5 +90,5 @@\n a\n b\n c\n d\n e"}]
+        r = self.preview([{"path": "k.py", "line": 92, "side": "RIGHT", "start_line": 100, "start_side": "LEFT", "body": "x"}], files=files)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("  - k.py:100[LEFT]-92 [RIGHT]\n", r.stdout)
+        for c in ({"line": 92, "start_line": 93}, {"line": 92, "start_line": 93, "start_side": "RIGHT", "side": "RIGHT"},
+                  {"line": 101, "side": "LEFT", "start_line": 102, "start_side": "LEFT"}):
+            r = self.preview([{"path": "k.py", "body": "x", **c}], files=files)
+            self.assertEqual(r.returncode, 2, f"{c}: {r.stdout}{r.stderr}")
+            self.assertIn("is after line", r.stderr)
+
     def test_null_and_absent_optional_fields_are_accepted_and_a_range_names_its_start_side(self):
         r = self.preview([{"path": "k.py", "line": 4, "side": None, "start_line": 2, "start_side": None, "body": "x"}], files=FILES2)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -296,7 +307,7 @@ class PreviewShowsWhatPosts(unittest.TestCase):
                                     c[k] = v
                             r = self.preview([c], files=FILES2)
                             bad = (extra or side not in (None, "RIGHT", "LEFT") or start_side not in (None, "RIGHT", "LEFT")
-                                   or (start_line is None and start_side is not None) or (start_line or 0) > line)
+                                   or (start_line is None and start_side is not None) or ((start_line or 0) > line and (start_side or "RIGHT") == (side or "RIGHT")))
                             if bad:
                                 self.assertEqual(r.returncode, 2, f"{c}: {r.stdout}{r.stderr}")
                                 continue
