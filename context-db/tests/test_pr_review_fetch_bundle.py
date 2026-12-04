@@ -247,6 +247,32 @@ class FreshBundle(unittest.TestCase):
         self.assertEqual((target / "precious.txt").read_text(), "keep")
         self.assertEqual(self.tree(target), ["precious.txt"])
 
+    def test_a_first_fetch_that_dies_is_retried_into_the_same_dir(self):
+        d = self.h.tmp / "retry"
+        dead = self.h.tmp / "deadbin"
+        dead.mkdir()
+        (dead / "gh").write_text("#!/bin/sh\necho 'simulated network blip' >&2\nexit 1\n")
+        (dead / "gh").chmod(0o755)
+        env = self.fetch_env([row("a.py")], {})
+        env["PATH"] = f"{dead}{os.pathsep}{env['PATH']}"
+        r = subprocess.run(["bash", str(base_tests.FETCH), base_tests.REPO, base_tests.PR, "--out", str(d)],
+                           env=env, capture_output=True, text=True, timeout=60, cwd=str(self.h.tmp))
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(any(d.iterdir()))
+        self.assertFalse((d / "manifest.json").exists())
+        r = self.fetch_at(d)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((d / "bundle.json").exists())
+
+    def test_a_marker_for_another_pr_is_refused(self):
+        d = self.h.tmp / "othermark"
+        (d / "base").mkdir(parents=True)
+        (d / "base" / "mine.txt").write_text("keep")
+        (d / ".bundle-owner").write_text(json.dumps({"repo": base_tests.REPO, "pr": int(base_tests.PR) + 1}) + "\n")
+        r = self.fetch_at(d)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual((d / "base" / "mine.txt").read_text(), "keep")
+
     # --- a blob failing on one side drops the other too; the summary names the baseline ---
 
     def test_one_failing_side_of_a_rename_drops_both_sides(self):

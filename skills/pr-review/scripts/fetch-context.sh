@@ -9,7 +9,9 @@
 # or `git show`: head/<path> and base/<path> for every touched file, diffs/<path>.patch, checks+statuses,
 # kb-traps.md (repo KB traps sections + sections matching touched paths), bundle.json (per-file stats, unresolved
 # threads with their last comment). A fetch rebuilds head/, base/ and diffs/ from nothing: a file of an earlier head is never kept.
-# Deletes only head/, base/, diffs/ of a dir holding this repo+PR's manifest.json (a non-empty dir without it, or a symlinked one of the three, is refused).
+# Deletes only head/, base/, diffs/ of a dir holding this repo+PR's manifest.json or .bundle-owner (one JSON line {repo,pr}, written on first entry
+# before any network call, so a first fetch that dies is retried, not refused; never the completeness mark, that is bundle.json).
+# A non-empty dir with neither, one naming another repo or PR, or a symlinked head/base/diffs, is refused.
 # Base blobs come from the merge base of base and head (manifest.json merge_base), or from base.sha when the compare call fails.
 # Prints the manifest summary; the SKILL tells the model what to do with it.
 set -uo pipefail
@@ -47,11 +49,13 @@ case $out in ""|/|.|..|*/..|*/../*|*/.) echo "fetch-context.sh: --out '$out' is 
 # a non-empty dir that is not this repo+PR's own bundle is refused before any write or network call; so is a symlinked head/base/diffs
 if [ -e "$out" ] || [ -L "$out" ]; then
   for d in head base diffs; do [ ! -L "$out/$d" ] || { echo "fetch-context.sh: $out/$d is a symlink: refusing to delete through it" >&2; exit 2; }; done
-  if [ -n "$(ls -A "$out" 2>/dev/null)" ] && ! jq -e --arg r "$repo" --arg n "$pr" '.repo == $r and ((.pr|tostring) == $n)' "$out/manifest.json" >/dev/null 2>&1; then
-    echo "fetch-context.sh: --out '$out' is not a bundle of $repo#$pr (no matching manifest.json): refusing to delete from it" >&2; exit 2
+  owns(){ jq -e --arg r "$repo" --arg n "$pr" '.repo == $r and ((.pr|tostring) == $n)' "$1" >/dev/null 2>&1; }
+  if [ -n "$(ls -A "$out" 2>/dev/null)" ] && ! owns "$out/manifest.json" && ! owns "$out/.bundle-owner"; then
+    echo "fetch-context.sh: --out '$out' is not a bundle of $repo#$pr (no matching manifest.json or .bundle-owner): refusing to delete from it" >&2; exit 2
   fi
 fi
-mkdir -p "$out"; ERR=$out/errors.txt; : > "$ERR"
+mkdir -p "$out"; jq -cn --arg r "$repo" --argjson n "$pr" '{repo:$r,pr:$n}' > "$out/.bundle-owner" || { echo "fetch-context.sh: cannot write $out/.bundle-owner" >&2; exit 2; }
+ERR=$out/errors.txt; : > "$ERR"
 fail(){ echo "error: $*" >&2; echo "FATAL: $*" >> "$ERR"; exit 1; }
 # get <args…>: 2 attempts, valid non-empty output required; stdout = the response
 get(){ local i rc o; for i in 1 2; do o=$(gh api "$@" 2>>"$ERR"); rc=$?; if [ $rc -eq 0 ] && [ -n "$o" ]; then printf '%s' "$o"; return 0; fi; [ $i -eq 1 ] && sleep 2; done; echo "FAIL gh api $* (rc=$rc)" >> "$ERR"; return 1; }
