@@ -166,6 +166,8 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
    and reports the verdict line the script prints. `pr-scan` drops a head carrying `auto_approved_clean` (or the shadow
    COMMENT's `auto_commented`) and counts it in `done=`; a later push on an auto-approved head comes back as `re_review`,
    never `C`.
+   A clean sheet presupposes settled coverage (`review-runner.md`: no `APPROVE-if-user-agrees` over an unsettled `coverage.unreadable` or a
+   `files_complete` not `true`); the script does not check the coverage yet, so the runner's text and its contract test are the guard.
 3. **Modes** (same three-state shape as `auto_approve.mode`): `off` (default) — `pr-scan` still computes
    `.auto_comment.eligible` for visibility, nothing is spawned. `shadow` — the runner runs and the
    decision is computed, nothing is posted; a would-COMMENT decision logs ledger `shadow_comment` and the

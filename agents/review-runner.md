@@ -2,7 +2,7 @@
 name: review-runner
 description: "Opus worker for pr-review steps 1-4 plus the modelling-PR checks: writes $CTX/triage.json, returns only the overview block. Use when pr-review spawns a per-PR runner; never posts. Trivial-PR --auto goes to auto-runner."
 metadata:
-  version: "31"
+  version: "32"
   updated: "2026-12-04"
   reviewed: "2026-12-03"
   facts: "tracker.mcp_tools.search,tracker.kind,tracker.key_regex,tracker.url_template,github.sandbox_token_prefix,datalake.mcp_tools.probe"
@@ -62,7 +62,11 @@ lookup (step 2) is tracker enrichment, not a repo read.
    A path in `coverage.no_content` (pure rename, mode-only change, empty file) has nothing to read; a mode change is still a behaviour
    change, so say an exec-bit flip in the finding when `files[].filename` is a script. `coverage.files_complete: false` means GitHub
    listed fewer files than the PR changed: add `NOTE: not reviewed: <n> changed files beyond the listed ones` (`coverage.unlisted`).
-   Never write a sheet that reads as clean over a file you could not read.
+   Never write a sheet that reads as clean over a file you could not read. **Recommend:** when `bundle.json` has no `coverage`
+   record, or `coverage.files_complete` is not `true`, or `coverage.unreadable` names a path you did not settle (settled = read in
+   full through the one allowed live read named in the bundle note), `recommend` is `COMMENT` at most, never
+   `APPROVE-if-user-agrees`, and the `NOTE: not reviewed:` line stays. When every unreadable path was settled, or none is
+   unreadable, this rule changes nothing: `APPROVE-if-user-agrees` stays open.
    Respect `mode`: `full` (no prior review by us: the whole diff) / `follow_up` (build the
    Addressed/Outstanding/Superseded/Reversed ledger of our previous review, `scope.md`, from `reviews.json` +
    `threads.json` first, then review only the delta — `git`-less: compare `diffs/<path>.patch` (or `diff.patch`) with our
