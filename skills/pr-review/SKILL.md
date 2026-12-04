@@ -2,7 +2,7 @@
 name: pr-review
 description: "Reviews another's PR as the user: snapshot, trap KB, Opus pass, walks findings, posts one review, replies in threads, writes notes back to the KB and self-assessment; a trivial PR auto-approves via Sonnet. Use when reviewing a PR pr-scan surfaces or the user names; the user's own only on their explicit ask."
 metadata:
-  version: "69"
+  version: "70"
   updated: "2026-12-04"
   reviewed: "2026-11-04"
   facts: "systems.jira,systems.datalake,systems.slack,tracker.mcp_tools.search,datalake.mcp_tools.probe"
@@ -43,14 +43,16 @@ steps 1–4 in-session, only in a session that exists for this one review.
 Print the 5a overview from `$CTX/triage.json` (STOP → WARN → NIT), then one `AskUserQuestion` per 4 findings —
 Post · Deep dive · Body only · Skip; free text = rewrite, re-presented as `vN`. `--dive-all` /
 `walk.auto_dive`: deep dives before the walk, `reference/walk.md` § 5b. Write the decisions into
-`triage.json` after every batch; never post mid-loop. Close with one question on the event and the full body
-draft. Template, options and rules: `reference/walk.md` § 5.
+`triage.json` after every batch (`post | body | skip | ff | null`); never post mid-loop. Close with one question on the
+event and the full body draft, kept in `walk.json`. Template, options, the schema and rules: `reference/walk.md` § 5.
 
 ## 6. Post exactly one review *(main session)*
 
-`$CTX/request.json` → `submit-review.sh preview` → one `AskUserQuestion` (**Submit** · **Abort**) →
-`submit-review.sh submit … --confirm <digest>`. The script refuses a closed PR, a moved head, a digest mismatch,
-a path outside the diff and a repeat submit; its `pr-review:v1` marker sets the next run's mode.
+`scripts/post.sh $CTX --interactive` (builds `request.json` from the walk, previews) → one `AskUserQuestion`
+(**Submit** · **Abort**) → `post.sh $CTX --interactive --confirm <digest>` (submits, then step 8). The refusals and
+exit codes are the `scripts/submit-review.sh` header, the one list (a closed PR, a moved head, a digest mismatch, a path
+outside the diff, an anchor outside its file's patch, a request the preview cannot show in full, a lint-exempt path not
+in GitHub's file list, a repeat submit, among others); its `pr-review:v1` marker sets the next run's mode.
 Details: `reference/walk.md` § 6.
 
 ## 7. Thread replies (follow_up / replies_only) *(main session)*
@@ -59,6 +61,9 @@ Same loop as 5 over `$CTX/replies.draft.json` (the runner's thread drafts), deci
 `reply-threads.sh`; never resolve a thread we did not open. Details: `reference/walk.md` § 7.
 
 ## 8. Flush — the review is not done until the KB grew *(main session)*
+
+`post.sh` writes items 1–3 after a post, through `ctx_adapter.py ctx` (KB lines from `$CTX/kb.json`, the session-log
+line, the self-assessment line); it prints what it could not write (exit 12), and those lines are written by hand as below.
 
 1. **KB write-back** via `ctx_str_replace` / `ctx_insert` to `.context/pr-reviews/<repo>.md` (create with
    `make -C $BATON/context-db new TYPE=pr-review DOMAIN=pr-reviews SLUG=<repo> TITLE="<org>/<repo> — PR review

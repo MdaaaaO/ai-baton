@@ -2,9 +2,9 @@
 name: review-runner
 description: "Opus worker for pr-review steps 1-4 plus the modelling-PR checks: writes $CTX/triage.json, returns only the overview block. Use when pr-review spawns a per-PR runner; never posts. Trivial-PR --auto goes to auto-runner."
 metadata:
-  version: "36"
+  version: "37"
   updated: "2026-12-04"
-  reviewed: "2026-12-03"
+  reviewed: "2026-12-04"
   facts: "tracker.mcp_tools.search,tracker.kind,tracker.key_regex,tracker.url_template,github.sandbox_token_prefix,datalake.mcp_tools.probe"
 model: opus
 effort: medium
@@ -72,7 +72,9 @@ lookup (step 2) is tracker enrichment, not a repo read.
    record, or `coverage.files_complete` is not `true`, or `coverage.unreadable` names a path that was not settled as above (the live read or the
    compare of the copies), `recommend` is `COMMENT` at most, never
    `APPROVE-if-user-agrees`, and the `NOTE: not reviewed:` line stays. When every unreadable path was settled, or none is
-   unreadable, this rule changes nothing: `APPROVE-if-user-agrees` stays open.
+   unreadable, this rule changes nothing: `APPROVE-if-user-agrees` stays open. Each path you settled goes into
+   `sheet.json` `settled_unreadable` (step 6): the unattended approve gate reads that list, and an unreadable path it does
+   not name refuses the APPROVE.
    Respect `mode`: `full` (no prior review by us: the whole diff) / `follow_up` (build the
    Addressed/Outstanding/Superseded/Reversed ledger of our previous review, `scope.md`, from `reviews.json` +
    `threads.json` first, then review only the delta — `git`-less: compare `diffs/<path>.patch` (or `diff.patch`) with our
@@ -173,9 +175,17 @@ lookup (step 2) is tracker enrichment, not a repo read.
 6. Write `$CTX/triage.json`: `[{n, sev, class, path, line, side, finding, evidence, comment, decision:null}]`,
    STOP → WARN → NIT, file order within a severity, `evidence` mandatory (what was run/read and what it
    showed; for a STOP or WARN it also names the check that could have refuted the finding and its result), `comment` = the exact inline text proposed for posting. `path`/`line` must be a line present in
-   `diffs/<path>.patch`. Voice (home: `$BATON/skills/pr-review/reference/review-writing.md` § Body, rule 9 for NITs): the
-   posted body is empty when every finding is anchored, an inline comment is at most ~350 chars, a NIT only per rule 9,
-   nothing a bot already raised.
+   `diffs/<path>.patch`. **Voice card** (the text posts as you write it; the full rules are `review-writing.md`, which you
+   need not open):
+   - one finding per inline comment: the risk and its evidence first, then the fix; at most about 350 characters;
+   - a question ends with `?` and says what answer closes it; optional points start `nit:` or `suggestion:`;
+   - a NIT only when cheap to fix and misleading as it stands; nothing a bot already raised on this head;
+   - write to the change, not the author; no local path, session name or secret; link a tracker key, never bare;
+   - no "Checked and fine", no overview, no verdict, no numbered findings, no footer or attribution line;
+   - the body: empty when every finding is anchored; with no finding, the scope line `Checked: <what>, <axis>.`;
+     with a STOP, the one decision line `Blocking: <X>.`; findings with no anchor go in the body, nothing else.
+   Write `$CTX/request.draft.json` `{"body": "…", "comments": [{path, line, side, body}]}`: one comment per finding,
+   its `comment` verbatim, and the body by the card. `$BATON/skills/pr-review/scripts/post.sh` posts it unattended as written (its header).
    In `follow_up` and `replies_only` mode also write `$CTX/replies.draft.json`:
    `{"threads":[{"thread_id","location","role","last_said","proposed_reply","can_resolve"}]}`, from `threads.json`
    and `review-writing.md` § Replies, one per unresolved thread whose last comment is not ours (an `again` case excepted).
@@ -184,9 +194,15 @@ lookup (step 2) is tracker enrichment, not a repo read.
    and our own login excluded) and not the author; any other login is `bot`. A thread whose last comment is ours gets no
    row (already replied; an `again` case is the exception, its `role` that of the last comment not ours);
    `last_said` is that comment, at most 3 lines; `can_resolve` is true only for a thread we opened.
-   Also `$CTX/traps.json` (`[{trap, result: hit|n/a|unverified}]`), `$CTX/ff.json` if any, and `$CTX/sheet.json`
-   `{repo, pr, head, recommend, needs, unverified_traps, demoted}` — repo/pr/head copied from `manifest.json`,
-   `unverified_traps` = the list of trap names with result `unverified`; `demoted` = the list of lens claims you made body questions (the gate counts each list, a bare number also reads; both must be empty); the unattended approve gate refuses a stale or missing sheet.
+   Also `$CTX/traps.json` (`[{trap, result: hit|n/a|unverified}]`), `$CTX/ff.json` if any, `$CTX/kb.json`
+   (`{"bullets": [...]}`, the KB lines this review verified, format `$BATON/skills/pr-review/reference/kb-writeback.md`; `[]` when none), and `$CTX/sheet.json`
+   `{repo, pr, head, recommend, needs, unverified_traps, demoted, settled_unreadable, note, wbd, lenses}` — repo/pr/head copied from `manifest.json`,
+   `unverified_traps` = the list of trap names with result `unverified`; `demoted` = the list of lens claims you made body questions (the gate counts each list, a bare number also reads; both must be empty);
+   `settled_unreadable` = the `coverage.unreadable` paths you settled (step 1; `[]` when none); `note` = your `NOTE:` lines and
+   `wbd` = your `WBD:` line, as returned; `lenses` = the `lenses:` line's names (`[]` without `--deep`). The unattended approve
+   gate (`submit-review.sh` header) reads repo, pr, head, recommend, needs, the two counts and `settled_unreadable`; it refuses a
+   stale or missing sheet, and a sheet without `settled_unreadable`. `note`, `wbd` and `lenses` are for a resumed walk: it
+   rebuilds the overview from `manifest.json` and this file (`$BATON/skills/pr-review/reference/walk.md` § 5a).
    **Explainability** (`scope.md`): compare step 1's plan against `manifest.json.pr_meta.body` — every
    question the plan raises answered by a picture or table, the plan itself SKIP, or no body diagram
    contradicts the diff → `covered`; else `gap <question>[, <question>]`, one short question per missing
