@@ -122,6 +122,65 @@ class BundleBlobCap(unittest.TestCase):
         self.assertFalse((out / "head" / "huge.yaml").exists())
 
 
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
+class BundleCoverage(unittest.TestCase):
+    """#843: a touched file the bundle cannot show is recorded (skipped.tsv, null diff, coverage), never silent."""
+    def setUp(self):
+        self.h = base_tests.FetchContextStub("run_fetch")
+        self.h.setUp()
+        self.addCleanup(shutil.rmtree, self.h.tmp, True)
+        self.run_fetch = self.h.run_fetch
+
+    def pr_with_changed(self, n):
+        moved = json.loads(base_tests.PR_JSON)
+        moved["changed_files"] = n
+        return {"STUB_PR_JSON": json.dumps(moved)}
+
+    def test_a_file_without_patch_has_one_no_patch_row_and_a_null_diff(self):
+        files = [file_row("a.py"), file_row("img.png", patch=None), file_row("lock/uv.lock", patch=None)]
+        for f in files:
+            if f["patch"] is None:
+                del f["patch"]
+        r, out = self.run_fetch(files, extra_env=self.pr_with_changed(3))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rows = [ln.split("\t") for ln in (out / "skipped.tsv").read_text().splitlines()]
+        self.assertEqual(sorted(x[0] for x in rows), ["img.png", "lock/uv.lock"])   # one row each, the glob row is not doubled
+        by = {x[0]: x[1] for x in rows}
+        self.assertTrue(by["img.png"].startswith("no-patch: "), by)
+        self.assertTrue(by["lock/uv.lock"].startswith("glob: "), by)
+        b = json.loads((out / "bundle.json").read_text())
+        diffs = {f["filename"]: f["diff"] for f in b["files"]}
+        self.assertEqual(diffs, {"a.py": "diffs/a.py.patch", "img.png": None, "lock/uv.lock": None})
+        self.assertFalse((out / "diffs" / "img.png.patch").exists())
+        self.assertEqual(sorted(u["path"] for u in b["coverage"]["unreadable"]), ["img.png", "lock/uv.lock"])
+        self.assertEqual(json.loads((out / "manifest.json").read_text())["coverage"], b["coverage"])
+        self.assertEqual(b["bundle"]["skipped"], 2)
+        self.assertIn("no-patch 1", r.stdout)
+        self.assertIn("unreadable: 2 (img.png, lock/uv.lock)", r.stdout)
+
+    def test_more_changed_files_than_listed_is_files_complete_false_and_said_in_the_summary(self):
+        r, out = self.run_fetch([file_row("a.py"), file_row("b.py"), file_row("c.py")], extra_env=self.pr_with_changed(3500))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        cov = json.loads((out / "bundle.json").read_text())["coverage"]
+        self.assertEqual((cov["files_listed"], cov["changed_files"], cov["files_complete"], cov["unlisted"]), (3, 3500, False, 3497))
+        self.assertIn("INCOMPLETE", r.stdout)
+        self.assertIn("3 of 3500", r.stdout)
+
+    def test_a_full_list_is_complete_and_has_nothing_unreadable(self):
+        r, out = self.run_fetch([file_row("a.py")], extra_env=self.pr_with_changed(1))
+        cov = json.loads((out / "bundle.json").read_text())["coverage"]
+        self.assertTrue(cov["files_complete"])
+        self.assertEqual(cov["unreadable"], [])
+        self.assertNotIn("INCOMPLETE", r.stdout)
+
+    def test_an_unknown_changed_files_count_is_never_complete(self):
+        moved = json.loads(base_tests.PR_JSON)
+        del moved["changed_files"]
+        r, out = self.run_fetch([file_row("a.py")], extra_env={"STUB_PR_JSON": json.dumps(moved)})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(json.loads((out / "bundle.json").read_text())["coverage"]["files_complete"])
+
+
 class OrphanSweep(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="kit-orphan-sweep."))

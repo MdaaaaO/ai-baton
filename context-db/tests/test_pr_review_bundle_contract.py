@@ -65,6 +65,24 @@ class BundleContract(unittest.TestCase):
                           "step 2 still states the old unconditional live-read claim")
 
 
+    def test_runner_asks_for_the_not_reviewed_note_and_names_the_not_read_in_full_line(self):
+        flat = norm(self.runner)
+        self.assertIn("not reviewed: <path> (<reason>)", flat, "review-runner.md does not ask for the `not reviewed:` note")
+        self.assertIn("coverage.unreadable", flat)
+        self.assertIn("coverage.files_complete", flat)
+        self.assertIn("not read in full: <path> (<reason>)", flat)
+        self.assertRegex(flat, r"not read in full[^.]*at most 3 paths")
+        self.assertIn("not reviewed:", norm(self.ref), "runner.md's NOTE row does not carry the not-reviewed lines to the walk")
+
+    def test_the_generated_bundle_note_does_not_forbid_the_allowed_live_read(self):
+        fetch = (KIT / "skills" / "pr-review" / "scripts" / "fetch-context.sh").read_text(encoding="utf-8")
+        note = re.search(r'note: "([^"]*)"', fetch).group(1)
+        self.assertNotIn("do not gh api contents", note)
+        self.assertNotIn("git show", note)
+        self.assertIn("one bounded live read is allowed", note)
+        self.assertIn("agents/review-runner.md § Contract", note)
+
+
 class GhEnvBeforeLiveReads(unittest.TestCase):
     """A sandbox that needs `github.sandbox_token_prefix` must not have its live `gh` reads fail silently: every
     runner and triage-fork file names `$BATON/bin/kgh` (which applies the placeholder inside the call; the agent

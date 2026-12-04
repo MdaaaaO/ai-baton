@@ -13,6 +13,10 @@
 # entry before any network call; never the completeness mark, that is bundle.json), manifest.json or pr.json (a failed pre-marker fetch).
 # A non-empty --out dir with none of them, one naming another repo or PR, or a symlinked head/base/diffs, is refused.
 # Base blobs come from the merge base of base and head (manifest.json merge_base), or from base.sha when the compare call fails.
+# Coverage (manifest.json and bundle.json `coverage`): files_listed vs pr_meta.changed_files (files_complete is false when the list is shorter, or
+# changed_files is unknown), and `unreadable` = every listed file GitHub sent no `patch` for (binary, or a diff too large), with a reason.
+# Such a file gets one `no-patch` row in skipped.tsv (when no other row names it) and a null `diff` in bundle.json. Recording only: nothing here
+# changes what is deleted or when bundle.json is written.
 # Prints the manifest summary; the SKILL tells the model what to do with it.
 set -uo pipefail
 KIT="$(cd "$(dirname "$0")/../../.." && pwd)"
@@ -150,10 +154,14 @@ jq -n --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg base "$base
   --argjson humans "$(jq -c --argjson b "$BOTS" --arg me "$ME" '[.[] | select((.user.login as $u | ($b|index($u))|not) and .user.login!=$me and .state!="PENDING")] | group_by(.user.login) | map({login: .[0].user.login, state: (last.state), commit: (last.commit_id[:9])})' "$out/reviews.json")" \
   --argjson threads "$(jq -c --arg me "$ME" '{total: length, unresolved: ([.[] | select(.is_resolved|not)] | length), mine_unresolved: ([.[] | select(.mine and (.is_resolved|not))] | length), mine_awaiting_me: ([.[] | select(.mine and (.is_resolved|not) and .last_author!=$me)] | length)}' "$out/threads.json")" \
   --argjson checks "$(jq -c --slurpfile s "$out/status.json" '{total: length, not_green: [.[] | select(.status=="completed" and (.conclusion!="success" and .conclusion!="skipped" and .conclusion!="neutral")) | "\(.name): \(.conclusion)"], pending: ([.[] | select(.status!="completed")] | length), status: {state: $s[0].state, total: $s[0].total_count, not_success: [$s[0].statuses[] | select(.state!="success") | "\(.context): \(.state)"]}}' "$out/checks.json")" \
+  --argjson cov "$(jq -c --argjson cm "$(jq -c '.changed_files // null' "$out/pr.json")" '
+      [.[] | select(.patch | not) | {path: .filename, reason: "no-patch: GitHub sent no patch (binary file, or a diff too large)"}] as $u
+      | {files_listed: length, changed_files: $cm, files_complete: ($cm != null and ($cm|type)=="number" and length >= $cm),
+         unlisted: (if ($cm|type)=="number" and $cm > length then $cm - length else 0 end), unreadable: $u}' "$out/files.json")" \
   --arg out "$out" --arg fetched "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   '{repo:$repo, pr:$pr, head:$head, base:$base, merge_base:(if $merge_base=="" then null else $merge_base end), merge_base_source:$mbsrc, mode:$mode, me:$me, pr_meta:$prj,
     my_last_review:(if $mine==null then null else {id:$mine.id, state:$mine.state, commit_id:$mine.commit_id, submitted_at:$mine.submitted_at, marker_head:$marker_head, html_url:$mine.html_url} end),
-    humans:$humans, bot_assessment:$bot, threads:$threads, threads_complete:$complete, checks:$checks, context_dir:$out, fetched_at:$fetched}' \
+    humans:$humans, bot_assessment:$bot, threads:$threads, threads_complete:$complete, checks:$checks, coverage:$cov, context_dir:$out, fetched_at:$fetched}' \
   > "$out/manifest.json" 2>>"$ERR" || fail "manifest build failed (see $ERR)"
 
 # ---- bundle: the files at head and base, per-file patches, KB traps — fetched once, in parallel, by shell ----
@@ -264,6 +272,12 @@ if [ "$bundle" = 1 ]; then
     done
   fi
   rm -rf "$BLOBERR"
+  # a file GitHub sent no `patch` for has no diffs/ file: one `no-patch` row unless a glob, cap, size or fetch row already names it
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    cut -f1 "$out/skipped.tsv" | grep -qxF -- "$p" && continue
+    printf '%s\tno-patch: GitHub sent no patch (binary file, or a diff too large); no diffs/ file\n' "$p" >> "$out/skipped.tsv"; skipped=$((skipped+1))
+  done < <(jq -r '.coverage.unreadable[].path' "$out/manifest.json")
   bundled_head=$(find "$out/head" -type f | wc -l); bundled_base=$(find "$out/base" -type f | wc -l)
   # KB traps pre-grepped: every `## ` or `### ` section whose heading contains the word "traps" (case-insensitive, word-bounded so "Trapsheet" is not kept: "Known
   # traps", "Repo-specific traps", "Traps", "Traps & machinery facts"), plus every `## ` section whose heading shares
@@ -307,10 +321,11 @@ if [ "$bundle" = 1 ]; then
   jq -n --slurpfile m "$out/manifest.json" --slurpfile f "$out/files.json" --slurpfile t "$out/threads.json" --slurpfile c "$out/checks.json" --slurpfile s "$out/status.json" \
      --argjson bh "$bundled_head" --argjson bb "$bundled_base" --argjson sk "$skipped" --arg kb "$out/kb-traps.md" --arg skd "$out/skipped.tsv" \
      '{manifest: $m[0],
-       files: [$f[0][] | {filename, status, additions, deletions, changes, previous_filename, head: ("head/" + .filename), base: ("base/" + (.previous_filename // .filename)), diff: ("diffs/" + .filename + ".patch")}],
+       files: [$f[0][] | {filename, status, additions, deletions, changes, previous_filename, head: ("head/" + .filename), base: ("base/" + (.previous_filename // .filename)), diff: (.filename as $fn | if ($m[0].coverage.unreadable | map(.path == $fn) | any) then null else "diffs/" + .filename + ".patch" end)}],
        unresolved_threads: [$t[0][] | select(.is_resolved|not) | {id, path, line, root_author, last_author, mine, n_comments, last_comment: (.comments[-1] | {author, body: .body[:600], url})}],
        checks: $c[0], status: $s[0],
-       bundle: {head_files: $bh, base_files: $bb, skipped: $sk, skipped_detail: $skd, kb_traps: $kb, note: "everything the review needs is under this dir — do not gh api contents / git show for touched files"}}' > "$out/bundle.json.tmp" 2>>"$ERR" && mv "$out/bundle.json.tmp" "$out/bundle.json" || fail "bundle.json build failed (see $ERR)"
+       coverage: $m[0].coverage,
+       bundle: {head_files: $bh, base_files: $bb, skipped: $sk, skipped_detail: $skd, kb_traps: $kb, note: "the review reads this dir: for a touched file listed in skipped.tsv, diffs/<path>.patch is the evidence and one bounded live read is allowed (agents/review-runner.md § Contract); a file with diff null or listed in coverage.unreadable has no patch here: it is not reviewed until read, never assumed clean"}}' > "$out/bundle.json.tmp" 2>>"$ERR" && mv "$out/bundle.json.tmp" "$out/bundle.json" || fail "bundle.json build failed (see $ERR)"
   BUNDLE_DONE=1
 fi
 
@@ -323,6 +338,7 @@ if [ "$bundle" = 1 ]; then
     skip_summary="$skipped skipped ($br)"
   fi
   echo "bundle: $bundled_head files at head · $bundled_base at base · $skip_summary · diffs/ kb-traps.md bundle.json skipped.tsv"
+  jq -r '.coverage | "coverage: \(.files_listed) of \(.changed_files // "?") changed files listed" + (if .files_complete then "" else " — INCOMPLETE: files_complete=false, \(.unlisted) not listed" end) + " · unreadable: \(.unreadable|length)" + (if (.unreadable|length)>0 then " (\([.unreadable[:3][].path]|join(", "))\(if (.unreadable|length)>3 then ", …" else "" end))" else "" end)' "$out/manifest.json"
   [ -n "${traps_note:-}" ] && echo "$traps_note"
 fi
 [ -s "$ERR" ] && echo "errors: $(wc -l < "$ERR") lines in $ERR"

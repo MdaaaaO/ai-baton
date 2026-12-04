@@ -50,8 +50,8 @@ The runner works from the **bundle** `fetch-context.sh` writes (`head/`, `base/`
 `kb-traps.md`) — it should not spend turns on `gh api contents`, `git show` or CI logs. If a returned sheet
 shows it did (many `gh`/`git` calls in its transcript, or `NEEDS fetch failed`), that is a bundle gap to
 fix in the script, not a prompt to repeat. A file left out on purpose is a line in `skipped.tsv` (`size: <n> bytes` over
-`bundle_blob_max_kb`, `size: ~<n>KB` over the older line-count cap `bundle_max_kb`, `glob:` from `bundle_skip_globs`, `cap:`, `fetch-failed:`): its diff is still in `diffs/` and
-`diff.patch`, and `files.json` carries no `patch` field.
+`bundle_blob_max_kb`, `size: ~<n>KB` over the older line-count cap `bundle_max_kb`, `glob:` from `bundle_skip_globs`, `cap:`, `fetch-failed:`, `no-patch:`): its diff is still in `diffs/` and
+`diff.patch` (a `no-patch` row has none: `bundle.json` `diff` is null and `coverage.unreadable` names it), and `files.json` carries no `patch` field.
 
 ## Prompt template
 
@@ -80,7 +80,7 @@ Extra context from the queue: <pr-scan row: prio, why-now, size, human reviews, 
 | `NEEDS <system>.<kind> <name>` (the fact-shaped form — a dotted `<system>.<kind>`, never free text: the kit-wide forked-worker hand-back) | `/env-init <system>.<kind> <name>` in this session (the user round happens here), then re-spawn |
 | `IMPACT:` | Print with the overview; an undisclosed consumer change is walked like any finding, and the consumer map goes into the KB at step 8 |
 | `WBD:` | Print with the overview; a `gap` the user wants settled now is a deep dive (5b) like any other line, re-presented the same way — the gate in `scope.md` § Explainability's own gate already decided whether the gap also sits in `triage.json` as a numbered finding |
-| `NOTE:` | Carry into the 5c body draft (human approval present → lighter touch; stacked base → say so) |
+| `NOTE:` | Carry into the 5c body draft (human approval present → lighter touch; stacked base → say so). A `not reviewed: <path> (<reason>)` line names a touched file the bundle could not show: say so in the body draft, never read the sheet as covering it; `not read in full:` marks a patch-only read |
 
 ## Deep lenses (step 3, `--deep`)
 

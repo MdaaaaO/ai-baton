@@ -2,8 +2,8 @@
 name: review-runner
 description: "Opus worker for pr-review steps 1-4 plus the modelling-PR checks: writes $CTX/triage.json, returns only the overview block. Use when pr-review spawns a per-PR runner; never posts. Trivial-PR --auto goes to auto-runner."
 metadata:
-  version: "30"
-  updated: "2026-12-03"
+  version: "31"
+  updated: "2026-12-04"
   reviewed: "2026-12-03"
   facts: "tracker.mcp_tools.search,tracker.kind,tracker.key_regex,tracker.url_template,github.sandbox_token_prefix,datalake.mcp_tools.probe"
 model: opus
@@ -51,7 +51,14 @@ lookup (step 2) is tracker enrichment, not a repo read.
      `head/<path>` (file at the PR head), `base/<path>` (file at the merge base when `manifest.json.merge_base` is set, else at the base sha — this IS the baseline, and its ref is the baseline ref; no `bundle.json` = no complete bundle),
      `kb-traps.md` (repo KB: any `##`/`###` heading containing "traps" + sections matching touched paths), `threads.json`,
      `review_comments.json`, `issue_comments.json`, `skipped.tsv` (touched files left out of `head/` and `base/` and why;
-     their diff is still in `diffs/`).
+     their diff is still in `diffs/`, except a `no-patch` row: GitHub sent none, `bundle.json` has `diff: null`).
+   **What the bundle could not show.** For each `skipped.tsv` path, review its patch. When the full file could change a
+   finding and no live read was made, add `NOTE: not read in full: <path> (<reason>)`, at most 3 paths, then
+   `not read in full: <n> more`. A path in `bundle.json` `coverage.unreadable` (a touched file with no patch) is not
+   reviewed unless the one bounded live read, or a compare of its `head/` and `base/` copies, settled it: otherwise add
+   `NOTE: not reviewed: <path> (<reason>)`, one line per path, never cut. `coverage.files_complete: false` means GitHub
+   listed fewer files than the PR changed: add `NOTE: not reviewed: <n> changed files beyond the listed ones` (`coverage.unlisted`).
+   Never write a sheet that reads as clean over a file you could not read.
    Respect `mode`: `full` (no prior review by us: the whole diff) / `follow_up` (build the
    Addressed/Outstanding/Superseded/Reversed ledger of our previous review, `scope.md`, from `reviews.json` +
    `threads.json` first, then review only the delta — `git`-less: compare `diffs/<path>.patch` (or `diff.patch`) with our
@@ -189,5 +196,5 @@ NEEDS nothing | datalake reauth (findings #…) | gh reauth (a live `gh` read hi
 IMPACT: <n> consumers (<kind:name owner …>) · <what changes, how many rows/values> | none found | not assessed (<why>)
 T<n> · <location> · <one line>   ← one row per drafted thread, only in follow_up / replies_only (the rows of replies.draft.json)
 WBD: covered | gap <question>[, <question>] | not assessed (diagram-plan failed — <reason>)
-NOTE: ≤ 5 lines the walk needs (stacked base, human approval already present, prior-review ledger summary in follow_up mode, FF count)
+NOTE: ≤ 5 lines the walk needs, plus every `not reviewed:` line and the `not read in full:` lines of step 1 (stacked base, human approval already present, prior-review ledger summary in follow_up mode, FF count)
 ```
