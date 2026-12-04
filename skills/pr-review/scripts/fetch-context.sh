@@ -25,7 +25,10 @@ jq -e 'type == "object"' "$ROOT/config.json" >/dev/null 2>&1 || { echo "fetch-co
 FACTS=$(python3 "$KIT/context-db/bin/kit_profile.py" review-facts --need login) \
   || { echo "fetch-context.sh: no GitHub login (the kit_profile line above names where to set it)" >&2; exit 2; }
 ME=$(jq -r .login <<<"$FACTS"); BOTS=$(jq -c .bots <<<"$FACTS")
-BMAXF=$(jq -r '.bundle_max_files // 60' "$ROOT/config.json"); BMAXKB=$(jq -r '.bundle_max_kb // 200' "$ROOT/config.json")
+# bundle_max_files and bundle_max_kb are checked like bundle_blob_max_kb: a bad value is exit 2 before anything is deleted, never a skipped block
+numkey(){ jq -r --arg k "$1" --argjson d "$2" 'if has($k) then .[$k] else $d end | if . == null then $d else . end | if type=="number" and . >= 1 and . == floor then (floor | tostring) else "bad" end' "$ROOT/config.json"; }
+BMAXF=$(numkey bundle_max_files 60); BMAXKB=$(numkey bundle_max_kb 200)
+for k in bundle_max_files:$BMAXF bundle_max_kb:$BMAXKB; do case ${k#*:} in bad|''|*[!0-9]*) echo "fetch-context.sh: ${k%%:*} in $ROOT/config.json must be a whole number, 1 or more (a JSON number, not a string)" >&2; exit 2;; esac; done
 # bundle_blob_max_kb: a cap on the BYTES of one stored blob (the `.changes x 80` proxy below, bundle_max_kb, sees only changed lines, so a
 # one-line change to a multi-MB lockfile passed it). bundle_skip_globs: paths never stored (lockfiles, minified, snapshots,
 # generated); the diff stays in diffs/ and diff.patch. A config.json that sets the key replaces the default list.
@@ -38,6 +41,8 @@ SKIPGLOBS=$(jq -r '(.bundle_skip_globs // ["package-lock.json","pnpm-lock.yaml",
 repo=${1:?usage: fetch-context.sh <owner/repo> <pr> [--out DIR] [--no-bundle]}; pr=${2:?pr number}; shift 2; out=""; bundle=1
 while [ $# -gt 0 ]; do case $1 in --out) out=$2; shift 2;; --no-bundle) bundle=0; shift;; *) echo "unknown arg $1" >&2; exit 2;; esac; done
 if [ -z "$out" ]; then base=$(python3 "$(dirname "$0")/../../../context-db/bin/kit_profile.py" scratch pr-review) && [ -n "$base" ] || { echo "error: cannot resolve the snapshot dir (kit_profile.py scratch failed)" >&2; exit 2; }; out="$base/${repo//\//_}/$pr"; fi
+# the bundle dirs are deleted below: never with an empty, root or relative-climbing out dir
+case $out in ""|/|.|..|*/..|*/../*|*/.) echo "fetch-context.sh: --out '$out' is not a usable snapshot directory" >&2; exit 2;; esac
 mkdir -p "$out"; ERR=$out/errors.txt; : > "$ERR"
 fail(){ echo "error: $*" >&2; echo "FATAL: $*" >> "$ERR"; exit 1; }
 # get <args…>: 2 attempts, valid non-empty output required; stdout = the response
@@ -52,6 +57,8 @@ head=$(jq -r .head.sha "$out/pr.json"); base=$(jq -r .base.sha "$out/pr.json"); 
 # approve_on_clean gate (submit-review.sh) can never read an old clean sheet as this head's
 if [ "$prev_head" != "$head" ]; then
   stale=$(cd "$out" && ls triage.json sheet.json traps.json ff.json impact.json 2>/dev/null | tr '\n' ' ')
+  # the bundle belongs to a head too: a bundle.json is the mark of a COMPLETE bundle, so it goes first
+  rm -f "$out/bundle.json" "$out/bundle.json.tmp"; rm -rf "$out/head" "$out/base" "$out/diffs"
   [ -z "$stale" ] || { (cd "$out" && rm -f triage.json sheet.json traps.json ff.json impact.json); echo "note: head ${prev_head:0:9} -> ${head:0:9}: removed the stale runner sheet (${stale% })" >&2; }
 fi
 pages "repos/$repo/pulls/$pr/files?per_page=100" > "$out/files.json" || fail "cannot fetch the file list"
@@ -99,21 +106,20 @@ esac
 rm -f "$bot_err"
 # the merge base of base and head: a base that moved on since the branch was cut would show its own newer changes as
 # this PR's deletions. One compare call; a failure is a line in errors.txt and the base blobs come from base.sha.
+# null means one thing: the compare call failed or gave no usable sha, base blobs are (or would be) read at base.sha; merge_base_source says so
 merge_base=""
-if [ "$bundle" = 1 ]; then
-  cmp=$(get "repos/$repo/compare/$base...$head?per_page=1") && merge_base=$(jq -r '.merge_base_commit.sha // ""' <<<"$cmp" 2>/dev/null)
-  if [ -z "$merge_base" ]; then echo "merge base unknown: no merge_base_commit for $base...$head; base blobs come from base.sha" >> "$ERR"
-  elif ! [[ $merge_base =~ ^[0-9a-f]{40}$ ]]; then echo "merge base unusable ($merge_base): base blobs come from base.sha" >> "$ERR"; merge_base=""; fi
-fi
+cmp=$(get "repos/$repo/compare/$base...$head?per_page=1") && merge_base=$(jq -r '.merge_base_commit.sha // ""' <<<"$cmp" 2>/dev/null)
+if [ -z "$merge_base" ]; then echo "merge base unknown: no merge_base_commit for $base...$head; base blobs come from base.sha" >> "$ERR"
+elif ! [[ $merge_base =~ ^[0-9a-f]{40}$ ]]; then echo "merge base unusable ($merge_base): base blobs come from base.sha" >> "$ERR"; merge_base=""; fi
 base_ref=${merge_base:-$base}
-jq -n --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg base "$base" --arg merge_base "$merge_base" --arg mode "$mode" --arg me "$ME" \
+jq -n --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg base "$base" --arg merge_base "$merge_base" --arg mbsrc "$([ -n "$merge_base" ] && echo compare || echo fallback)" --arg mode "$mode" --arg me "$ME" \
   --argjson prj "$(jq -c '{title, state, author: .user.login, base_ref: .base.ref, default_branch: .base.repo.default_branch, head_ref: .head.ref, draft, mergeable_state, additions, deletions, changed_files, html_url, body, labels: [.labels[].name], requested_reviewers: [.requested_reviewers[].login], requested_teams: [.requested_teams[].slug], updated_at}' "$out/pr.json")" \
   --argjson mine "$mine" --arg marker_head "$marker_head" --arg bot "$bot" --argjson complete "$complete" \
   --argjson humans "$(jq -c --argjson b "$BOTS" --arg me "$ME" '[.[] | select((.user.login as $u | ($b|index($u))|not) and .user.login!=$me and .state!="PENDING")] | group_by(.user.login) | map({login: .[0].user.login, state: (last.state), commit: (last.commit_id[:9])})' "$out/reviews.json")" \
   --argjson threads "$(jq -c --arg me "$ME" '{total: length, unresolved: ([.[] | select(.is_resolved|not)] | length), mine_unresolved: ([.[] | select(.mine and (.is_resolved|not))] | length), mine_awaiting_me: ([.[] | select(.mine and (.is_resolved|not) and .last_author!=$me)] | length)}' "$out/threads.json")" \
   --argjson checks "$(jq -c --slurpfile s "$out/status.json" '{total: length, not_green: [.[] | select(.status=="completed" and (.conclusion!="success" and .conclusion!="skipped" and .conclusion!="neutral")) | "\(.name): \(.conclusion)"], pending: ([.[] | select(.status!="completed")] | length), status: {state: $s[0].state, total: $s[0].total_count, not_success: [$s[0].statuses[] | select(.state!="success") | "\(.context): \(.state)"]}}' "$out/checks.json")" \
   --arg out "$out" --arg fetched "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  '{repo:$repo, pr:$pr, head:$head, base:$base, merge_base:(if $merge_base=="" then null else $merge_base end), mode:$mode, me:$me, pr_meta:$prj,
+  '{repo:$repo, pr:$pr, head:$head, base:$base, merge_base:(if $merge_base=="" then null else $merge_base end), merge_base_source:$mbsrc, mode:$mode, me:$me, pr_meta:$prj,
     my_last_review:(if $mine==null then null else {id:$mine.id, state:$mine.state, commit_id:$mine.commit_id, submitted_at:$mine.submitted_at, marker_head:$marker_head, html_url:$mine.html_url} end),
     humans:$humans, bot_assessment:$bot, threads:$threads, threads_complete:$complete, checks:$checks, context_dir:$out, fetched_at:$fetched}' \
   > "$out/manifest.json" 2>>"$ERR" || fail "manifest build failed (see $ERR)"
@@ -123,7 +129,12 @@ bundled_head=0; bundled_base=0; skipped=0
 if [ "$bundle" = 1 ]; then
   # a fetch for a new head keeps nothing of an earlier one: files that left the PR, and a blob that fails now
   # must not show the content of an older head
-  rm -rf "$out/head" "$out/base" "$out/diffs"; mkdir -p "$out/head" "$out/base" "$out/diffs"
+  # bundle.json (written last, through a temp file) is the mark of a complete bundle: gone first, so a stop anywhere in between
+  # leaves none, one line in errors.txt and a non-zero exit
+  rm -f "$out/bundle.json" "$out/bundle.json.tmp"; rm -rf "$out/head" "$out/base" "$out/diffs"; mkdir -p "$out/head" "$out/base" "$out/diffs"
+  BUNDLE_DONE=0
+  trap '[ "$BUNDLE_DONE" = 1 ] || { echo "bundle incomplete: fetch stopped before bundle.json was written" >> "$ERR"; rm -f "$out/bundle.json.tmp"; }' EXIT
+  trap 'exit 143' INT TERM HUP
   : > "$out/skipped.tsv"
   # per-file patches straight from files.json (no extra call); the `patch` field is dropped from files.json right after
   jq -r '.[] | select(.patch) | @base64' "$out/files.json" | while IFS= read -r b; do
@@ -148,7 +159,7 @@ if [ "$bundle" = 1 ]; then
           if sk=$(mktemp "$BLOBSKIP/XXXXXX"); then
             printf '%s\t%s\tsize: %s bytes > bundle_blob_max_kb=%s\n' "$4" "${5:-$4}" "$nbytes" "$BLOBKB" > "$sk"; rm -f "$err"; return 0
           fi
-          printf '%s\tblob %s:%s failed after 0 attempts: over bundle_blob_max_kb but the skip could not be recorded\n' "$4" "$1" "$2" > "$(mktemp "$BLOBERR/XXXXXX")"; rm -f "$err"; return 1
+          printf '%s\t%s\tblob %s:%s failed after 0 attempts: over bundle_blob_max_kb but the skip could not be recorded\n' "$4" "${5:-$4}" "$1" "$2" > "$(mktemp "$BLOBERR/XXXXXX")"; rm -f "$err"; return 1
         fi
         printf '%s' "$o" > "$3"; rm -f "$err"; return 0
       fi
@@ -159,7 +170,7 @@ if [ "$bundle" = 1 ]; then
     # one file per failure (never a shared append target): concurrent background fetches writing their own
     # file each, created atomically by mktemp, cannot interleave or clobber one another's line.
     rm -f "$3"   # a failed fetch leaves no file at its path
-    printf '%s\tblob %s:%s failed after 3 attempts: %s\n' "$4" "$1" "$2" "$(tr '\n' ' ' < "$err" | cut -c1-160)" > "$(mktemp "$BLOBERR/XXXXXX")"; rm -f "$err"; return 1
+    printf '%s\t%s\tblob %s:%s failed after 3 attempts: %s\n' "$4" "${5:-$4}" "$1" "$2" "$(tr '\n' ' ' < "$err" | cut -c1-160)" > "$(mktemp "$BLOBERR/XXXXXX")"; rm -f "$err"; return 1
   }
   # bounded concurrency: PR_REVIEW_FETCH_CONCURRENCY background fetches at a time (default 6), never one per file —
   # a 300-file PR must not fire 300 parallel requests and trip GitHub's secondary rate limit.
@@ -204,14 +215,15 @@ if [ "$bundle" = 1 ]; then
     skipped=$((skipped + $(cat "$BLOBSKIP"/* | cut -f1 | sort -u | wc -l)))
   fi
   rm -rf "$BLOBSKIP"
-  bundled_head=$(find "$out/head" -type f | wc -l); bundled_base=$(find "$out/base" -type f | wc -l)
   # a blob fetch exhausting its retries is a recorded, visible skip (skipped.tsv + errors.txt), not a
   # non-zero exit: the bundle still degrades gracefully, same as the file-count/size caps above, and
   # callers already see it in the printed "skipped" summary.
   if find "$BLOBERR" -mindepth 1 -print -quit | grep -q .; then
     # one skipped.tsv line per file path, however many sides failed (a rename's two blobs are one file); errors.txt keeps every line
     for f in "$BLOBERR"/*; do
-      raw=$(cat "$f"); p=${raw%%$'\t'*}; ln=${raw#*$'\t'}
+      raw=$(cat "$f"); p=${raw%%$'\t'*}; rest=${raw#*$'\t'}; pv=${rest%%$'\t'*}; ln=${rest#*$'\t'}
+      # one side of a file without the other misleads a diff reader (the size skip drops both too)
+      [ -n "$p" ] && [ "$rest" != "$raw" ] && rm -f "$out/head/$p" "$out/base/$pv"
       if [ -n "$p" ] && [ "$p" != "$raw" ] && ! cut -f1 "$out/skipped.tsv" | grep -qxF -- "$p"; then
         case "$ln" in *" failed after 0 attempts:"*) why="fetch-failed: over cap, skip not recorded";; *) why="fetch-failed: after retries, see errors.txt";; esac
         printf '%s\t%s\n' "$p" "$why" >> "$out/skipped.tsv"; skipped=$((skipped+1))
@@ -220,6 +232,7 @@ if [ "$bundle" = 1 ]; then
     done
   fi
   rm -rf "$BLOBERR"
+  bundled_head=$(find "$out/head" -type f | wc -l); bundled_base=$(find "$out/base" -type f | wc -l)
   # KB traps pre-grepped: every `## ` or `### ` section whose heading contains the word "traps" (case-insensitive, word-bounded so "Trapsheet" is not kept: "Known
   # traps", "Repo-specific traps", "Traps", "Traps & machinery facts"), plus every `## ` section whose heading shares
   # a word with a touched path. A `### ` heading under a kept `## ` section stays inside it; a kept `### ` section
@@ -265,11 +278,12 @@ if [ "$bundle" = 1 ]; then
        files: [$f[0][] | {filename, status, additions, deletions, changes, previous_filename, head: ("head/" + .filename), base: ("base/" + (.previous_filename // .filename)), diff: ("diffs/" + .filename + ".patch")}],
        unresolved_threads: [$t[0][] | select(.is_resolved|not) | {id, path, line, root_author, last_author, mine, n_comments, last_comment: (.comments[-1] | {author, body: .body[:600], url})}],
        checks: $c[0], status: $s[0],
-       bundle: {head_files: $bh, base_files: $bb, skipped: $sk, skipped_detail: $skd, kb_traps: $kb, note: "everything the review needs is under this dir — do not gh api contents / git show for touched files"}}' > "$out/bundle.json" 2>>"$ERR" || echo "bundle.json build failed" >> "$ERR"
+       bundle: {head_files: $bh, base_files: $bb, skipped: $sk, skipped_detail: $skd, kb_traps: $kb, note: "everything the review needs is under this dir — do not gh api contents / git show for touched files"}}' > "$out/bundle.json.tmp" 2>>"$ERR" && mv "$out/bundle.json.tmp" "$out/bundle.json" || fail "bundle.json build failed (see $ERR)"
+  BUNDLE_DONE=1
 fi
 
 echo "context: $out"
-jq -r '"\(.repo)#\(.pr) · head \(.head[:9]) · base \(.base[:9]) · mode \(.mode) · \(.pr_meta.author): \(.pr_meta.title)\n+\(.pr_meta.additions)/-\(.pr_meta.deletions) in \(.pr_meta.changed_files) files · \(.pr_meta.mergeable_state) · draft=\(.pr_meta.draft) · \(.pr_meta.state) · base \(.pr_meta.base_ref)\(if .pr_meta.base_ref!=.pr_meta.default_branch then " (STACKED, default \(.pr_meta.default_branch))" else "" end) · labels \(.pr_meta.labels|join(","))\nhumans: \(if (.humans|length)==0 then "none" else (.humans|map("\(.login)=\(.state)@\(.commit)")|join(" ")) end) · bot: \(.bot_assessment)\nthreads: \(.threads.unresolved)/\(.threads.total) unresolved (mine \(.threads.mine_unresolved), awaiting me \(.threads.mine_awaiting_me)) complete=\(.threads_complete) · checks not green: \(.checks.not_green|join("; ")|if .=="" then "none" else . end) pending=\(.checks.pending) · status \(.checks.status.state)/\(.checks.status.total)\(if (.checks.status.not_success|length)>0 then " (" + (.checks.status.not_success|join("; ")) + ")" else "" end)\nmy last review: \(if .my_last_review==null then "none" else "\(.my_last_review.state) on \(.my_last_review.commit_id[:9]) (marker \(.my_last_review.marker_head[:9]))" end)"' "$out/manifest.json"
+jq -r '"\(.repo)#\(.pr) · head \(.head[:9]) · base \(.base[:9]) (merge base \(if .merge_base then .merge_base[:9] else "unknown, base.sha used" end)) · mode \(.mode) · \(.pr_meta.author): \(.pr_meta.title)\n+\(.pr_meta.additions)/-\(.pr_meta.deletions) in \(.pr_meta.changed_files) files · \(.pr_meta.mergeable_state) · draft=\(.pr_meta.draft) · \(.pr_meta.state) · base \(.pr_meta.base_ref)\(if .pr_meta.base_ref!=.pr_meta.default_branch then " (STACKED, default \(.pr_meta.default_branch))" else "" end) · labels \(.pr_meta.labels|join(","))\nhumans: \(if (.humans|length)==0 then "none" else (.humans|map("\(.login)=\(.state)@\(.commit)")|join(" ")) end) · bot: \(.bot_assessment)\nthreads: \(.threads.unresolved)/\(.threads.total) unresolved (mine \(.threads.mine_unresolved), awaiting me \(.threads.mine_awaiting_me)) complete=\(.threads_complete) · checks not green: \(.checks.not_green|join("; ")|if .=="" then "none" else . end) pending=\(.checks.pending) · status \(.checks.status.state)/\(.checks.status.total)\(if (.checks.status.not_success|length)>0 then " (" + (.checks.status.not_success|join("; ")) + ")" else "" end)\nmy last review: \(if .my_last_review==null then "none" else "\(.my_last_review.state) on \(.my_last_review.commit_id[:9]) (marker \(.my_last_review.marker_head[:9]))" end)"' "$out/manifest.json"
 if [ "$bundle" = 1 ]; then
   skip_summary="$skipped skipped"
   if [ "$skipped" -gt 0 ] && [ -s "$out/skipped.tsv" ]; then

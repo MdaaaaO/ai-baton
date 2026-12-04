@@ -2,7 +2,7 @@
 name: review-runner
 description: "Opus worker for pr-review steps 1-4 plus the modelling-PR checks: writes $CTX/triage.json, returns only the overview block. Use when pr-review spawns a per-PR runner; never posts. Trivial-PR --auto goes to auto-runner."
 metadata:
-  version: "27"
+  version: "28"
   updated: "2026-12-03"
   reviewed: "2026-12-03"
   facts: "tracker.mcp_tools.search"
@@ -48,7 +48,7 @@ lookup (step 2) is tracker enrichment, not a repo read.
    or re-fetch reviews/threads/checks for anything the bundle holds:
    - `manifest.json` (mode, humans, bot assessment, threads, checks), `bundle.json` (per-file stats,
      unresolved threads with their last comment, checks+statuses), `diff.patch` and `diffs/<path>.patch`,
-     `head/<path>` (file at the PR head), `base/<path>` (file at the base sha — this IS the baseline),
+     `head/<path>` (file at the PR head), `base/<path>` (file at the merge base when `manifest.json.merge_base` is set, else at the base sha — this IS the baseline; no `bundle.json` = no complete bundle),
      `kb-traps.md` (repo KB: any `##`/`###` heading containing "traps" + sections matching touched paths), `threads.json`,
      `review_comments.json`, `issue_comments.json`, `skipped.tsv` (touched files left out of `head/` and `base/` and why;
      their diff is still in `diffs/`).

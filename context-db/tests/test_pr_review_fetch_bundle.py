@@ -5,8 +5,12 @@ head (manifest.json merge_base), or from base.sha when the compare call fails. S
 Run: make -C context-db test T=test_pr_review_fetch_bundle."""
 from __future__ import annotations
 import json
+import os
 import shutil
+import signal
+import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -40,6 +44,7 @@ class FreshBundle(unittest.TestCase):
         gh = self.h.tmp / "bin" / "gh"
         text = gh.read_text()
         # content names its ref; STUB_FAIL fails any blob whose path holds it; compare answers STUB_COMPARE_JSON, else fails
+        orig = text
         text = text.replace("printf 'content-of-%s' \"$f\"", "printf 'content-of-%s@%s' \"$f\" \"${path##*ref=}\"", 1)
         text = text.replace("    case \"$f\" in\n      *gone*)",
                             "    [ -n \"${STUB_FAIL:-}\" ] && case \"$f\" in *\"$STUB_FAIL\"*) echo 'error: simulated 429 rate limit' >&2; exit 1 ;; esac\n"
@@ -47,6 +52,12 @@ class FreshBundle(unittest.TestCase):
         text = text.replace("  */pulls/*)\n",
                             "  */compare/*) [ -n \"${STUB_COMPARE_JSON:-}\" ] || { echo 'error: simulated compare failure' >&2; exit 1; }\n"
                             "    printf '%s\\n' \"$STUB_COMPARE_JSON\"; exit 0 ;;\n  */pulls/*)\n", 1)
+        text = text.replace("    case \"$f\" in\n      *gone*)", "    [ -n \"${STUB_SLEEP:-}\" ] && sleep \"$STUB_SLEEP\"\n    case \"$f\" in\n      *gone*)", 1)
+        self.assertIn("STUB_SLEEP", text)
+        self.assertIn("STUB_FAIL", text)
+        self.assertIn("STUB_COMPARE_JSON", text)
+        self.assertIn("${path##*ref=}", text)   # each patch applied: the fixture's text did not drift
+        self.assertNotEqual(text, orig)
         gh.write_text(text)
 
     def tree(self, d):
@@ -60,6 +71,7 @@ class FreshBundle(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         for d, want in (("head", ["a.py"]), ("base", ["a.py"]), ("diffs", [])):
             self.assertEqual(self.tree(out / d), want, d)
+        self.assertEqual((out / "head" / "a.py").read_text(), f"content-of-a.py@{NEW_HEAD}")
         bundle = json.loads((out / "bundle.json").read_text())["bundle"]
         self.assertEqual(bundle["head_files"], len(self.tree(out / "head")))
         self.assertEqual(bundle["base_files"], len(self.tree(out / "base")))
@@ -130,6 +142,89 @@ class FreshBundle(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((out / "base" / "a.py").read_text(), f"content-of-a.py@{base_tests.BASE}")
         self.assertIsNone(json.loads((out / "manifest.json").read_text())["merge_base"])
+
+    # --- the bundle is complete only when bundle.json exists ---
+
+    def test_a_same_head_refetch_keeps_the_session_files(self):
+        r, out = self.run_fetch([row("a.py")])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for name in ("triage.json", "sheet.json", "request.json", "scope.md"):
+            (out / name).write_text("kept")
+        r, out = self.run_fetch([row("a.py")])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([(out / n).read_text() for n in ("triage.json", "sheet.json", "request.json", "scope.md")], ["kept"] * 4)
+        self.assertTrue((out / "bundle.json").exists())
+
+    def test_a_rebuild_stopped_before_the_end_leaves_no_bundle_json(self):
+        r, out = self.run_fetch([row("a.py")])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((out / "bundle.json").exists())
+        for c in self.h.counters.glob("*"):
+            c.unlink()   # the blob fetch of the first run must not count as the second run's
+        env = self.fetch_env([row("a.py")], {"STUB_PR_JSON": moved_head(), "STUB_SLEEP": "30"})
+        proc = subprocess.Popen(["bash", str(base_tests.FETCH), base_tests.REPO, base_tests.PR, "--out", str(out)], env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            deadline = time.time() + 30
+            while time.time() < deadline and not list(self.h.counters.glob("a_py*")):
+                time.sleep(0.1)
+            time.sleep(0.5)
+            os.killpg(proc.pid, signal.SIGTERM)
+            proc.communicate(timeout=30)
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse((out / "bundle.json").exists())
+        self.assertIn("bundle incomplete", (out / "errors.txt").read_text())
+
+    def fetch_env(self, files, extra):
+        env = {k: v for k, v in os.environ.items() if k not in ("CONTEXT_ROOT", "PR_REVIEW_HOME")}
+        env.update(PATH=f"{self.h.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}", CONTEXT_ROOT=str(self.h.tmp / "ws" / ".context"),
+                   STUB_LOG=str(self.h.log), STUB_PR_JSON=base_tests.PR_JSON, STUB_FILES_JSON=json.dumps(files),
+                   STUB_GRAPHQL_JSON=base_tests.EMPTY_THREADS_GRAPHQL, STUB_COUNTERS_DIR=str(self.h.counters),
+                   PR_REVIEW_FETCH_RETRY_DELAY="0", WORKSPACE_GITHUB_LOGIN="tester")
+        env.update(extra)
+        return env
+
+    def test_a_bad_bundle_max_kb_or_files_is_refused_and_deletes_nothing(self):
+        r, out = self.run_fetch([row("a.py")])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for key, bad in (("bundle_max_kb", 1.5), ("bundle_max_kb", "200KB"), ("bundle_max_kb", 0), ("bundle_max_files", -1),
+                         ("bundle_max_files", "60")):
+            with self.subTest(key=key, value=bad):
+                cfg = {"bundle_max_files": 60, "bundle_max_kb": 200, key: bad}
+                self.h.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
+                r, out = self.run_fetch([row("a.py")], extra_env={"STUB_PR_JSON": moved_head()})
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(key, r.stderr)
+                self.assertTrue((out / "bundle.json").exists())   # refused before anything was deleted
+
+    def test_an_unsafe_out_dir_is_refused_before_any_delete(self):
+        for bad in ("/", "..", "x/../y"):
+            with self.subTest(out=bad):
+                r = subprocess.run(["bash", str(base_tests.FETCH), base_tests.REPO, base_tests.PR, "--out", bad],
+                                   env=self.fetch_env([row("a.py")], {}), capture_output=True, text=True, timeout=60, cwd=str(self.h.tmp))
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("not a usable snapshot directory", r.stderr)
+
+    # --- a blob failing on one side drops the other too; the summary names the baseline ---
+
+    def test_one_failing_side_of_a_rename_drops_both_sides(self):
+        r, out = self.run_fetch([row("new.py", "renamed", previous="old.py")], extra_env={"STUB_FAIL": "old.py"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.tree(out / "head"), [])
+        self.assertEqual(self.tree(out / "base"), [])
+        self.assertEqual([ln.split("\t")[0] for ln in (out / "skipped.tsv").read_text().splitlines()], ["new.py"])
+
+    def test_the_summary_and_manifest_name_the_merge_base_and_its_source(self):
+        cmp = json.dumps({"merge_base_commit": {"sha": MERGE_BASE}})
+        r, out = self.run_fetch([row("a.py")], extra_env={"STUB_COMPARE_JSON": cmp})
+        self.assertIn(f"merge base {MERGE_BASE[:9]}", r.stdout)
+        self.assertEqual(json.loads((out / "manifest.json").read_text())["merge_base_source"], "compare")
+        r, out = self.run_fetch([row("a.py")])
+        self.assertIn("merge base unknown, base.sha used", r.stdout)
+        self.assertEqual(json.loads((out / "manifest.json").read_text())["merge_base_source"], "fallback")
 
 
 if __name__ == "__main__":
