@@ -3,7 +3,7 @@
 `gh api` call (the list/search calls stay); a changed `updatedAt` enriches that PR afresh; an A-row (trivial-check
 eligible) re-runs trivial-check every sweep, because `updatedAt` does not move when a check run ends.
 
-A bot row the bot rule drops on a clean refusal (#865) keeps a `refused` entry: the next sweep with the same `updatedAt`
+A bot row the bot rule drops on a clean refusal keeps a `refused` entry: the next sweep with the same `updatedAt`
 drops it again with no `gh` call; the entry never holds an eligible or transient result and never serves as a full hit.
 `TrivialCheckRefusesEarly` runs trivial-check.py alone: a refusal the pull gives costs that one call.
 
@@ -294,7 +294,7 @@ class EnrichmentCache(unittest.TestCase):
         self.assertTrue(self.cache_path().is_file())
         self.assertFalse((self.scanout / "enrich-cache.json").exists())
 
-    # --- a refused bot row (#865) ---
+    # --- a refused bot row ---
 
     def bot_env(self, updated=T1, requested=False, **extra) -> dict:
         """A direct row by a listed bot; `requested=False`: the user is not in its review scope (a team not in owner_teams)."""
@@ -401,7 +401,7 @@ class EnrichmentCache(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("bash"), "bash needed")
 class TrivialCheckRefusesEarly(unittest.TestCase):
-    """trivial-check.py alone: a refusal the pull gives (here: review scope) costs that one `gh` call (#865)."""
+    """trivial-check.py alone: a refusal the pull gives (here: review scope) costs that one `gh` call."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="kit-trivial-early-test."))

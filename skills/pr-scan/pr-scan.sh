@@ -35,7 +35,7 @@
 # (2) the one threads GraphQL call for a row we already reviewed on this head or whose cached `threads.mine` is above 0
 # (a thread resolved without `updatedAt` moving must not leave a stale follow_up). A hit still takes an `--limit` slot.
 # Only a clean enrichment is cached (no failed or degraded call, no unparseable or errored trivial-check). A bot row the
-# bot rule drops (#865) keeps a smaller entry, `refused: true`: the pull and its gate result, written only when that result
+# bot rule drops keeps a smaller entry, `refused: true`: the pull and its gate result, written only when that result
 # is a refusal (not eligible, not transient, no error) or the gate did not apply. While `updatedAt` is unchanged it stands in
 # for the pull and the gate, so the row drops again with no gh call; it is never a full hit (no reviews, no threads), and
 # an eligible or transient result is never written to it. A fingerprint of the
@@ -254,7 +254,7 @@ while IFS= read -r row; do
   [ "$n" -ge "$CAP" ] && { dropped_cap=$((dropped_cap+1)); continue; }
   rowupd=$(jq -r .updated <<<"$row")
   hit=$(jq -c --arg k "$key" --arg u "$rowupd" '.entries[$k] // empty | select(.updated==$u and .complete==true)' "$OUT/cache.json")
-  # a refused bot row (#865): the pull and a gate result that is a refusal and nothing else (or no result, where the gate
+  # a refused bot row: the pull and a gate result that is a refusal and nothing else (or no result, where the gate
   # did not apply); never a full hit, so a row it does not drop fetches its reviews and threads afresh
   rhit=""
   [ -n "$hit" ] || rhit=$(jq -c --arg k "$key" --arg u "$rowupd" '.entries[$k] // empty | select(.updated==$u and .refused==true and (.complete|not)
@@ -297,7 +297,7 @@ while IFS= read -r row; do
   fi
   if in_list "$author" "$BOTS"; then
     if in_list "$author" "$AUTO_BOTS" && [ "$(jq -r '.eligible // false' <<<"$auto")" = true ]; then :; else
-      # keep the refusal for the next sweep (#865): the pull and the gate result, only when that result is a clean refusal
+      # keep the refusal for the next sweep: the pull and the gate result, only when that result is a clean refusal
       # (not eligible, not transient, no error) or the gate did not apply (null); an eligible or transient result is
       # never kept here, so this entry can only drop a row, never let one through
       if [ "$NO_CACHE" = 0 ] && { [ "$gate" = 0 ] || [ "$auto" != null ]; } \
