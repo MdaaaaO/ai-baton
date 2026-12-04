@@ -208,6 +208,19 @@ class AutoCommentSubmit(unittest.TestCase):
         self.assertEqual(submit.returncode, 0, submit.stdout + submit.stderr)
         self.assertEqual(self.posted_reviews(), 1)
 
+    # --- #847: a long inline comment is a preview warning, never a refusal of the unattended path ---
+
+    def test_a_long_inline_comment_is_not_refused_under_auto_comment(self):
+        self.write_config(auto_comment_mode="live")
+        env = dict(self.base_env(), STUB_FILES_JSON=json.dumps(
+            [{"filename": "a.txt", "status": "modified", "patch": "@@ -1,2 +1,3 @@\n a\n+b\n c"}]))
+        req = self.write_request("req.json", {"event": "COMMENT", "body": "", "comments": [
+            {"path": "a.txt", "line": 2, "body": "y" * 700}]})
+        r = self.preview(req, env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("700 characters", r.stderr)
+        self.assertIn("digest:", r.stdout)
+
     # --- never the user's own PR, even in live mode with a clean COMMENT request ---
 
     def test_refuses_the_users_own_pr(self):
