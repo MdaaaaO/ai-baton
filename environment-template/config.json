@@ -68,7 +68,7 @@
   },
   "datalake": {
     "kind": "",
-    "_comment": "kind: warehouse vendor (snowflake | bigquery | …) — selects the datalake-<vendor> discovery manifest; empty when systems.datalake is false. mcp_tools.probe: the MCP tool pr-review's step 4b calls for a cheap listing check on the BI/datalake connector (never a query), named here so a skill never hardcodes one vendor's tool; empty when systems.datalake is false or this environment has no such probe.",
+    "_comment": "kind: warehouse vendor (snowflake | bigquery | …) — selects the datalake-<vendor> discovery manifest; empty when systems.datalake is false. mcp_tools.probe: the MCP tool the review-runner's datalake probe calls (agents/review-runner.md step 1) for a cheap listing check on the BI/datalake connector (never a query), named here so a skill never hardcodes one vendor's tool; empty when systems.datalake is false or this environment has no such probe.",
     "mcp_tools": {
       "probe": ""
     }

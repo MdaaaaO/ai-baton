@@ -60,8 +60,14 @@ class BundleContract(unittest.TestCase):
     def test_step_2_review_rules_come_from_repo_rules_with_no_live_read(self):
         flat = norm(self.runner)
         step2 = flat.split("2. Run each of the four live", 1)[1].split("3. Review pass", 1)[0]
-        self.assertIn("`repo-rules/<path>` (no live read)", step2, "step 2 does not read the rule files from repo-rules/")
-        self.assertIn("`head/<path>` when the PR touched the file", step2)
+        self.assertIn("`repo-rules/<path>` for a file the PR did not touch (no live read)", step2, "step 2 does not read the rule files from repo-rules/")
+        # the rules are the baseline's, never the PR's own head: a touched, renamed-away or deleted rule file is judged by base/<path>
+        self.assertIn("from the baseline, never from the PR's own head", step2)
+        self.assertIn("`base/<path>` for a file it touched, renamed away or deleted", step2)
+        self.assertIn("one `NOTE:` line says the rules applied are the baseline's", step2)
+        self.assertIn("A rule file the PR adds", step2)
+        self.assertIn("a touched one with no `base/<path>` copy", step2)
+        self.assertNotIn("from the bundle's `head/<path>`", step2)
         self.assertNotIn("one live `$BATON/bin/kgh api contents` read (the named exception", flat)
         self.assertNotIn("(live via `gh api contents", flat, "step 2 still states the old unconditional live-read claim")
         contract = flat.split("### Contract", 1)[1].split("**Do exactly this**", 1)[0]
@@ -71,8 +77,11 @@ class BundleContract(unittest.TestCase):
         # a rule file that could not be read is not read: the recommend cap names it, `absent` is a fact
         self.assertIn("`NOTE: not read: repo-rules/<file> (<reason>)`", step2)
         self.assertIn("`absent`", step2)
+        self.assertIn("`recommend` is `COMMENT` at most, never `APPROVE-if-user-agrees`", step2, "the rule-file recommend cap is the only guard: no script checks it")
+        # runner.md points at the cap's one home instead of copying it
+        self.assertIn("`review-runner.md` step 2 is the one home of that cap", norm(self.ref))
 
-    def test_modelling_flag_is_set_by_a_dbt_models_path_only(self):
+    def test_modelling_flag_is_set_by_a_dbt_path(self):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import test_pr_review_scripts as base_tests
         h = base_tests.FetchContextStub("run_fetch")
@@ -89,12 +98,22 @@ class BundleContract(unittest.TestCase):
         self.assertIs(flag("dbt/models/a.sql"), True)
         self.assertIs(flag("docs/guide.md"), False)
         self.assertIs(flag("docs/moved.md", previous="dbt/models/old.sql"), True)
+        for p in ("dbt/macros/m.sql", "dbt/snapshots/s.sql", "dbt/seeds/x.csv", "dbt/dbt_project.yml"):
+            self.assertIs(flag(p), True, p)
+        for p in ("models/root.sql", "dbt/docs/a.md", "dbt/dbt_project.yml.bak"):
+            self.assertIs(flag(p), False, p)   # a repo with `models/` at its root is not covered
 
     def test_the_runner_probes_the_datalake_early_and_the_main_session_does_not(self):
         flat = norm(self.runner)
         self.assertIn("**Datalake probe**", flat)
         self.assertIn("return `NEEDS datalake reauth` at once", flat)
         self.assertIn("`datalake.mcp_tools.probe`", flat)
+        # the probe sits right after manifest.json is read, before diagram-plan.py; unattended, a bare NEEDS is a held row with its reason
+        self.assertLess(flat.index("**Datalake probe**"), flat.index("diagram-plan.py"))
+        self.assertIn("datalake reauth (alone: the step 1 probe failed; nothing else is returned)", flat)
+        ref = norm(self.ref)
+        self.assertIn("`--unattended`: nobody can reauth, so append a `held` row with `\"reason\":\"datalake_reauth\"`", ref)
+        self.assertIn("the hold ends when the head moves or a person reviews it", ref)
         self.assertNotIn("Before spawning for a modelling PR", self.ref)
         self.assertNotRegex(self.runner + self.ref + (KIT / "skills/pr-review/reference/stakeholder-impact.md").read_text(encoding="utf-8"), r"\b4b\b")
 

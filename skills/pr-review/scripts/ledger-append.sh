@@ -7,9 +7,9 @@
 # their own ledger rows inline (their own `flock`/`jq`, not this script) — not callers of this one.
 #
 # Rows come from stdin: one or more lines, each a single-line, compact JSON object (JSONL) — exactly the
-# shape every row in the ledger already has (`{"repo","pr","head","status","ts",...}`; this script does
-# not validate the keys, only that each line parses as one JSON object, so it stays usable for whatever
-# shape a future status needs). Blank trailing lines are ignored; a genuinely empty stdin (no rows to
+# shape every row in the ledger already has (`{"repo","pr","head","status","ts",...}`; this script
+# checks only the three keys a reader places a row by (`repo`, `pr`, `head`) and that each line is one JSON object, not the
+# shape of a status, so it stays usable for whatever shape a future status needs). Blank trailing lines are ignored; a genuinely empty stdin (no rows to
 # append) is a no-op, exit 0 — a caller with nothing new to mark should not need to skip calling this.
 #
 # Locking: `--lock <path>` (default: `.ledger.lock` next to <ledger-path>, the name every caller already

@@ -45,7 +45,7 @@ The runner works from the **bundle** `fetch-context.sh` writes (`head/`, `base/`
 shows it did (many `gh`/`git` calls in its transcript, or `NEEDS fetch failed`), that is a bundle gap to
 fix in the script, not a prompt to repeat. A file left out on purpose is a line in `skipped.tsv` (`size: <n> bytes` over
 `bundle_blob_max_kb`, `size: ~<n>KB` over the older line-count cap `bundle_max_kb`, `glob:` from `bundle_skip_globs`, `cap:`, `fetch-failed:`, `no-patch:`): its diff is still in `diffs/` and
-`diff.patch` (a file whose `bundle.json` `diff` is null has none: `coverage.unreadable` names it, whatever its row says), and `files.json` carries no `patch` field.
+`diff.patch` (a file whose `bundle.json` `diff` is null has none: `coverage.unreadable` names it, whatever its row says), and `files.json` carries no `patch` field. A `repo-rules/<file>` row is no touched file: it is the repo's rule file, read at the baseline ref (`review-runner.md` step 2).
 
 ## Prompt template
 
@@ -57,7 +57,6 @@ and nothing else. Do not post anything anywhere and do not ask questions.
 Run every live `gh` read as `$BATON/bin/kgh <args>`. An auth failure on one of those reads, or `kgh` exit 3 (its `gh-env` failed), is `NEEDS gh reauth`,
 not `unverified`.
 Extra context from the queue: <pr-scan row: prio, why-now, size, human reviews, threads/bot>.
-<modelling PR: "Modelling PR — the datalake data pass and the stakeholder-impact map are mandatory; write impact.json.">
 <follow_up only: "Our previous review is on head <sha7>; build the Addressed/Outstanding/Superseded/Reversed ledger first.">
 ```
 
@@ -68,7 +67,7 @@ Extra context from the queue: <pr-scan row: prio, why-now, size, human reviews, 
 | `REVIEW SHEET …` table | Print it verbatim as the 5a overview, then start the 5b loop from `$CTX/triage.json` |
 | `T<n> · <location> · <one line>` rows (`follow_up` / `replies_only`) | One per thread, from `$CTX/replies.draft.json`; step 7 walks that file |
 | `CTX: <path>` | Everything from here on reads `$CTX/triage.json` only — never `diff.patch`, `files.json`, `reviews.json`, `threads.json` |
-| `NEEDS datalake reauth` alone (the runner's early probe failed; no sheet, no `CTX:`) | Ask the user to `/mcp` reauth, then spawn the runner again for the same PR |
+| `NEEDS datalake reauth` alone (the runner's early probe failed; no sheet, no `CTX:`) | Interactive: ask the user to `/mcp` reauth, then spawn the runner again for the same PR. `--unattended`: nobody can reauth, so append a `held` row with `"reason":"datalake_reauth"` for this head (the `ledger-append.sh` line of § `--unattended` step 2, reason changed): the head is then no spawn of a later tick (step 1's skip list), pr-scan shows it as needing a person, and the hold ends when the head moves or a person reviews it interactively |
 | `NEEDS datalake reauth (#…)` | Ask the user to `/mcp` reauth, then spawn **one** follow-up runner: "re-verify findings #… in `$CTX`, rewrite their `evidence`, return the changed rows" |
 | `NEEDS gh reauth` | A permitted live `gh` read was unauthenticated (a named reason like `datalake reauth`, not an `env-init` fact hand-back): tell the user to fix `gh` (native login, or `github.sandbox_token_prefix`), then spawn **one** follow-up runner for the same PR |
 | `NEEDS fetch failed — …` / `<other>` | Resolve it (usually a `gh` failure — a failed call is not an empty PR; a bundle gap → fix `fetch-context.sh`), re-spawn |
@@ -162,7 +161,7 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
    COMMENT's `auto_commented`) and counts it in `done=`; a later push on an auto-approved head comes back as `re_review`,
    never `C`.
    A clean sheet presupposes settled coverage (settled as `review-runner.md` § What the bundle could not show defines it: no `APPROVE-if-user-agrees` over an unsettled `coverage.unreadable` or a
-   `files_complete` not `true`); the script does not check the coverage yet, so the runner's text and its contract test are the guard.
+   `files_complete` not `true`, nor over a rule file the runner did not read: `review-runner.md` step 2 is the one home of that cap); the script does not check the coverage yet, so the runner's text and its contract test are the guard.
 3. **Modes** (same three-state shape as `auto_approve.mode`): `off` (default) — `pr-scan` still computes
    `.auto_comment.eligible` for visibility, nothing is spawned. `shadow` — the runner runs and the
    decision is computed, nothing is posted; a would-COMMENT decision logs ledger `shadow_comment` and the

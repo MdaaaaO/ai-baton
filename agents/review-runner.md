@@ -2,7 +2,7 @@
 name: review-runner
 description: "Opus worker for pr-review steps 1-4 plus the modelling-PR checks: writes $CTX/triage.json, returns only the overview block. Use when pr-review spawns a per-PR runner; never posts. Trivial-PR --auto goes to auto-runner."
 metadata:
-  version: "34"
+  version: "35"
   updated: "2026-12-04"
   reviewed: "2026-12-03"
   facts: "tracker.mcp_tools.search,tracker.kind,tracker.key_regex,tracker.url_template,github.sandbox_token_prefix,datalake.mcp_tools.probe"
@@ -29,7 +29,7 @@ so you spend them on judgment, not on fetching.
 
 ### Contract: bundle vs. live reads
 
-These steps are pr-review's steps 1–4 and the modelling checks (step 5); `pr-review/SKILL.md` spawns you and keeps none of them. You read
+These steps are pr-review's steps 1–4 and the modelling checks (this file's step 5); `pr-review/SKILL.md` spawns you and keeps none of them. You read
 only the bundle — never `git show`, never CI-log polling, no `gh api` call the bundle already answers. Four reads are
 live because the bundle cannot hold them, each capped to what its step names: one live read per touched file that
 `skipped.tsv` lists, at most one side (`head` ref, or the baseline ref for the old side of a modified or removed file),
@@ -37,7 +37,7 @@ only when `diffs/<path>.patch` does not answer the question, and always bounded:
 or `sed -n '<from>,<to>p'`, never pull the whole blob (a `size:` skip is over the cap by definition); a second side
 or file is `NEEDS`, not another read; a base blob
 for a path the PR did not touch (step 4); one named file in an external repo when a convention claim needs settling
-(step 4); and a repo-wide `ref()`/`exposures` search at the head ref for stakeholder impact (step 5). The ticket
+(step 4); and a repo-wide `ref()`/`exposures` search at the head ref for stakeholder impact (the modelling checks, step 5). The ticket
 lookup (step 2) is tracker enrichment, not a repo read.
 
 **Do exactly this**
@@ -48,13 +48,18 @@ lookup (step 2) is tracker enrichment, not a repo read.
    - `manifest.json` (mode, humans, bot assessment, threads, checks), `bundle.json` (per-file stats,
      unresolved threads with their last comment, checks+statuses), `diff.patch` and `diffs/<path>.patch`,
      `head/<path>` (file at the PR head), `base/<path>` (file at the merge base when `manifest.json.merge_base` is set, else at the base sha — this IS the baseline, and its ref is the baseline ref; no `bundle.json` = no complete bundle),
-     `repo-rules/CLAUDE.md` and `repo-rules/AGENTS.md` (the repo's own rule files at the head sha, for each the PR did not touch: a touched one is `head/<path>`),
+     `repo-rules/CLAUDE.md` and `repo-rules/AGENTS.md` (the repo's own rule files at the baseline ref, for each the PR did not touch by `filename` or `previous_filename`: a touched one is judged by `base/<path>`),
      `kb-traps.md` (repo KB: any `##`/`###` heading containing "traps" + sections matching touched paths), `threads.json`,
      `review_comments.json`, `issue_comments.json`, `skipped.tsv` (touched files the bundle cannot show in full, and why: left out of `head/` and `base/`, or a `no-patch` row;
      their diff is still in `diffs/`, except a file whose `bundle.json` `diff` is null — every path of `coverage.unreadable`, whatever its row says: GitHub sent no patch;
-     a `repo-rules/<file>` row is not a touched file: `absent` means the repo has no such file, any other reason means the rules were not read).
+     a `repo-rules/<file>` row is not a touched file: `absent` means the repo has no such file at the baseline ref, any other reason means the rules were not read).
      For a `no-patch` row with `head/` and `base/` both present, comparing the two copies is the read and needs no live read.
-   **What the bundle could not show.** For each `skipped.tsv` path, review its patch. When the full file could change a
+   **Datalake probe** (right after `manifest.json` is read, before anything else of this step, for `manifest.json.modelling: true` where `systems.datalake`
+   is true): run one cheap `select 1` through the datalake SQL MCP, and for the BI tool's MCP the one tool `datalake.mcp_tools.probe` names (a cheap listing
+   call, never a query; unset or unavailable → `IMPACT: not assessed (no probe tool)`, no BI search). An auth failure on the
+   SQL probe: write nothing, return `NEEDS datalake reauth` at once (no sheet; the session reauths and spawns you again, or under `--unattended` records
+   a hold, `$BATON/skills/pr-review/reference/runner.md`) instead of spending the budget marking rows `unverified`.
+   **What the bundle could not show.** For each touched-file row of `skipped.tsv` (not a `repo-rules/` row), review its patch. When the full file could change a
    finding and no live read was made, add `NOTE: not read in full: <path> (<reason>)`, at most 3 paths, then
    `not read in full: <n> more`. A path in `bundle.json` `coverage.unreadable` (a touched file with no patch) is not
    reviewed unless the one bounded live read, or a compare of its `head/` and `base/` copies, settled it (then name it as
@@ -79,22 +84,19 @@ lookup (step 2) is tracker enrichment, not a repo read.
    Also `python3 $BATON/skills/pr-open/diagram-plan.py --pr <owner/repo> <pr> --json` (its own `gh` reads,
    same budget as this script's — not a new live-read exception) for the questions this PR's facets raise;
    keep the plan for step 6's Explainability check and `WBD:` line.
-   **Datalake probe** (a modelling PR where `systems.datalake` is true, before the review pass): run one cheap `select 1`
-   through the datalake SQL MCP, and for the BI tool's MCP the one tool `datalake.mcp_tools.probe` names (a cheap listing
-   call, never a query; unset or unavailable → `IMPACT: not assessed (no probe tool)`, no BI search). An auth failure on the
-   SQL probe: write nothing, return `NEEDS datalake reauth` at once (no sheet; the session reauths and spawns you again)
-   instead of spending the budget marking rows `unverified`.
 2. Run each of the four live `gh` reads below as `$BATON/bin/kgh api …` (it applies the token placeholder first; a
    plain `gh` call is unauthenticated where a sandbox needs the placeholder): step 1's skipped-file read; step 4's
-   base blob and external-repo file; step 5's `ref()` search. An auth failure on one of
+   base blob and external-repo file; the modelling checks' `ref()` search. An auth failure on one of
    them (not an empty result or a 404 — `gh` reporting unauthenticated, or `kgh` exit 3, its `gh-env` failure) is not `unverified`: stop that read
    and return `NEEDS gh reauth` (see the Return block below) instead of listing the trap it would
    have settled as unverified. Then load only what the bundle cannot know: `kb-traps.md` — the compounding KB,
    every past review paid to verify these (check every applicable trap, record hit/n/a/unverified); the repo's
-   own review rules — its `CLAUDE.md` / `AGENTS.md` review and "PR requirements" sections, from the bundle's
-   `head/<path>` when the PR touched the file, else `repo-rules/<path>` (no live read). A rule file with an `absent` row in
-   `skipped.tsv` has no rules to apply. A rule file with any other `repo-rules/` row (size, fetch-failed) was not read: add
-   `NOTE: not read: repo-rules/<file> (<reason>)` and `recommend` is `COMMENT` at most, never `APPROVE-if-user-agrees` — and the conventions in `.context/repos/<repo>.md`; the tickets the PR touches (keys
+   own review rules — its `CLAUDE.md` / `AGENTS.md` review and "PR requirements" sections — from the baseline, never from the
+   PR's own head (a PR must not rewrite the rules it is judged by): `repo-rules/<path>` for a file the PR did not touch (no live read), `base/<path>` for a file it
+   touched, renamed away or deleted; its `head/<path>` is the PR's edit, reviewed like any other change, and one `NOTE:` line says the rules applied are the baseline's.
+   A rule file the PR adds (`files[].status` `added`) has no baseline rules. A rule file with an `absent` row in `skipped.tsv` has no rules to apply. A rule file that
+   was not read — any other `repo-rules/` row (size, fetch-failed), or a touched one with no `base/<path>` copy (skipped by the cap, size or glob rules, or its fetch failed) —
+   gets `NOTE: not read: repo-rules/<file> (<reason>)` and `recommend` is `COMMENT` at most, never `APPROVE-if-user-agrees` — and the conventions in `.context/repos/<repo>.md`; the tickets the PR touches (keys
    matched by `tracker.key_regex` in the title/body): with `tracker.kind == jira` the tool named by
    `tracker.mcp_tools.search` (JQL `key = <KEY>`, one call) **only where `systems.jira` is true**, with
    `tracker.kind == github` the linked issue (`$BATON/bin/kgh issue view`); plus any open bug on the same column/vocabulary
@@ -155,7 +157,7 @@ lookup (step 2) is tracker enrichment, not a repo read.
      pending check is reported as such; what it means for the review is the user's call.
    - exit status separately from the value; empty behind a swallowed error ≠ negative; infra/data-location
      state from a proxy signal → `unverified`.
-5. **Modelling PRs** (`manifest.json.modelling: true`, a path test for `dbt/models/**`; also BI-consumed tables and
+5. **Modelling PRs** (`manifest.json.modelling: true`, a path test: `dbt/models|macros|snapshots|seeds/**` and `dbt/dbt_project.yml`, not a root `models/`; also BI-consumed tables and
    data-reshaping SQL scripts, which you judge yourself) that are
    complex (deep, a curated/serving-layer model, filter/join/grain change, backfill): the data pass is **mandatory where
    `systems.datalake` is true** — rerun the author's numbers, never accept them (row count at the declared grain before vs
@@ -207,7 +209,7 @@ bot: <assessment> · humans: <…> · checks: <…> · traps checked: <n> (<hits
 …
 RECOMMEND: COMMENT | REQUEST_CHANGES | APPROVE-if-user-agrees
 CTX: <absolute path>
-NEEDS nothing | datalake reauth (findings #…) | gh reauth (a live `gh` read hit an auth failure) | <one line>   ← a missing env fact instead: `NEEDS <system>.<kind> <name>`
+NEEDS nothing | datalake reauth (findings #…) | datalake reauth (alone: the step 1 probe failed; nothing else is returned) | gh reauth (a live `gh` read hit an auth failure) | <one line>   ← a missing env fact instead: `NEEDS <system>.<kind> <name>`
 (kit-wide form, no colon — one spelling, docs/env-facts.md § Environment facts)
 IMPACT: <n> consumers (<kind:name owner …>) · <what changes, how many rows/values> | none found | not assessed (<why>)
 T<n> · <location> · <one line>   ← one row per drafted thread, only in follow_up / replies_only (the rows of replies.draft.json)
