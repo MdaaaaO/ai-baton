@@ -339,14 +339,20 @@ while IFS= read -r row; do
   reviews='[]'; deg='[]'
   if [ -n "$hit" ]; then reviews=$(jq -c .reviews <<<"$hit")
   elif gh_json "reviews $key" api --paginate "repos/$repo/pulls/$num/reviews?per_page=100"; then reviews=$(jq -sc 'add // []' <<<"$RESP"); else deg='["reviews"]'; degraded=$((degraded+1)); fi
-  mine=$(jq -c --arg me "$ME" '[.[] | select(.user.login==$me and .state!="PENDING")] | last // null' <<<"$reviews")
-  my_head=$(jq -r 'if .==null then "" else ((((.body // "") | [capture("pr-review:v1 head=(?<h>[0-9a-f]+)")] | first | .h) // .commit_id)) end' <<<"$mine")
+  # our last kit review (my-review.jq, shared with fetch-context.sh): the last with the marker, never PENDING or DISMISSED, never an
+  # empty-body thread reply. No such review: my_head is empty
+  mine=$(jq -c --arg me "$ME" -f "$KIT/skills/pr-review/scripts/my-review.jq" <<<"$reviews") || mine=null
+  my_head=$(jq -r 'if .==null then "" else .marker_head end' <<<"$mine")
   # our own review on THIS head: the standing verdict (APPROVED / CHANGES_REQUESTED — a later COMMENT of ours does
   # not replace it), else our last review there; null when we have none on this head
   mine_cur=$(jq -c --arg me "$ME" --arg h "$head" 'def rh: ((((.body // "") | [capture("pr-review:v1 head=(?<h>[0-9a-f]+)")] | first | .h) // .commit_id));
     [.[] | select(.user.login==$me and .state!="PENDING" and rh==$h)] as $cur
     | (([$cur[] | select(.state=="APPROVED" or .state=="CHANGES_REQUESTED")] | last) // ($cur | last) // null)
     | if .==null then null else {state, review_id: .id} end' <<<"$reviews")
+  # our review stands on THIS head: a kit review that names it (my_head), or a verdict of ours on it (APPROVED / CHANGES_REQUESTED, even
+  # one given by hand without the marker). An empty-body COMMENTED review of ours is a thread reply: it never counts
+  my_on_head=0
+  { [ "$my_head" = "$head" ] || [ "$(jq -r '.state // ""' <<<"$mine_cur")" = APPROVED ] || [ "$(jq -r '.state // ""' <<<"$mine_cur")" = CHANGES_REQUESTED ]; } && my_on_head=1
   humans=$(jq -c --argjson b "$BOTS" --arg me "$ME" '[.[] | select((.user.login as $u | ($b|index($u))|not) and .user.login!=$me and (.state=="APPROVED" or .state=="CHANGES_REQUESTED" or (.state=="COMMENTED" and ((.body//"")|length)>0)))] | group_by(.user.login) | map({login: .[0].user.login, state: (last.state)})' <<<"$reviews")
   approved=$(jq -r '[.[] | select(.state=="APPROVED")] | length' <<<"$humans")
   changes=$(jq -r '[.[] | select(.state=="CHANGES_REQUESTED")] | length' <<<"$humans")
@@ -356,7 +362,7 @@ while IFS= read -r row; do
     threads=$(jq -c .threads <<<"$hit")
     # a thread resolved without `updatedAt` moving: re-read the threads of a row we reviewed on this head or that holds our open thread
     # a failed re-read keeps the cached counts, counts one failure (FAILS, degraded threads) and leaves the old entry in the cache
-    { [ "$my_head" = "$head" ] || [ "$(jq -r '.mine // 0' <<<"$threads")" != 0 ]; } && refetch=1
+    { [ "$my_on_head" = 1 ] || [ "$(jq -r '.mine // 0' <<<"$threads")" != 0 ]; } && refetch=1
   fi
   if [ -n "$hit" ] && [ "$refetch" = 0 ]; then :
   elif fetch_threads "$repo" "$num" "$key"; then
@@ -377,7 +383,7 @@ while IFS= read -r row; do
   # on it wins over both `uncertain` and `post_failed` (row-state.py 5c, 5d): a person who posted from the walk clears them.
   # Row order is not read: a later uncertain row is cleared too (kind done, our open thread and submit-review's digest lock
   # stop a second post). On the C gate this changes nothing: such a row is already done or follow_up there
-  posted=0; { has reviewed || has auto_commented || has auto_approved_clean || [ "$my_head" = "$head" ]; } && posted=1
+  posted=0; { has reviewed || has auto_commented || has auto_approved_clean || [ "$my_on_head" = 1 ]; } && posted=1
   post_uncertain=0; [ "$posted" = 0 ] && has uncertain && post_uncertain=1
   # the same for a post GitHub refused, row `post_failed` (row-state.py 5d is the rule): one row without `transient` (exit 6, a
   # person fixes the request) or three transient rows (exit 10 after a 401, 429 or rate limit) block the head; fewer block nothing
@@ -397,7 +403,7 @@ while IFS= read -r row; do
     [ -z "$noauto" ] || auto=$(jq -c --arg r "$noauto" '. + {eligible: false, transient: false, reasons: [$r]}' <<<"$auto")
   fi
   lstatus=$(jq -r 'map(.status) | (if index("reviewed") then "reviewed" elif index("replied") then "replied" elif index("skipped") then "skipped" elif index("auto_approved") then "auto_approved" elif index("auto_approved_clean") then "auto_approved_clean" elif index("shadow_approve") then "shadow_approve" elif index("shadow_approve_clean") then "shadow_approve_clean" elif index("shadow_fallback") then "shadow_fallback" elif index("held") then "held" elif index("shadow_comment") then "shadow_comment" elif index("uncertain") then "uncertain" elif index("post_failed") then "post_failed" elif index("surfaced") then "surfaced" else "" end)' <<<"$lset")
-  if [ "$my_head" = "$head" ] || has reviewed || has auto_commented; then
+  if [ "$my_on_head" = 1 ] || has reviewed || has auto_commented; then
     vstate=$(jq -r '.state // ""' <<<"$mine_cur")
     if [ "$(jq -r .mine <<<"$threads")" != "0" ] && [ "$(jq -r .mine <<<"$threads")" != "null" ]; then kind=follow_up
     elif has skipped || has shadow_approve || has auto_approved || has shadow_comment || has auto_approved_clean; then dropped_done=$((dropped_done+1)); continue

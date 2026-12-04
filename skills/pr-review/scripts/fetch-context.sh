@@ -142,12 +142,12 @@ jq -s --arg me "$ME" '[.[] | {id, is_resolved: .isResolved, is_outdated: .isOutd
    comments: [.comments.nodes[] | {id: .databaseId, author: .author.login, body, created_at: .createdAt, url}]}]' "$out/threads.raw" > "$out/threads.json"
 rm -f "$out/threads.raw"
 
-# mode decision: my last review + snapshot marker
-mine=$(jq -c --arg me "$ME" '[.[] | select(.user.login==$me and .state!="PENDING")] | last // null' "$out/reviews.json")
-marker_head=$(jq -r 'if .==null then "" else (((.body // "") | [capture("pr-review:v1 head=(?<h>[0-9a-f]+) base=(?<b>[0-9a-f]+)")] | first | .h) // "") end' <<<"$mine")
-my_commit=$(jq -r 'if .==null then "" else .commit_id end' <<<"$mine")
-if [ -z "$my_commit" ]; then mode=full
-elif [ "${marker_head:-$my_commit}" = "$head" ]; then mode=replies_only
+# mode decision: our last kit review (my-review.jq: the last one with the marker, never PENDING or DISMISSED, never an
+# empty-body thread reply) against the live head. No marker review: full. Its marker head is the live head: replies_only; else follow_up
+mine=$(jq -c --arg me "$ME" -f "$KIT/skills/pr-review/scripts/my-review.jq" "$out/reviews.json") || fail "cannot read our last review from reviews.json"
+marker_head=$(jq -r 'if .==null then "" else .marker_head end' <<<"$mine")
+if [ -z "$marker_head" ]; then mode=full
+elif [ "$marker_head" = "$head" ]; then mode=replies_only
 else mode=follow_up; fi
 # bot verdict: one helper, shared with pr-scan/pr-watch/pr-merge/trivial-check — pass the reviews
 # we already fetched so this costs no extra gh call; exit 2 (no bot configured) reads as "n/a", never a failure.

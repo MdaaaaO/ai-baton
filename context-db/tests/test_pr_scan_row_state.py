@@ -12,11 +12,14 @@ files. Every fixture row has a shape `pr-scan.sh` produces: a head we already re
 Stdlib unittest. Run: make -C .claude/context-db test."""
 from __future__ import annotations
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from tests.test_pr_scan_auto_comment import ME, ScanHarness, my_review
 
 ROW_STATE = Path(__file__).resolve().parents[2] / "skills" / "pr-scan" / "row-state.py"
 REPO = "acme/widgets"
@@ -238,6 +241,33 @@ class RowStateSections(unittest.TestCase):
             [sys.executable, str(ROW_STATE), "--queue", str(self.queue_path), "--ledger", str(self.ledger_path)],
             capture_output=True, text=True, timeout=30,
         )
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
+class UnreviewedHeadRow(ScanHarness, unittest.TestCase):
+    """#848: only our review with the `pr-review:v1` marker anchors `my_head`. An empty-body review of ours on the
+    live head (a thread reply) beside a marker review on an old head is a re_review row, not a done one."""
+
+    def test_a_marker_review_on_an_old_head_and_an_empty_body_one_on_the_live_head_is_re_review(self):
+        self.write_config(prios=[1])
+        cfg = json.loads(self.state_dir.joinpath("config.json").read_text())
+        cfg["sweep_repos"] = [REPO]
+        self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
+        old, head = "a" * 40, "b" * 40
+        marker = my_review("COMMENTED", old, 8001)
+        marker["body"] = f"fine\n<!-- pr-review:v1 head={old} base={'c' * 40} by={ME} -->"
+        sweep = [{"number": 801, "updatedAt": "2099-01-01T00:00:00Z", "isDraft": False,
+                  "author": {"login": "alice", "is_bot": False}, "headRefOid": head}]
+        pr = {"user": {"login": "alice"}, "draft": False, "updated_at": "2099-01-01T00:00:00Z", "state": "open",
+              "head": {"sha": head}, "base": {"ref": "main"}, "additions": 3, "deletions": 1, "changed_files": 1,
+              "html_url": f"https://example.test/{REPO}/pull/801", "title": "pr 801",
+              "requested_reviewers": [], "requested_teams": []}
+        env = self.env(STUB_SWEEP_JSON=json.dumps(sweep), STUB_PR_801_JSON=json.dumps(pr),
+                       STUB_REVIEWS_801_JSON=json.dumps([marker, my_review("COMMENTED", head, 8002)]))
+        r = self.run_scan(env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.row(801)["kind"], "re_review", self.queue())
+        self.assertIn("done=0 ", r.stdout)
 
 
 if __name__ == "__main__":
