@@ -46,9 +46,10 @@ Return the AUTO:/CTX:/NEEDS lines only.")
 | `shadow` | nothing posted; tell the user one line "would approve <repo>#<n> — <body>" | `shadow_approve` (the row drops from later sweeps on that head) |
 | `live` | write `$CTX/request.json` `{"event":"APPROVE","body":<body>,"comments":[]}`, run `submit-review.sh preview … --auto`, then `submit … --confirm <digest> --auto` **without** an `AskUserQuestion`; tell the user one line with the review link | `auto_approved` (written by the script) |
 
-A head with a ledger `uncertain` row (a submit that ended in exit 7), a `post_failed` row (exit 6: GitHub rejected the
-POST) or a `held` row (a person's hold) is never an `A` row: pr-scan reports `.auto.eligible` false with the reason "post
-uncertain on this head", "post failed on this head" or "held on this head". A row on an older head blocks nothing. What
+A head with a ledger `uncertain` row (an exit 7 whose POST got no review id), `post_failed` rows that block it (row-state.py
+5d: one from an exit 6, or three transient ones) or a `held` row (a person's hold) is never an `A` row: pr-scan reports `.auto.eligible` false with the reason "post
+uncertain on this head", "post failed on this head", "post failed 3 times (transient) on this head" or "held on this
+head". A row on an older head blocks nothing. What
 each submit exit means: the code table in the `submit-review.sh` header.
 
 `submit-review.sh --auto` re-runs `trivial-check.py --head <sha>` and refuses unless the gate still passes on that

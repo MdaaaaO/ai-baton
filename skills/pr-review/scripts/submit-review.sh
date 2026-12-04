@@ -11,22 +11,30 @@
 #   3 the head moved, or the PR is closed: re-fetch the context and re-review the delta; nothing posted
 #   4 --confirm does not match the digest
 #   5 this digest was already submitted: the lock stays and a second submit never POSTs (names the lock and the review id)
-#   6 the server rejected the POST with an HTTP 4xx answer (not 408): nothing landed, the lock is freed, a `post_failed` row
-#      (the gh rc and the first 200 characters of the error) is appended; a row that cannot be written is a stderr warning
-#   7 uncertain: the POST got no answer with a review id (timeout, network, 5xx) and the list shows no new review of ours
-#      with this body after 3 reads (row `uncertain`), or it answered with an id but the verify read does not list it
-#      (the posted row is already written); the lock stays
+#   6 the server rejected the POST with a 4xx (not 408, not a transient one of 10): nothing landed, the lock is freed, a
+#      `post_failed` row (gh rc, the first 200 characters of the error) is appended (one it cannot write is printed)
+#   7 uncertain: the POST got no answer with a review id (timeout, network, 5xx) and no new review of ours with this body is
+#      listed after 3 reads: `uncertain` row, the lock stays. A POST answered with an id is exit 0 (`note: … not listed yet`)
 #   8 the auto/auto-comment gate or mode refused
-#   9 posted, ledger write failed: ledger-append.sh refused the row written after the POST (the posted row, or the
-#      `uncertain` row of a 7); the run prints the row and the lock stays
-#   10 a GitHub read failed (the PR, its file list, the pre-POST review list, the head re-read): nothing posted
-#          What the unattended caller does: exit 6 -> the lock is free; fix the request, run `preview`, then `submit` the new digest.
-#          Exit 7 -> hold: preview and submit nothing for that digest (pr-scan shows `needs you (post uncertain)`); the interactive
-#          walk reads the PR's reviews on GitHub. A review of ours with this body is there -> nothing to do. None -> release the lock
-#          with `rm -rf "$PR_REVIEW_HOME/.submitted/<digest>"` (the path is printed with exit 7 and exit 5), then `submit` again.
-#          Exit 5 -> stop, nothing to do. Exit 3 -> re-fetch, re-review the new head (a closed PR: post nothing). Exit 10 -> retry next tick.
+#   9 posted, ledger write failed: ledger-append.sh refused the posted row; the run prints it and the lock stays
+#   10 retry: a GitHub read failed (the PR, its files, the pre-POST review list, the head re-read), or the POST got a 401,
+#      429 or a 403 naming a rate limit: nothing posted, lock free, a `post_failed` row with "transient": true is appended
+#   11 uncertain, ledger write failed: a 7 whose `uncertain` row was refused; it is printed, the lock stays
+#          What the unattended caller does: exit 6 -> the lock is free, but stop and leave the head to the person (its
+#          `post_failed` row says why; pr-scan starts neither unattended path on it). Exit 5 -> stop, nothing to do.
+#          Exit 10 -> stop; a later tick tries again (pr-scan blocks the head at three transient `post_failed` rows on it).
+#          Never a second submit of the same head within one tick, after any exit. Exit 7 -> hold: submit nothing for that
+#          digest (pr-scan shows `needs you (post uncertain)`); the interactive walk reads the PR's reviews on GitHub. A review
+#          of ours with this body is there -> nothing to do. None -> release the lock with
+#          `rm -rf "$PR_REVIEW_HOME/.submitted/<digest>"` (the path is printed with exit 7 and exit 5), then `submit` again.
+#          Only a 7 leads there: after an exit 0, 9 or a `not listed yet` note the id came back, the review landed, and its
+#          lock is never released. Exit 3 -> re-fetch, re-review the new head (a closed PR: post nothing).
 #          Exit 9 -> stop every unattended post this tick, tell the user, append the printed row with ledger-append.sh once
-#          the ledger is writable (the review is on GitHub; never submit it again). Exit 2, 4, 8 -> the step that refused.
+#          the ledger is writable (the review is on GitHub; never submit it again). Exit 11 -> stop every unattended post this
+#          tick and tell the user: unknown whether the review landed; check GitHub for a review of ours with this body,
+#          append the printed `uncertain` row once the ledger is writable, then settle it as a 7. Exit 2, 4, 8 -> the step
+#          that refused. A head blocked by `post_failed` rows (one from an exit 6, or three transient ones) is cleared by a
+#          person: post from the interactive walk (this script never reads those rows; the posted row wins), or a new head.
 #          A failed POST is not proof that nothing landed (a timeout can follow a stored review, and the list lags a fresh one).
 #          So before the POST the script lists this login's review ids on the head (a failed list is exit 10, nothing posted); after
 #          a non-4xx failure it reads the list again up to 3 times (waits from --list-waits "S1 S2 S3", default "2 4 8" seconds, one
@@ -446,12 +454,20 @@ printf '%s' "$resp" > "$lock/response.json"
 if [ $rc -ne 0 ] || ! jq -e '.id' <<<"$resp" >/dev/null 2>&1; then
   echo "status: failed (rc=$rc)"; sed -n 1,20p "$lock/stderr"; jq -r '.message? // empty, (.errors[]? | tostring)' <<<"$resp" 2>/dev/null
   # a clear rejection (an HTTP 4xx answer other than 408) stored nothing: free the lock so a corrected request can be submitted,
-  # and leave a `post_failed` row (rc + the first 200 characters of the error) so failures can be counted and pr-scan holds the head
+  # and leave a `post_failed` row (rc + the first 200 characters of the error) so failures can be counted and pr-scan holds the head.
+  # 401, 429 and a 403 naming a rate limit may lift by themselves: the row says "transient": true and the exit is 10 (retry)
   if [ $rc -ne 0 ] && grep -qE 'HTTP 4(0[0-79]|[1-9][0-9])' "$lock/stderr"; then
-    err=$( { cat "$lock/stderr"; jq -r '.message? // empty' <<<"$resp" 2>/dev/null; } | jq -Rs 'gsub("\\s+"; " ") | ltrimstr(" ") | .[:200]')
+    errtext=$( { cat "$lock/stderr"; jq -r '.message? // empty' <<<"$resp" 2>/dev/null; } )
+    err=$(printf '%s' "$errtext" | jq -Rs 'gsub("\\s+"; " ") | ltrimstr(" ") | .[:200]')
+    transient=false
+    if grep -qE 'HTTP (401|429)' "$lock/stderr" || { grep -qE 'HTTP 403' "$lock/stderr" && grep -qiE 'rate[ -]?limit' <<<"$errtext"; }; then transient=true; fi
     rm -rf "$lock"
-    append "$(row post_failed --argjson rc "$rc" --argjson err "$err" --arg d "$digest" '{repo:$repo, pr:$pr, head:$head, status:$st, ts:$ts, event:$ev, rc:$rc, error:$err, digest:$d}')" >/dev/null \
-      || echo "warning: the POST was rejected and the post_failed ledger row was not written (see the ledger-append line above)" >&2
+    if ! append "$(row post_failed --argjson rc "$rc" --argjson err "$err" --arg d "$digest" --argjson tr "$transient" '{repo:$repo, pr:$pr, head:$head, status:$st, ts:$ts, event:$ev, rc:$rc, error:$err, digest:$d} + (if $tr then {transient:true} else {} end)')"; then
+      echo "warning: the POST was refused and the post_failed ledger row above was not written; append it with ledger-append.sh, or the next tick tries this head again" >&2
+    fi
+    if [ "$transient" = true ]; then
+      echo "status: failed, transient — GitHub may lift this refusal by itself; nothing posted, the lock is free. Retry on a later tick, never in this one (the header, exit 10)"; exit 10
+    fi
     exit 6
   fi
   # anything else (timeout, network, 5xx, unknown) is not proof that nothing landed, and the list lags a stored review: read it again
@@ -465,7 +481,7 @@ if [ $rc -ne 0 ] || ! jq -e '.id' <<<"$resp" >/dev/null 2>&1; then
   done
   if [ "$mine" = null ]; then
     if ! append "$(row uncertain '{repo:$repo, pr:$pr, head:$head, status:$st, ts:$ts, review_id:null, event:$ev, comments:0}')"; then
-      echo "status: uncertain, ledger write failed — the POST may have landed and the uncertain row is not in the ledger; the lock stays at $lock. Hold every unattended post (the header, exit 9)"; exit 9
+      echo "status: uncertain, ledger write failed — the POST may have landed and the uncertain row is not in the ledger; the lock stays at $lock. Hold every unattended post and check GitHub first (the header, exit 11)"; exit 11
     fi
     echo "status: uncertain — the POST failed without a clear rejection and no new review of ours with this body is listed; the lock stays at $lock. Do not submit this digest again: the header says how it is settled"; exit 7
   fi
@@ -490,7 +506,10 @@ sleep 2
 ver=$(gh api --paginate "repos/$repo/pulls/$pr/reviews?per_page=100" 2>/dev/null | jq -sc --argjson id "$rid" 'add // [] | map(select(.id==$id)) | first // null')
 nposted=$(gh api --paginate "repos/$repo/pulls/$pr/comments?per_page=100" 2>/dev/null | jq -sc --argjson id "$rid" 'add // [] | map(select(.pull_request_review_id==$id)) | length')
 if [ "$ver" = "null" ] || [ -z "$ver" ]; then
-  echo "status: uncertain — POST returned id $rid but the review is not listed yet; its $lstatus row is in the ledger, the lock stays at $lock, the header says how it is settled"; exit 7
+  echo "status: submitted · review $rid · inline comments $want requested"
+  echo "note: review $rid not listed yet — the POST answered with its id, so it landed; its $lstatus row is in the ledger and the lock stays at $lock. Never release that lock"
+  [ "$shadow_eval" = 1 ] && echo "shadow: $shadow_verdict"
+  exit 0
 fi
 echo "status: submitted · review $rid · state $(jq -r .state <<<"$ver") · url $(jq -r .html_url <<<"$ver") · inline comments $nposted/$want"
 [ "$nposted" = "$want" ] || echo "warning: inline comment count differs from request"

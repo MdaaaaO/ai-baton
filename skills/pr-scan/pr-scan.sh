@@ -328,14 +328,19 @@ while IFS= read -r row; do
   # the one rule for "a post on this head ended uncertain" (submit-review.sh exit 7, any event): neither unattended path
   # (A: auto-approve, C: auto-comment) starts again on it; it is read AFTER the enrichment cache entry was written, so the cache never holds it
   post_uncertain=0; has uncertain && post_uncertain=1
-  # the same for a post GitHub rejected (submit-review.sh exit 6, row `post_failed`): a person fixes the request (row-state.py 5d)
-  post_failed=0; has post_failed && post_failed=1
+  # the same for a post GitHub refused, row `post_failed` (row-state.py 5d is the rule): one row without `transient` (exit 6, a
+  # person fixes the request) or three transient rows (exit 10 after a 401, 429 or rate limit) block the head; fewer block nothing
+  pf=$(jq -r 'map(select(.status=="post_failed")) | (map(select(.transient==true)) | length) as $t
+    | if length > $t then "post failed" elif $t >= 3 then "post failed 3 times (transient)" else "" end' <<<"$lset")
+  post_failed=0; [ -n "$pf" ] && post_failed=1
+  # a transient row below the limit is no status of the head: it reads as if absent (not needs-you, still pending auto work)
+  [ "$post_failed" = 1 ] || lset=$(jq -c 'map(select(.status!="post_failed"))' <<<"$lset")
   # and for a person's hold (`held`: a STOP finding, or a refused body): the A path stops too, not only the C path
   held=0; has held && held=1
   if [ "$auto" != null ]; then
     noauto=""
     if [ "$post_uncertain" = 1 ]; then noauto="post uncertain on this head"
-    elif [ "$post_failed" = 1 ]; then noauto="post failed on this head"
+    elif [ "$post_failed" = 1 ]; then noauto="$pf on this head"
     elif [ "$held" = 1 ]; then noauto="held on this head"; fi
     [ -z "$noauto" ] || auto=$(jq -c --arg r "$noauto" '. + {eligible: false, transient: false, reasons: [$r]}' <<<"$auto")
   fi
@@ -381,7 +386,7 @@ while IFS= read -r row; do
   # (`prios`), never a follow-up, never a head we already reviewed, never a re-request on a PR we already
   # reviewed (unless `auto_comment.include_re_review`), never a bot author, never a head already `held` (a
   # STOP finding sent it back to the interactive walk — it stays an ordinary row but never re-counts toward
-  # the cap), `uncertain` (a submit that ended in exit 7) or `post_failed` (exit 6), capped at `max_per_tick` runners this tick.
+  # the cap), `uncertain` (a submit that ended in exit 7 with no review id) or blocked by `post_failed` rows (row-state.py 5d), capped at `max_per_tick` runners this tick.
   ac_eligible=false; ac_reason="mode off"
   if [ "$AUTOC_MODE" != off ]; then
     if [ "$kind" = follow_up ]; then ac_reason="follow-up"
@@ -389,7 +394,7 @@ while IFS= read -r row; do
     elif [ "$kind" = re_review ] && [ "$AUTOC_REREVIEW" != true ]; then ac_reason="re-review"
     elif has held; then ac_reason="held"
     elif [ "$post_uncertain" = 1 ]; then ac_reason="uncertain"   # exit 7: the review may have landed; no runner posts again (row-state.py 5c)
-    elif [ "$post_failed" = 1 ]; then ac_reason="post failed"   # exit 6: GitHub rejected the request; a person fixes it (row-state.py 5d)
+    elif [ "$post_failed" = 1 ]; then ac_reason="$pf"   # GitHub refused the request; a person fixes it (row-state.py 5d)
     elif in_list "$author" "$BOTS"; then ac_reason="bot author"
     elif ! jq -ne --argjson p "$prio_val" --argjson list "$AUTOC_PRIOS" '$list | index($p) != null' >/dev/null; then ac_reason="prio $prio_val not in auto_comment.prios"
     elif [ "$ac_count" -ge "$AUTOC_MAX" ]; then ac_reason="max_per_tick reached"

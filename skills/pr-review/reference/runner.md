@@ -115,7 +115,7 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
 
 1. **Spawn.** The normal **`review-runner`** child (§ Spawn above, not `auto-runner`) — one per `C` row,
    up to `auto_comment.max_per_tick` per tick. Skip a row whose ledger already carries `auto_commented` /
-   `shadow_comment` / `auto_approved_clean` / `skipped` / `held` / `uncertain` / `post_failed` for this exact head (`shadow_approve_clean`
+   `shadow_comment` / `auto_approved_clean` / `skipped` / `held` / `uncertain` / a blocking `post_failed` (row-state.py 5d) for this exact head (`shadow_approve_clean`
    alone is not one — it always sits beside the `auto_commented` row of the COMMENT it rode on), so a quiet queue does not re-spawn a runner
    every tick. The user's own PRs never arrive as `C` rows — `pr-scan` excludes every row whose author is the
    login, for every prio, before it ever reaches the `C` gate; they take this path only when the user asked for
@@ -177,8 +177,9 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
    (`{"repo","pr","head","status":"auto_commented"|"auto_approved_clean"|"clean_pending"|"shadow_comment"|"shadow_approve_clean"|"held"|"uncertain"|"post_failed"|"shadow_approve_refused","ts",...}`,
    written by `submit-review.sh` for `auto_commented`, `auto_approved_clean`, `clean_pending` (on `submit` only), `shadow_approve_clean` and
    `shadow_approve_refused` (the last two beside the COMMENT's row, with its `comment_review_id`), `uncertain` (an exit 7 whose POST got no review id, any `submit`)
-   and `post_failed` (an exit 6, any `submit`: the gh `rc` and the first 200 characters of the error; pr-scan then shows
-   `needs you (post failed)` and starts neither unattended path on the head), every row after the POST through
+   and `post_failed` (an exit 6, or with `"transient": true` an exit 10 after a refused POST, any `submit`: the gh `rc` and the first
+   200 characters of the error; when the rows block the head, row-state.py 5d, pr-scan shows `needs you (post failed)` and starts
+   neither unattended path on it), every row after the POST through
    `ledger-append.sh`; by the main session via `ledger-append.sh` for `shadow_comment` and `held`).
 5. Step 8 KB write-back still runs for every row this path posts or shadow-decides.
 6. Kill switch: `auto_comment.mode: off` (stops the whole path); `approve_on_clean: off` (back to `COMMENT`

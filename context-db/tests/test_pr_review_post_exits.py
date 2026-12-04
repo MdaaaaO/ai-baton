@@ -39,7 +39,8 @@ ROOT_IGNORES_MODES = hasattr(os, "geteuid") and os.geteuid() == 0
 # STUB_DIR/reviews.json is the "GitHub" store. STUB_PR: ok | fail (the PR read exits 1) | moved (another head) | moved_after_post
 # is not needed: STUB_PR_FAIL_AFTER=N fails every PR read after the first N. STUB_FILES=fail, STUB_LIST=fail (every review list),
 # STUB_HIDE_REVIEWS (the list is always empty), STUB_THREADS=fail, STUB_RESOLVE_FAIL=<thread id>, STUB_POST: ok | fail (no HTTP
-# status, nothing stored) | reject422 (HTTP 422, nothing stored; STUB_LONG_ERR makes its stderr 600 characters).
+# status, nothing stored) | reject422 (HTTP 422, nothing stored; STUB_LONG_ERR makes its stderr 600 characters) | reject
+# (HTTP $STUB_REJECT_STATUS with the message $STUB_REJECT_MSG, gh's shape: the message on stderr and in the JSON answer).
 GH_STUB = r"""#!/usr/bin/env bash
 echo "$*" >> "$STUB_LOG"
 [ "$1" = api ] || { echo "stub gh: unexpected call: $*" >&2; exit 9; }
@@ -70,6 +71,9 @@ case "$path" in
     if [ "$STUB_POST" = reject422 ]; then
       if [ -n "${STUB_LONG_ERR:-}" ]; then printf 'x%.0s' $(seq 1 600) >&2; echo >&2; fi
       echo "gh: Unprocessable Entity (HTTP 422)" >&2; echo '{"message":"Unprocessable Entity"}'; exit 1
+    fi
+    if [ "$STUB_POST" = reject ]; then
+      echo "gh: $STUB_REJECT_MSG (HTTP $STUB_REJECT_STATUS)" >&2; jq -nc --arg m "$STUB_REJECT_MSG" '{message: $m}'; exit 1
     fi
     n=$(( $(jq length "$STUB_DIR/reviews.json") + 100 ))
     jq --argjson n "$n" --argjson p "$payload" --arg me "$ME" \
@@ -127,7 +131,7 @@ class HeaderTable(unittest.TestCase):
         self.assertEqual(table, want)
 
     def test_submit_review_header_matches_its_exits(self):
-        self.check(SUBMIT, [0, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+        self.check(SUBMIT, [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
 
     def test_reply_threads_header_matches_its_exits(self):
         self.check(REPLY, [0, 1, 2, 3, 4, 5, 9, 10])
@@ -252,21 +256,24 @@ class Submit(Base):
         locks = list((self.state / ".submitted").iterdir())
         self.assertEqual(len(locks), 1, "the lock stays, so a retry never posts again")
 
-    def test_an_unwritable_ledger_on_an_uncertain_post_exits_9_too(self):
+    def test_an_unwritable_ledger_on_an_uncertain_post_exits_11_not_9(self):
+        # 9 says the review is on GitHub; here nobody knows, so the caller gets its own code (review of #881, W2)
         self.ledger_unwritable()
         r = self.submit(STUB_POST="fail")
-        self.assertEqual(r.returncode, 9, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 11, r.stdout + r.stderr)
         self.assertIn("uncertain, ledger write failed", r.stdout)
         self.assertIn('"status":"uncertain"', r.stdout)
 
     # DW-7
-    def test_a_verify_read_that_misses_the_review_exits_7_with_the_row_already_written(self):
+    def test_a_post_answered_with_an_id_but_not_listed_yet_exits_0_with_the_row_written_and_the_lock_kept(self):
+        # the 2026-12-04 delta: an id is proof the review landed, so this is no exit 7 (whose step releases the lock)
         r = self.submit(STUB_HIDE_REVIEWS="1")
-        self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         rows = self.ledger()
         self.assertEqual([x["status"] for x in rows], ["reviewed"], rows)
         self.assertEqual((rows[0]["review_id"], rows[0]["head"], rows[0]["pr"], rows[0]["repo"]), (100, HEAD, 9, REPO))
-        self.assertIn("row is in the ledger", r.stdout)
+        self.assertIn("not listed yet", r.stdout)
+        self.assertNotIn("uncertain", r.stdout)
         locks = list((self.state / ".submitted").iterdir())
         self.assertEqual(len(locks), 1, "the lock stays")
         again = self.run_submit("submit", "--confirm", locks[0].name)
@@ -287,6 +294,7 @@ class Submit(Base):
         row = rows[0]
         self.assertEqual((row["repo"], row["pr"], row["head"], row["rc"], row["event"]), (REPO, 9, HEAD, 1, "COMMENT"))
         self.assertIn("HTTP 422", row["error"])
+        self.assertNotIn("transient", row)
         self.assertFalse((self.state / ".submitted").exists() and any((self.state / ".submitted").iterdir()))
         self.env_extra["STUB_POST"] = "ok"
         again = self.run_submit("submit", "--confirm", self.digest())
@@ -304,7 +312,32 @@ class Submit(Base):
         self.ledger_unwritable()
         r = self.submit(STUB_POST="reject422")
         self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
-        self.assertIn("post_failed ledger row was not written", r.stderr)
+        self.assertIn("post_failed ledger row above was not written", r.stderr)
+        self.assertIn('"status":"post_failed"', r.stdout)   # the row is printed, never swallowed (NIT 9)
+
+    def reject(self, status: str, msg: str) -> subprocess.CompletedProcess:
+        return self.submit(STUB_POST="reject", STUB_REJECT_STATUS=status, STUB_REJECT_MSG=msg)
+
+    def test_a_rejection_github_may_lift_exits_10_with_a_transient_row_and_the_lock_free(self):
+        for status, msg in (("429", "Too Many Requests"), ("403", "You have exceeded a secondary rate limit"),
+                            ("403", "API rate limit exceeded for user"), ("401", "Bad credentials")):
+            with self.subTest(status=status, msg=msg):
+                if (self.state / "ledger.jsonl").exists():
+                    (self.state / "ledger.jsonl").unlink()
+                self.env_extra.pop("STUB_POST", None)
+                r = self.reject(status, msg)
+                self.assertEqual(r.returncode, 10, r.stdout + r.stderr)
+                self.assertIn("transient", r.stdout)
+                rows = self.ledger()
+                self.assertEqual([(x["status"], x.get("transient")) for x in rows], [("post_failed", True)], rows)
+                self.assertEqual((rows[0]["repo"], rows[0]["pr"], rows[0]["head"]), (REPO, 9, HEAD))
+                sub = self.state / ".submitted"
+                self.assertFalse(sub.exists() and any(sub.iterdir()), "the lock is free")
+
+    def test_a_403_that_names_no_rate_limit_stays_exit_6_and_permanent(self):
+        r = self.reject("403", "Resource not accessible by integration")
+        self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
+        self.assertEqual([(x["status"], x.get("transient")) for x in self.ledger()], [("post_failed", None)])
 
 
 class Reply(Base):
@@ -348,6 +381,17 @@ class Reply(Base):
         r = self.run_reply("preview", self.ONE)
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("cannot be read", r.stderr)
+
+    def test_a_ledger_that_turns_unreadable_before_submit_exits_2_and_posts_no_reply(self):
+        (self.stub / "threads.json").write_text(json.dumps([self.thread("PRRT_one")]))
+        pre = self.run_reply("preview", self.ONE)
+        self.assertEqual(pre.returncode, 0, pre.stdout + pre.stderr)
+        d = next(x.split()[1] for x in pre.stdout.splitlines() if x.startswith("digest: "))
+        (self.state / "ledger.jsonl").write_text("not json\n")
+        r = self.run_reply("submit", self.ONE, "--confirm", d)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("cannot be read", r.stderr)
+        self.assertFalse((self.stub / "replies.log").exists(), "no reply and no resolve was sent")
 
     # DW-3
     def test_a_failed_resolve_is_partial_exits_1_and_still_writes_the_replied_row(self):
@@ -429,6 +473,28 @@ class RowStatePostFailed(unittest.TestCase):
         row = self.state_of([self.failed("f" * 40)])
         self.assertEqual(row["state"], "new")
 
+    def test_an_unusable_line_with_a_raw_control_byte_is_reported_escaped(self):
+        tmp = Path(tempfile.mkdtemp(prefix="kit-post-exits-rs.")); self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "q.json").write_text(json.dumps(ROWS_QUEUE))
+        (tmp / "l.jsonl").write_bytes(b'{"repo":"a/b","status":"\x1b[2J**x** [y](http://e.x) `z`"}\n')
+        r = subprocess.run([sys.executable, str(ROW_STATE), "--queue", str(tmp / "q.json"), "--ledger", str(tmp / "l.jsonl")],
+                           capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(r.returncode, 0)
+        line = next(x for x in r.stderr.splitlines() if "skipped ledger line 1" in x)
+        self.assertNotIn("\x1b", line)
+        self.assertTrue(line.endswith('**x** [y](http://e.x) z"}`'), line)
+
+    def transient(self, head=HEAD) -> dict:
+        return {**self.failed(head), "transient": True, "error": "HTTP 429"}
+
+    def test_two_transient_rows_block_nothing_and_three_block_the_head(self):
+        self.assertEqual(self.state_of([self.transient()] * 2)["state"], "new")
+        row = self.state_of([self.transient()] * 3)
+        self.assertEqual((row["state"], row["section"]), ("post_failed", "Needs you"))
+
+    def test_three_transient_rows_on_an_older_head_leave_the_new_head_new(self):
+        self.assertEqual(self.state_of([self.transient("f" * 40)] * 3)["state"], "new")
+
 
 class Docs(unittest.TestCase):
     """DW-9: every file that lists ledger statuses names `post_failed`; DW-4: runner.md holds no code table."""
@@ -454,13 +520,13 @@ HEAD_B = "9" * 40
 class ScanReadsTheStatuses(ScanHarness, unittest.TestCase):
     """pr-scan.sh: a `post_failed` or `held` head reaches neither unattended path; a row on an older head blocks nothing."""
 
-    def scan(self, status: str, ledger_head: str, head: str, **extra):
+    def scan(self, status: str, ledger_head: str, head: str, times: int = 1, **extra):
         self.write_config(prios=[1], max_per_tick=2)
         cfg = json.loads(self.state_dir.joinpath("config.json").read_text())
         cfg["auto_approve"] = {"mode": "live", "bot_authors": [], "max_files": 10, "max_lines": 200}
         self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
         self.write_ledger([{"repo": REPO, "pr": 502, "head": ledger_head, "status": status,
-                            "event": "COMMENT", "ts": "2026-01-01T00:00:00Z", **extra}])
+                            "event": "COMMENT", "ts": "2026-01-01T00:00:00Z", **extra}] * times)
         env = self.env(use_py_shim=True, py_shim=PY_SHIM,
                        STUB_DIRECT_JSON=json.dumps([direct_entry(502, "alice", "2026-01-03T00:00:00Z")]),
                        STUB_PR_502_JSON=json.dumps(pr_json(502, "alice", head)), STUB_REVIEWS_502_JSON="[]")
@@ -481,6 +547,29 @@ class ScanReadsTheStatuses(ScanHarness, unittest.TestCase):
         r, row = self.scan("post_failed", HEAD_A, HEAD_B, rc=1, error="HTTP 422")
         self.assertTrue(row["auto"]["eligible"], row["auto"])
         self.assertIn(" auto=1 ", r.stdout)
+
+    def test_three_transient_post_failed_rows_block_a_and_c_and_pending_auto(self):
+        r, row = self.scan("post_failed", HEAD_A, HEAD_A, times=3, rc=1, error="HTTP 429", transient=True)
+        self.assertFalse(row["auto"]["eligible"], row["auto"])
+        self.assertIn("post failed 3 times (transient) on this head", row["auto"]["reasons"])
+        self.assertEqual(row["auto_comment"], {"eligible": False, "reason": "post failed 3 times (transient)"})
+        self.assertEqual((row["state"], row["section"], row["ledger"]), ("post_failed", "Needs you", "post_failed"))
+        for k in (" auto=0 ", " auto_comment=0 ", " pending_auto=0 "):
+            self.assertIn(k, r.stdout)
+
+    def test_two_transient_post_failed_rows_leave_the_head_eligible_for_the_next_tick(self):
+        r, row = self.scan("post_failed", HEAD_A, HEAD_A, times=2, rc=1, error="HTTP 429", transient=True)
+        self.assertTrue(row["auto"]["eligible"], row["auto"])
+        self.assertTrue(row["auto_comment"]["eligible"], row["auto_comment"])
+        self.assertNotEqual(row["ledger"], "post_failed")
+        self.assertNotEqual(row["state"], "post_failed")
+        for k in (" auto=1 ", " auto_comment=1 ", " pending_auto=1 "):
+            self.assertIn(k, r.stdout)
+
+    def test_three_transient_rows_on_an_older_head_do_not_block_the_new_head(self):
+        r, row = self.scan("post_failed", HEAD_A, HEAD_B, times=3, rc=1, error="HTTP 429", transient=True)
+        self.assertTrue(row["auto"]["eligible"], row["auto"])
+        self.assertTrue(row["auto_comment"]["eligible"], row["auto_comment"])
 
     def test_a_held_head_is_not_auto_approve_eligible_and_not_counted(self):
         r, row = self.scan("held", HEAD_A, HEAD_A, reason="stop")
@@ -504,7 +593,10 @@ class ScanReadsTheStatuses(ScanHarness, unittest.TestCase):
 
     def test_row_state_names_the_bad_ledger_lines_in_errors_txt(self):
         self.write_config(prios=[1], max_per_tick=2)
-        self.state_dir.joinpath("ledger.jsonl").write_text(json.dumps({"repo": REPO, "pr": 502, "status": "held"}) + "\n")
+        # valid JSON (pr-scan refuses the whole ledger otherwise) without a head: a raw RTL override, markdown, a code span, 200 more
+        hostile = json.dumps({"repo": "a/b", "pr": 1, "status": "\u202e**done** [ok](http://e.x) `tick`" + "y" * 200},
+                             ensure_ascii=False)
+        self.state_dir.joinpath("ledger.jsonl").write_text(json.dumps({"repo": REPO, "pr": 502, "status": "held"}) + "\n" + hostile + "\n")
         env = self.env(STUB_DIRECT_JSON=json.dumps([direct_entry(502, "alice", "2026-01-03T00:00:00Z")]),
                        STUB_PR_502_JSON=json.dumps(pr_json(502, "alice", HEAD_A)), STUB_REVIEWS_502_JSON="[]")
         r = self.run_scan(env, "--brief")
@@ -513,6 +605,15 @@ class ScanReadsTheStatuses(ScanHarness, unittest.TestCase):
         self.assertTrue(errors[0].startswith("FAIL row-state"), errors)
         self.assertTrue(any("skipped ledger line 1" in e and "object without head" in e for e in errors), errors)
         self.assertIn("skipped ledger line 1", r.stdout)   # the brief's **Errors** line shows it
+        # W5: a hostile unusable line reaches errors.txt and the brief only as an escaped, capped code span
+        bad = next(e for e in errors if "skipped ledger line 2" in e)
+        for text in (bad, r.stdout):
+            self.assertNotIn("\u202e", text)
+            self.assertNotIn("`tick`", text)
+        span = re.search(r"`([^`]*)`$", bad)
+        self.assertTrue(span, bad)
+        self.assertLessEqual(len(span.group(1)), 80)
+        self.assertIn("**done** [ok](http://e.x)", span.group(1))   # inside the code span, never rendered
 
 
 if __name__ == "__main__":
