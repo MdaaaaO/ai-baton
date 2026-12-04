@@ -147,9 +147,9 @@ jq -e 'type=="object" and (.event|IN("COMMENT","APPROVE","REQUEST_CHANGES")) and
 # never passed through silently. One error line, exit 2.
 shape_err=$(jq -r 'def pos: type=="number" and . == floor and . > 0; def sd: . == null or . == "LEFT" or . == "RIGHT";
   [ ((keys - ["event","body","comments"])[] | "request key \(.) is not one the preview shows (event, body, comments)"),
-    (.comments | to_entries[] | .key + 1 as $n | .value as $c
+    (.comments | to_entries[] | (.key + 1) as $n | .value as $c
       | (($c | keys - ["path","line","side","start_line","start_side","body"])[] | "comment \($n): key \(.) is not one the preview shows (path, line, side, start_line, start_side, body)")),
-    (.comments | to_entries[] | .key + 1 as $n | .value as $c
+    (.comments | to_entries[] | (.key + 1) as $n | .value as $c
       | (if ($c.line | pos) then empty else "comment \($n): line must be a positive integer" end),
         (if ($c.side | sd) then empty else "comment \($n): side must be LEFT or RIGHT" end),
         (if ($c.start_side | sd) then empty else "comment \($n): start_side must be LEFT or RIGHT" end),
