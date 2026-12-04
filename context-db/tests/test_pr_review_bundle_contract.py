@@ -142,7 +142,7 @@ class BundleContract(unittest.TestCase):
         self.assertIn("not reviewed:", norm(self.ref), "runner.md's NOTE row does not carry the not-reviewed lines to the walk")
 
     def test_unsettled_coverage_caps_recommend_at_comment(self):
-        """The unattended approve_on_clean gate never reads coverage: the runner's text is the guard."""
+        """The runner's text caps recommend; the approve_on_clean gate re-checks the coverage itself (#783)."""
         flat = norm(self.runner)
         for needle in ("`coverage.files_complete` is not `true`", "`coverage.unreadable` names a path that was not settled as above",
                        "`recommend` is `COMMENT` at most, never `APPROVE-if-user-agrees`",
@@ -150,7 +150,7 @@ class BundleContract(unittest.TestCase):
             self.assertIn(needle, flat, f"review-runner.md lost the recommend cap: {needle}")
         self.assertIn("`APPROVE-if-user-agrees` stays open", flat)
         self.assertNotIn("read in full through the one allowed live read", flat)
-        self.assertIn("the script does not check the coverage yet", norm(self.ref))
+        self.assertIn("the script checks the same coverage itself", norm(self.ref))
 
     def test_auto_runner_falls_back_on_the_coverage_record_only(self):
         """The rule is keyed on bundle.json's coverage: missing record, files_complete not true, unreadable non-empty.
