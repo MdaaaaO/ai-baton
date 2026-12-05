@@ -4,8 +4,11 @@ name: ci
 # the env-free validator passes on the bare checkout, every skill/agent carries its versioning frontmatter
 # against a blank env store (kit_verify.py), the engine's unittest suite
 # passes (context-db/tests/), every Python file
-# compiles, every shell script parses. The kit runtime is stdlib only; the two jobs that run the unittest
-# suite install one pinned test-only dependency (PyYAML, for the frontmatter cross-check — .github/versions.env).
+# compiles, every shell script parses. The kit runtime is stdlib only; every job that runs the unittest
+# suite installs one pinned test-only dependency (PyYAML, for the frontmatter cross-check — .github/versions.env).
+# The full suite runs in two parallel jobs: `kit-verify` (the gates and one run) and `test-isolation` (a second run
+# on a throw-away store beside decoy values). The portability legs (macos, forced-signing, python-floor) run only the
+# modules of context-db/tests/portability.txt.
 # `make -C .claude/context-db ci` reproduces it locally.
 #
 # Runs on GitHub-hosted runners like every workflow (docs/contributing.md § Where CI runs): a job triggered by a pull
@@ -28,10 +31,10 @@ jobs:
   kit-verify:
     name: kit-verify
     runs-on: ubuntu-latest
-    # The suite runs twice in this job (Engine tests, then Test isolation). `make test` runs its modules in
-    # parallel (#615; serially it outgrew the 10-minute legs), so both runs plus the steps after them fit
-    # inside the limit. 30 minutes: by 2026-12 the job took 19 to 20 of its former 20 and was cancelled at the limit on
-    # most heads; the forced-signing and python-floor legs (one suite run each, 9 to 10 minutes) moved from 10 to 15.
+    # The suite runs once in this job (Engine tests); its second run, Test isolation, is the `test-isolation` job
+    # below, so the two run side by side. `make test` runs its modules in parallel (#615; serially it outgrew the
+    # 10-minute legs). 30 minutes: by 2026-12 the job, then running the suite twice, took 19 to 20 of its former 20
+    # and was cancelled at the limit on most heads; the forced-signing and python-floor legs moved from 10 to 15.
     timeout-minutes: 30
     steps:
       # The kit lives at <workspace>/.claude and finds the env store at <workspace>/.context, so
@@ -130,23 +133,6 @@ jobs:
 
       - name: Engine tests
         run: make -C .claude/context-db test
-
-      # Test isolation (#95, after #91): the suite must never read the workspace it sits in. Seed the sibling
-      # .context/ with decoy values, run the suite on a throw-away store (ISOLATED=1) and fail if a decoy reaches
-      # the output. The store is set back to the blank "ci" one afterwards.
-      - name: Test isolation (decoy workspace)
-        shell: bash
-        run: |
-          kb="python3 .claude/context-db/bin/kb.py"
-          $kb config-set environment decoy-env-7q3x
-          $kb set github.login decoy decoy-login-7q3x --from user
-          $kb config-set leaks.markers '["decoy-marker-7q3x"]'
-          rc=0; make -C .claude/context-db test ISOLATED=1 > "$RUNNER_TEMP/isolation.log" 2>&1 || rc=$?
-          [ "$rc" -eq 0 ] || { tail -50 "$RUNNER_TEMP/isolation.log"; echo "::error::the suite failed on a throw-away store"; exit 1; }
-          if grep -n 7q3x "$RUNNER_TEMP/isolation.log"; then
-            echo "::error::a test read the sibling workspace's .context/ (#91) — resolve it lazily from CONTEXT_ROOT"; exit 1
-          fi
-          rm -rf .context && $kb init --blank && $kb config-set environment ci
 
       # The eval suite's static gate (#54): every case loads, every skill's trigger suite has >= 10 cases with positives
       # and near misses. No model and no tokens — the token-spending run is the manual `evals` workflow. REQUIRE_ALL
@@ -272,8 +258,10 @@ jobs:
       # on PATH, so `python3` here and inside the ctx shim is the same interpreter.
       - name: Install the pinned ctx-store (end-to-end adapter tests)
         run: python3 context-db/bin/ctx_adapter.py install
-      - name: Engine tests on macOS
-        run: make -C context-db test
+      # Only the modules of context-db/tests/portability.txt: the ones that can differ on this leg. The full suite
+      # runs in kit-verify.
+      - name: Engine tests on macOS (portability list)
+        run: make -C context-db test TEST_LIST=tests/portability.txt
       # Picked by shebang, like the Linux "Shell scripts parse" + "POSIX scripts parse under dash" steps
       # together: a `#!/usr/bin/env bash` / `#!/bin/bash` script uses bash syntax (`< <(...)`, arrays) that
       # `sh -n`/`dash -n` reject outright — it gets `bash -n` under the macOS SYSTEM bash (3.2, GPLv2-frozen;
@@ -329,8 +317,9 @@ jobs:
       # The pinned ctx-store for the end-to-end adapter tests (the comment on kit-verify's step)
       - name: Install the pinned ctx-store (end-to-end adapter tests)
         run: python3 context-db/bin/ctx_adapter.py install
-      - name: Engine tests under forced signing
-        run: make -C context-db test
+      # The portability list (context-db/tests/portability.txt); the full suite runs in kit-verify.
+      - name: Engine tests under forced signing (portability list)
+        run: make -C context-db test TEST_LIST=tests/portability.txt
 
   # The floor the kit declares (kit_profile.py's own guard; docs/contributing.md § Testing): the engine's stdlib
   # code uses zoneinfo, Path.is_relative_to and str.removeprefix, all 3.9+-only, so 3.9 is the oldest interpreter
@@ -352,8 +341,15 @@ jobs:
         run: |
           . .github/versions.env
           python3 -m pip install --quiet "PyYAML==$PYYAML_VERSION"
-      - name: Engine tests on the floor
-        run: make -C context-db test
+      # The portability list (context-db/tests/portability.txt); the full suite runs in kit-verify.
+      - name: Engine tests on the floor (portability list)
+        run: make -C context-db test TEST_LIST=tests/portability.txt
+      # Every script and test module under the floor interpreter, not only the listed ones: a syntax the floor does
+      # not know (a `match`, a parenthesised `with`, `X | Y` in a runtime annotation) fails here whichever module
+      # imports it. `-q` prints only errors; the exit status is non-zero on any syntax error. Not part of the engine
+      # run, so a module outside the list cannot hide a floor break.
+      - name: Byte-compile every script and test module on the floor
+        run: python -m compileall -q context-db skills
 
   # The README's own install blocks, replayed on a runner that has never seen the kit (#98): the clone path and the
   # plugin path (a real `claude plugin marketplace add` + `install` from this checkout), each ending in kit-health. The
@@ -377,3 +373,43 @@ jobs:
           npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" >/dev/null && claude --version
       - name: Replay the README install block
         run: python3 context-db/tests/install_smoke.py ${{ matrix.path }} --require-cli
+
+  # The second suite run, beside kit-verify's (they were two steps of one job until the job outgrew its limit):
+  # the suite must never read the workspace it sits in (#95, after #91). Same layout as kit-verify: the kit one
+  # level down at <workspace>/.claude, a blank "ci" store beside it. Its own job so the two runs overlap; auto-merge's
+  # REQUIRED list names it, so a red isolation run still blocks an automatic merge.
+  test-isolation:
+    name: test-isolation
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .claude
+      - name: Blank env store (environment "ci")
+        run: |
+          python3 .claude/context-db/bin/kb.py init --blank
+          python3 .claude/context-db/bin/kb.py config-set environment ci
+      - name: Install PyYAML (frontmatter cross-check)
+        run: |
+          . .claude/.github/versions.env
+          python3 -m pip install --quiet "PyYAML==$PYYAML_VERSION"
+      # The pinned ctx-store, as in kit-verify, so the end-to-end adapter tests run on the throw-away store too.
+      - name: Install the pinned ctx-store (end-to-end adapter tests)
+        run: python3 .claude/context-db/bin/ctx_adapter.py install
+      # Test isolation (#95, after #91): the suite must never read the workspace it sits in. Seed the sibling
+      # .context/ with decoy values, run the suite on a throw-away store (ISOLATED=1) and fail if a decoy reaches
+      # the output. The store is set back to the blank "ci" one afterwards.
+      - name: Test isolation (decoy workspace)
+        shell: bash
+        run: |
+          kb="python3 .claude/context-db/bin/kb.py"
+          $kb config-set environment decoy-env-7q3x
+          $kb set github.login decoy decoy-login-7q3x --from user
+          $kb config-set leaks.markers '["decoy-marker-7q3x"]'
+          rc=0; make -C .claude/context-db test ISOLATED=1 > "$RUNNER_TEMP/isolation.log" 2>&1 || rc=$?
+          [ "$rc" -eq 0 ] || { tail -50 "$RUNNER_TEMP/isolation.log"; echo "::error::the suite failed on a throw-away store"; exit 1; }
+          if grep -n 7q3x "$RUNNER_TEMP/isolation.log"; then
+            echo "::error::a test read the sibling workspace's .context/ (#91) — resolve it lazily from CONTEXT_ROOT"; exit 1
+          fi
+          rm -rf .context && $kb init --blank && $kb config-set environment ci

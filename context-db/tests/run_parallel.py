@@ -10,7 +10,11 @@ and two modules never write one store at the same time.
 A module's output prints as one block when it finishes, so blocks never interleave. The longest modules start first
 (file size stands in for run time) so the last one to start is a short one. Exit 0 only when every module passed.
 
-    python3 tests/run_parallel.py [--jobs N] [module …]   # from context-db/; `make test [JOBS=N]` calls it
+    python3 tests/run_parallel.py [--jobs N] [--list FILE | module …]   # from context-db/; `make test [JOBS=N]` calls it
+
+`--list FILE` runs the modules a list file names (tests/portability.txt, the portability legs' subset) instead of every
+tests/test_*.py: one module per line, `#` comments and blank lines allowed. A name that is padded, repeated, not a
+`test_*` module or has no file exits 2 before anything runs. Exit 2 is also a bad --jobs or --list given with modules.
 """
 import argparse
 import os
@@ -34,6 +38,32 @@ def modules(names):
     return [p.stem for p in found]
 
 
+def read_list(path):
+    """The module names of a list file; ValueError (the line and why) on a padded, repeated or missing one."""
+    names, seen = [], set()
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError as e:
+        raise ValueError(f"cannot read list {path}: {e.strerror or e}")
+    for no, raw in enumerate(lines, 1):
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        where = f"{path}:{no}"
+        if raw != raw.strip():
+            raise ValueError(f"{where}: name {raw!r} is padded with blanks")
+        if not re.fullmatch(r"test_\w+", raw):
+            raise ValueError(f"{where}: {raw!r} is not a test_<name> module")
+        if raw in seen:
+            raise ValueError(f"{where}: {raw} is listed twice")
+        if not (TESTS / f"{raw}.py").is_file():
+            raise ValueError(f"{where}: no module tests/{raw}.py")
+        seen.add(raw)
+        names.append(raw)
+    if not names:
+        raise ValueError(f"{path}: the list names no module")
+    return names
+
+
 def run_one(module):
     env = {k: v for k, v in os.environ.items() if k != "CONTEXT_ROOT"}
     start = time.monotonic()
@@ -46,9 +76,22 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--jobs", "-j", type=int, default=os.cpu_count() or 2,
                     help="modules run at once (default: the CPU count)")
+    ap.add_argument("--list", dest="list_file", metavar="FILE",
+                    help="run the modules this list file names (one per line) instead of every test module")
     ap.add_argument("module", nargs="*", help="test modules to run (default: every tests/test_*.py)")
     args = ap.parse_args(argv)
-    todo = modules(args.module)
+    if args.jobs < 1:
+        ap.error("--jobs must be 1 or more")
+    if args.list_file and args.module:
+        ap.error("--list and module names are exclusive")
+    if args.list_file:
+        try:
+            todo = read_list(args.list_file)
+        except ValueError as e:
+            print(f"run_parallel: {e}", file=sys.stderr)
+            return 2
+    else:
+        todo = modules(args.module)
     jobs = max(1, min(args.jobs, len(todo)))
     lock = threading.Lock()
     ran = skipped = 0

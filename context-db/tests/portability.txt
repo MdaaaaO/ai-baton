@@ -1,0 +1,103 @@
+# The test modules a portability leg runs (ci.yml: macos, forced-signing, python-floor), one per line, as
+# `tests/test_<name>.py` without the extension. `#` starts a comment; blank lines are ignored; a name carries no
+# padding and appears once. `run_parallel.py --list tests/portability.txt` (or `make test TEST_LIST=tests/portability.txt`)
+# runs exactly these; `make test` with no TEST_LIST and `make ci` run the whole suite, and `kit-verify` in ci.yml stays the
+# full run. tests/test_portability_list.py fails when a name here has no module.
+#
+# How each module was picked: it shells out to sh, bash, dash or git, or handles paths and temp dirs on the platform
+# itself (flock, setsid, symlinks, PATH), or tests a shell script, a hook, the setup/sync scripts, the sign-queue, the
+# session scripts or a gate that reads the checkout. A module whose subject is Python logic over stubbed `gh` output
+# (the big pr_review_*, pr_scan_*, swarm*, mission and pr_watch modules, the doc and template checks) is left to the
+# full run: their shell and git use is a fixture, not the subject. When in doubt a module is on the list.
+test_atomic_writes
+test_bot_verdict
+test_check_links
+test_check_pr_issue
+test_ci_evidence
+test_ci_hygiene
+test_codeowners
+test_commit_msg_hook
+test_commit_style
+test_config_enums
+test_ctx_adapter
+test_ctx_adapter_sync
+test_ctx_lint
+test_ctx_sync
+test_engine_hygiene
+test_env_vars
+test_eval_check
+test_heartbeat
+test_hermetic_fixtures
+test_hooks_session_start
+test_identity
+test_install_mode
+test_kb
+test_kb_store
+test_kit_copy_tracked
+test_kit_health
+test_kit_release
+test_kit_verify_noenv
+test_leak_shapes
+test_lease
+test_ledger_append
+test_link_repo_skills
+test_log_rotate
+test_main_guard
+test_mission_shell
+test_outbound_hook
+test_outbound_lint
+test_personal
+test_plugin_install
+test_plugin_validate
+test_portable_lib
+test_pr_review_approve_on_clean
+test_pr_review_bundle_contract
+test_pr_review_home
+test_pr_review_lint_exempt
+test_pr_review_mode
+test_pr_review_post
+test_pr_review_preflight
+test_pr_review_traps
+test_pr_scan_mark_run
+test_pr_scan_prose
+test_pr_scan_row_state
+test_pr_scan_threads_pagination
+test_pr_watch_reply
+test_pre_push_hook
+test_public_text_check
+test_python_floor
+test_release_manifest
+test_retire_profiles
+test_review_gate
+test_scratch
+test_scratch_session_isolation
+test_security_surface
+test_session
+test_session_claims
+test_session_env_isolation
+test_session_retro
+test_session_stats
+test_setup_sh
+test_sign_queue_detached_push
+test_sign_queue_drain
+test_sign_queue_enqueue_args
+test_sign_queue_guards
+test_sign_queue_home
+test_sign_queue_lease_check
+test_sign_queue_resign
+test_sign_queue_supersede
+test_sign_queue_unsigned_range
+test_sign_sh
+test_sketch
+test_skill_scripts
+test_slug_rule
+test_squash_footers
+test_store_isolation
+test_swarm_inbox
+test_swarm_msg
+test_sync_sh
+test_tracker_post
+test_wait_checks
+test_workspace_mk
+test_zombie_notice
+test_zombie_sweep
