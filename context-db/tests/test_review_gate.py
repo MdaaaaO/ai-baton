@@ -1,8 +1,8 @@
 """review_gate.py / review_evidence.py: the tier-0 gate and the tier-1 evidence, on a throw-away git repo — leak
-shapes on added lines only (a pre-existing leak is not a finding, the allow-list holds), version/updated bumps
-for changed, new and removed units, the wording-only exemption, README edits not counting, the pre-flags (swallowed
-errors, vocabulary in a unit without the capability), rules read from the base. Fact-shaped literals are assembled at
-run time. Stdlib unittest. Run: make -C .claude/context-db test."""
+shapes on added lines only (a pre-existing leak is not a finding, the allow-list holds), the version rule (#906)
+for changed, new, renamed and removed units and release PRs, two branches on one skill merging cleanly, README
+edits not counting, the pre-flags (swallowed errors, vocabulary in a unit without the capability), rules read from
+the base. Fact-shaped literals are assembled at run time. Stdlib unittest. Run: make -C .claude/context-db test."""
 from __future__ import annotations
 import io
 import json
@@ -208,25 +208,44 @@ class Tree(unittest.TestCase):
             self.assertIn("review-gate --tree: FAIL", out.getvalue())
 
 
+def release(r: "Repo", version: str) -> None:
+    """What kit_release's `chore(release): X.Y.Z` commit writes: VERSION and a CHANGELOG.md heading."""
+    r.write("VERSION", version + "\n")
+    r.write("CHANGELOG.md", f"# Changelog\n\n## {version} (2026-12-05)\n\n- a change\n")
+
+
 class Bumps(unittest.TestCase):
-    def test_changed_unit_needs_version_and_updated_only(self):
+    """#906: a PR never touches an existing unit's version lines; the release bumps them."""
+
+    def test_changed_unit_with_its_version_unchanged_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
             r = Repo(tmp)
             r.write("skills/demo/SKILL.md", UNIT.format(v="1", u="2026-09-01", req="", body="2. Do more.\n"))
-            r.commit("no bump")
-            f = r.gate()
-            self.assertEqual(len(f), 1, f)  # no CHANGELOG line is asked for: the release log is generated
-            self.assertIn("skills/demo/SKILL.md:1 — files of `demo` changed but `metadata.version` is 1 (base 1)", f[0])
-            self.assertTrue(all(fx.endswith("(docs/contributing.md § Versioning)") for fx in f))
-            self.assertEqual(r.gate(skip_bump=True), [])  # the wording-only claim
-            r.write("skills/demo/SKILL.md", UNIT.format(v="2", u="2026-09-01", req="", body="2. Do more.\n"))  # same-day updated is fine
-            r.commit("bumped")
-            self.assertEqual(r.gate(), [])
-            r.write("skills/demo/SKILL.md", UNIT.format(v="3", u="2026-08-01", req="", body="2. Do more.\n"))  # updated went backwards
-            r.commit("back")
-            self.assertTrue(any("`metadata.updated` is '2026-08-01' (base '2026-09-01')" in fx for fx in r.gate()))
+            r.write("skills/demo/run.sh", "#!/bin/sh\necho hi\n")
+            r.write("agents/tri.md", "---\nname: tri\ndescription: x\nmetadata:\n  version: \"2\"\n  updated: \"2026-09-01\"\n  reviewed: \"2026-09-02\"\n---\nbody 2\n")
+            r.commit("behaviour change, no bump")
+            self.assertEqual(r.gate(), [])  # `reviewed` is the author's to move; version and updated are not
 
-    def test_readme_only_and_engine_changes_need_no_bump(self):
+    def test_a_changed_version_or_updated_line_is_refused_with_the_fix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = Repo(tmp)
+            r.write("skills/demo/SKILL.md", UNIT.format(v="2", u="2026-09-02", req="", body="2. Do more.\n"))
+            r.commit("old-style bump")
+            f = r.gate()
+            self.assertEqual(len(f), 2, f)
+            self.assertTrue(f[0].startswith("[STOP] skills/demo/SKILL.md:5 — the PR changes `metadata.version` '1' → '2'"), f[0])
+            self.assertIn('restore the base\'s line `version: "1"`', f[0])
+            self.assertTrue(f[1].startswith("[STOP] skills/demo/SKILL.md:6 — the PR changes `metadata.updated` '2026-09-01' → '2026-09-02'"), f[1])
+            self.assertTrue(all(fx.endswith("(docs/contributing.md § Versioning)") for fx in f))
+            self.assertEqual(r.gate(skip_bump=True), f)  # --skip-bump is accepted and changes nothing
+            r.write("skills/demo/SKILL.md", UNIT.format(v="1", u="2026-09-02", req="", body="2. Do more.\n"))
+            r.commit("only updated moved")
+            self.assertEqual([x.split(" — ")[0] for x in r.gate()], ["[STOP] skills/demo/SKILL.md:6"])
+            r.write("skills/demo/SKILL.md", UNIT.format(v="1", u="2026-09-01", req="", body="2. Do more.\n"))
+            r.commit("restored from the base")
+            self.assertEqual(r.gate(), [])
+
+    def test_readme_only_and_engine_changes_need_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
             r = Repo(tmp)
             r.write("skills/demo/README.md", "# demo\n\nmore words\n")
@@ -234,35 +253,112 @@ class Bumps(unittest.TestCase):
             r.commit("readme + engine")
             self.assertEqual(r.gate(), [])
 
-    def test_script_change_counts_as_the_units_change(self):
+    def test_new_unit_starts_at_version_1_and_removal_needs_nothing(self):
+        def newbie(v: str, u: str) -> str:
+            return UNIT.format(v=v, u=u, req="", body="").replace("name: demo", "name: newbie")
         with tempfile.TemporaryDirectory() as tmp:
             r = Repo(tmp)
-            r.write("skills/demo/run.sh", "#!/bin/sh\necho hi\n")
-            r.commit("script")
-            f = r.gate()
-            self.assertTrue(any("files of `demo` changed but `metadata.version` is 1" in fx for fx in f), f)
-
-    def test_new_and_removed_units(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            r = Repo(tmp)
-            r.write("skills/newbie/SKILL.md", UNIT.format(v="1", u="2026-09-02", req="", body="").replace("name: demo", "name: newbie"))
+            r.write("skills/newbie/SKILL.md", newbie("1", "2026-09-02"))
             r.rm("agents/tri.md")
             r.commit("new + removed")
-            self.assertEqual(r.gate(), [])  # a versioned new unit and a removal need nothing more
-            r.write("skills/newbie/SKILL.md", UNIT.format(v="x", u="2026-09-02", req="", body="").replace("name: demo", "name: newbie"))
-            r.commit("unversioned")
-            self.assertTrue(any("new unit without an integer `metadata.version`" in fx for fx in r.gate()))
+            self.assertEqual(r.gate(), [])
+            for v in ("2", "x"):
+                r.write("skills/newbie/SKILL.md", newbie(v, "2026-09-02"))
+                r.commit(f"new at {v}")
+                f = r.gate()
+                self.assertEqual(len(f), 1, f)
+                self.assertTrue(f[0].startswith("[STOP] skills/newbie/SKILL.md:5 — a new unit starts at `version: \"1\"`"), f[0])
+            r.write("skills/newbie/SKILL.md", newbie("1", ""))
+            r.commit("new without a date")
+            self.assertTrue(any("a new unit needs `metadata.updated`" in fx for fx in r.gate()), r.gate())
+
+    def test_a_renamed_unit_keeps_its_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = Repo(tmp)
+            sh(r.root, "git", "mv", "agents/tri.md", "agents/tri2.md")
+            r.commit("rename")
+            self.assertEqual(r.gate(), [])  # version 2 under the new name is the old unit's, not a new unit's
 
     def test_cli_exit_status_and_summary(self):
         with tempfile.TemporaryDirectory() as tmp:
             r = Repo(tmp)
-            r.write("skills/demo/SKILL.md", UNIT.format(v="1", u="2026-09-01", req="", body="2. Do more.\n"))
-            r.commit("no bump")
+            r.write("skills/demo/SKILL.md", UNIT.format(v="2", u="2026-09-01", req="", body="2. Do more.\n"))
+            r.commit("bumped in a PR")
             p = subprocess.run([sys.executable, str(BIN / "review_gate.py"), "--base", "main"], cwd=r.root, capture_output=True, text=True)
             self.assertEqual(p.returncode, 1)
             self.assertIn("review-gate: FAIL — 1 changed file(s), 1 unit(s) [demo], 1 finding(s)", p.stdout)
+            r.write("skills/demo/SKILL.md", UNIT.format(v="1", u="2026-09-01", req="", body="2. Do more.\n"))
+            r.commit("restored")
             p = subprocess.run([sys.executable, str(BIN / "review_gate.py"), "--base", "main", "--skip-bump", "--json"], cwd=r.root, capture_output=True, text=True)
             self.assertEqual((p.returncode, json.loads(p.stdout)), (0, []))
+
+
+class ParallelBranches(unittest.TestCase):
+    def test_two_branches_on_one_skills_scripts_pass_the_gate_and_merge_without_a_conflict(self):
+        # DW-1: each branch does what the gate asks of it, then both merge; under the per-PR bump rule each had to
+        # raise the same `version:` line, and the second merge conflicted on it
+        with tempfile.TemporaryDirectory() as tmp:
+            r = Repo(tmp)
+            sh(r.root, "git", "checkout", "-q", "main")
+            r.write("skills/demo/a.sh", "#!/bin/sh\necho a\n")
+            r.write("skills/demo/b.sh", "#!/bin/sh\necho b\n")
+            r.commit("scripts")
+            for branch, script in (("one", "a.sh"), ("two", "b.sh")):
+                sh(r.root, "git", "checkout", "-q", "-b", branch, "main")
+                r.write(f"skills/demo/{script}", f"#!/bin/sh\necho {branch}\n")
+                r.commit(f"change {script}")
+                self.assertEqual(r.gate(), [], branch)  # nothing more is asked of the branch
+            sh(r.root, "git", "checkout", "-q", "main")
+            sh(r.root, "git", "merge", "-q", "--no-ff", "-m", "one", "one")
+            m = subprocess.run(["git", "merge", "-q", "--no-ff", "-m", "two", "two"], cwd=r.root, env=hermetic_env(r.root),
+                               capture_output=True, text=True)
+            self.assertEqual(m.returncode, 0, m.stdout + m.stderr)
+            self.assertEqual(sh(r.root, "git", "diff", "--name-only", "--diff-filter=U"), "")
+
+
+class ReleasePr(unittest.TestCase):
+    """DW-4: the release PR (VERSION up + its CHANGELOG heading) may raise each changed unit by one."""
+
+    def test_a_release_pr_with_the_unit_bumps_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = Repo(tmp)
+            sh(r.root, "git", "checkout", "-q", "main")
+            release(r, "0.1.0"); r.commit("chore(release): 0.1.0")
+            sh(r.root, "git", "tag", "v0.1.0")
+            r.write("skills/demo/run.sh", "#!/bin/sh\necho hi\n"); r.commit("feat: demo script")
+            sh(r.root, "git", "checkout", "-q", "-B", "release/v0.2.0", "main")
+            release(r, "0.2.0"); r.commit("chore(release): 0.2.0")
+            import release_units
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(release_units.main(["--repo", str(r.root), "--date", "2026-12-05"]), 0)
+            self.assertIn("bump  skills/demo/SKILL.md  1 → 2", out.getvalue())
+            r.commit("chore(release): bump changed units")
+            self.assertIn('version: "2"', (r.root / "skills/demo/SKILL.md").read_text())
+            self.assertEqual(r.gate(), [])
+
+    def test_a_release_pr_still_refuses_a_jump_or_a_step_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = Repo(tmp)
+            sh(r.root, "git", "checkout", "-q", "main"); release(r, "0.1.0"); r.commit("0.1.0")
+            sh(r.root, "git", "checkout", "-q", "pr"); sh(r.root, "git", "merge", "-q", "main")
+            release(r, "0.2.0")
+            r.write("skills/demo/SKILL.md", UNIT.format(v="3", u="2026-08-01", req="", body=""))
+            r.commit("release with a bad bump")
+            f = r.gate()
+            self.assertEqual(len(f), 2, f)
+            self.assertIn("release 0.2.0 moves `metadata.version` 1 → 3", f[0])
+            self.assertIn("release 0.2.0 moves `metadata.updated` '2026-09-01' → '2026-08-01'", f[1])
+
+    def test_version_up_without_its_changelog_heading_is_no_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = Repo(tmp)
+            sh(r.root, "git", "checkout", "-q", "main"); release(r, "0.1.0"); r.commit("0.1.0")
+            sh(r.root, "git", "checkout", "-q", "pr"); sh(r.root, "git", "merge", "-q", "main")
+            r.write("VERSION", "0.2.0\n")
+            r.write("skills/demo/SKILL.md", UNIT.format(v="2", u="2026-09-02", req="", body=""))
+            r.commit("VERSION alone")
+            self.assertIsNone(gate.release_version("main", "HEAD", r.root))
+            self.assertEqual(len(r.gate()), 2)
 
 
 class Evidence(unittest.TestCase):
@@ -270,14 +366,14 @@ class Evidence(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             r = Repo(tmp)
             body = "2. Query Jira for the sprint; `gh api x 2>/dev/null || true`.\n3. Post to the tracker.\n"
-            r.write("skills/demo/SKILL.md", UNIT.format(v="2", u="2026-09-02", req="  requires: \"slack\"\n", body=body))
+            r.write("skills/demo/SKILL.md", UNIT.format(v="1", u="2026-09-01", req="  requires: \"slack\"\n", body=body))
             r.write("skills/demo/run.py", "try:\n    x = 1\nexcept Exception: pass\ntry:\n    y = 2\nexcept:\n    y = 0\n")
             r.write("docs/REVIEW.md", "# Rules v2 — the PR tries to rewrite them\n")
             r.commit("pr")
             ev = r.ev()
             self.assertEqual(ev["tier0"], [])
             u = ev["units"][0]
-            self.assertEqual((u["name"], u["status"], u["requires_before"], u["requires_after"], u["version"]), ("demo", "changed", [], ["slack"], [1, 2]))
+            self.assertEqual((u["name"], u["status"], u["requires_before"], u["requires_after"], u["version"]), ("demo", "changed", [], ["slack"], [1, 1]))
             self.assertIn(("skills/demo/SKILL.md", "2>/dev/null"), {(s["path"], s["match"]) for s in ev["swallowed"]})
             self.assertEqual(sorted(s["match"] for s in ev["swallowed"] if s["path"].endswith("run.py")), ["except Exception: pass", "except:"])
             vocab = {(v["word"], v["system"]) for v in ev["vocabulary"]}
@@ -286,17 +382,17 @@ class Evidence(unittest.TestCase):
             rules, source = evidence.rules_from_base("main", r.root)
             self.assertEqual((rules, source), ("# Rules v1\n", "main:docs/REVIEW.md"))  # the base's copy, not the PR's
             text = evidence.render(ev, source)
-            self.assertIn("| `demo` | changed | — | slack | 1 → 2 |", text)
+            self.assertIn("| `demo` | changed | — | slack | 1 → 1 |", text)
             self.assertIn("PASSED", text)
             self.assertIn("says `Jira` (capability `jira` not in requires)", text)
 
     def test_tier0_failure_is_shown_as_decided(self):
         with tempfile.TemporaryDirectory() as tmp:
             r = Repo(tmp)
-            r.write("skills/demo/SKILL.md", UNIT.format(v="1", u="2026-09-01", req="", body="2. more\n"))
-            r.commit("no bump")
+            r.write("skills/demo/SKILL.md", UNIT.format(v="2", u="2026-09-01", req="", body="2. more\n"))
+            r.commit("a PR bumps the version")
             ev = r.ev()
-            self.assertEqual(len(ev["tier0"]), 1)  # the version bump; no CHANGELOG line is required
+            self.assertEqual(len(ev["tier0"]), 1)  # the changed version line; no CHANGELOG line is required
             self.assertIn("**FAILED** — the PR is red until these are fixed; do not repeat them as findings", evidence.render(ev, "x"))
 
     def test_cli_writes_evidence_and_rules(self):
@@ -340,10 +436,11 @@ class UpdatedInUtc(unittest.TestCase):
         today = datetime.now(timezone.utc).date()
         with tempfile.TemporaryDirectory() as tmp:
             r = Repo(tmp)
-            r.write("skills/demo/SKILL.md", UNIT.format(v="2", u=(today + timedelta(days=1)).isoformat(), req="", body=""))
+            new = lambda d: UNIT.format(v="1", u=d.isoformat(), req="", body="").replace("name: demo", "name: newbie")  # noqa: E731
+            r.write("skills/newbie/SKILL.md", new(today + timedelta(days=1)))
             r.commit("a UTC+14 author's today")
             self.assertEqual(r.gate(), [])
-            r.write("skills/demo/SKILL.md", UNIT.format(v="2", u=(today + timedelta(days=2)).isoformat(), req="", body=""))
+            r.write("skills/newbie/SKILL.md", new(today + timedelta(days=2)))
             r.commit("really in the future")
             self.assertTrue(any("in the future" in f for f in r.gate()))
 
