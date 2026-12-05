@@ -28,6 +28,13 @@ def row(name, status="modified", changes=2, previous=None):
     return r
 
 
+# The shared stub gh answers neither the compare call nor the diff read, so each fetch retried both after fetch-context.sh's
+# `sleep 2`. A no-op `sleep` first on the test's PATH keeps every call and its retry, without the wait (as test_pr_review_voice).
+def no_wait(bin_dir: Path) -> None:
+    (bin_dir / "sleep").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "sleep").chmod(0o755)
+
+
 def moved_head(sha=NEW_HEAD):
     pr = json.loads(base_tests.PR_JSON)
     pr["head"]["sha"] = sha
@@ -40,6 +47,7 @@ class FreshBundle(unittest.TestCase):
         self.h = base_tests.FetchContextStub("run_fetch")   # the fixture of test_pr_review_scripts, none of its cases
         self.h.setUp()
         self.addCleanup(shutil.rmtree, self.h.tmp, True)
+        no_wait(self.h.tmp / "bin")
         self.run_fetch = self.h.run_fetch
         gh = self.h.tmp / "bin" / "gh"
         text = gh.read_text()
@@ -161,6 +169,7 @@ class FreshBundle(unittest.TestCase):
         self.assertTrue((out / "bundle.json").exists())
         for c in self.h.counters.glob("*"):
             c.unlink()   # the blob fetch of the first run must not count as the second run's
+        (self.h.tmp / "bin" / "sleep").unlink()   # this test needs the stub gh's real 30 s sleep, to stop it mid-build
         env = self.fetch_env([row("a.py")], {"STUB_PR_JSON": moved_head(), "STUB_SLEEP": "30"})
         proc = subprocess.Popen(["bash", str(base_tests.FETCH), base_tests.REPO, base_tests.PR, "--out", str(out)], env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
