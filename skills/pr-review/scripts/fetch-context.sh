@@ -434,7 +434,7 @@ if [ "$bundle" = 1 ]; then
     # (the file's name or, for a rename, its previous name). Every other case keeps the bullet: no tag, a tag that cannot be read
     # (no closing bracket, an empty list or item, a glob character outside A-Za-z0-9_.*?+@~/-, a leading slash, a `.` or `..`
     # segment, two tags, a tag inside a backtick span), a bullet inside a code fence or whose block holds or is followed by a fence
-    # line (dropping it could unbalance the fence), a file list that is not complete (coverage.files_complete is not true), an
+    # line or by an indented paragraph after a blank line (dropping it could unbalance the fence), a file list that is not complete (coverage.files_complete is not true), an
     # unreadable files.json, a filter that failed. Fence lines are never dropped, so the output's fences stay as balanced as the
     # input's. A KB with no `[paths:` text at all is never touched: its kb-traps.md is byte-identical to what it was before the tag.
     # The outcome goes to manifest.json `traps` ({filter: "applied" | "skipped (<why>)", dropped: n}) and one summary line.
@@ -529,7 +529,9 @@ while i < n:
         while k < n and not lines[k].strip():
             k += 1
         near_fence = k < n and fence(lines[k]) is not None  # a fence right after the bullet may belong to it: keep, unjudged
-        g = globs(ln) if not why and not near_fence else None
+        # an indented paragraph after a blank line is its continuation: dropping the first line would leave it behind
+        cont = k > j and k < n and lines[k][:1].isspace()
+        g = globs(ln) if not why and not near_fence and not cont else None
         if g is not None and not any(r.fullmatch(x) for r in g for x in files):
             dropped += 1
         else:

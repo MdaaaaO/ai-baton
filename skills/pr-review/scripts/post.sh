@@ -195,8 +195,10 @@ flush(){ # flush EVENT N-INLINE LINK -> sets kb_added; unwritten[] holds what di
   # backtick, a fence, a table row, a trailing backslash, two marks, a line not unique in the file) is left alone and counted.
   # A mark already naming this PR and date is not written again (a second flush changes nothing). Nothing is moved or
   # deleted here: the archive rule is a step a person runs (reference/kb-writeback.md).
+  # Shadow mode sends nothing, so it writes no mark either: a shadow hit must not keep a trap out of the archive (the kb_flush row still counts it).
   marked=0; unmarked=0
-  if [ -f "$f" ] && marks=$(python3 -I -c '
+  if [ "${ev#shadow}" != "$ev" ]; then :
+  elif [ -f "$f" ] && marks=$(python3 -I -c '
 import json, re, sys
 kbp, tp, pr, day = sys.argv[1:5]
 text = open(kbp, encoding="utf-8").read()
@@ -261,7 +263,8 @@ print(json.dumps({"edits": edits, "unmarked": unmarked}))
   printf '%s\n' "$row" | bash "$APPEND" "${PR_REVIEW_HOME:-$CONTEXT/state/pr-review}/ledger.jsonl" >>"$ctx/post.log" 2>&1 || unwritten+=("ledger row (ledger-append.sh refused it; append it once the ledger is writable): $row")
   marks_note=""
   if [ "${hits:-0}" != 0 ] || [ "$unmarked" != 0 ]; then
-    marks_note=" - last hit +$marked"; [ "$unmarked" = 0 ] || marks_note+=", $unmarked hit(s) not marked (no single bullet named, or its line left alone)"
+    marks_note=" - last hit +$marked"; [ "${ev#shadow}" = "$ev" ] || marks_note+=" (shadow: no mark written)"
+    [ "$unmarked" = 0 ] || marks_note+=", $unmarked hit(s) not marked (no single bullet named, or its line left alone)"
   fi
   week=$(date -u +%G-W%V); sdoc="self-assessment/inbox/$week--pr-reviews"; sf="$CONTEXT/$sdoc.md"
   line="- $(date -u +%F) — [$repo#$pr]($link) by $author: $ev, $n inline, $(jq -r '[group_by(.sev)[] | "\(length) \(.[0].sev)"] | join(", ") | if . == "" then "no findings" else . end' "$ctx/triage.json")"

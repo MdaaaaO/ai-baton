@@ -154,6 +154,27 @@ class TrapPaths(unittest.TestCase):
         self.assertEqual(rec, {"filter": "applied", "dropped": 1})
         self.assertTrue(t.index("**y**") > t.index("select 1\n```\n"), "y is outside the closed fence")
 
+    def test_a_bullet_right_after_a_closing_fence_is_judged_like_any_other(self):
+        kb = ("## Repo-specific traps\n\n```\ncode\n```\n- **after** — text [paths: a/**]\n"
+              "- **kept** — untagged\n\n```\nmore\n```\n\n- **after blank** — text [paths: a/**]\n")
+        t, rec, _ = self.fetch(kb, ["b/x.py"])
+        self.assertNotIn("**after**", t)
+        self.assertNotIn("**after blank**", t)
+        self.assertIn("**kept**", t)
+        self.assertEqual(len([ln for ln in t.splitlines() if ln.startswith("```")]), 4, t)
+        self.assertEqual(rec, {"filter": "applied", "dropped": 2})
+
+    def test_a_bullet_with_a_continuation_paragraph_after_a_blank_line_is_kept(self):
+        kb = ("## Repo-specific traps\n\n"
+              "- **one para** — text [paths: a/**]\n\n  indented paragraph of it\n"
+              "- **two paras** — text [paths: a/**]\n\n  first paragraph\n\n    second paragraph\n"
+              "- **dropped** — text [paths: a/**]\n\n## Other traps\n")
+        t, rec, _ = self.fetch(kb, ["b/x.py"])
+        for want in ("**one para**", "  indented paragraph of it", "**two paras**", "  first paragraph", "    second paragraph"):
+            self.assertIn(want, t)
+        self.assertNotIn("**dropped**", t)
+        self.assertEqual(rec, {"filter": "applied", "dropped": 1})
+
     def test_a_head_move_also_removes_the_auto_runners_trivial_and_auto_json(self):
         r, out = self.h.run_fetch(files("a.txt"))
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -380,6 +401,19 @@ class LastHitMarks(P.PostBase):
             f"--new - **cache key** — includes the head. {mark} then more"])
         row = self.ledger()[-1]
         self.assertEqual((row["status"], row["traps_hit"]), ("kb_flush", 6))
+
+    def test_a_shadow_run_writes_no_mark_and_a_live_run_does(self):
+        kbf = self.root / "pr-reviews" / "widgets.md"
+        before = kbf.read_text()
+        self.config(mode="shadow")
+        r = self.post()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(kbf.read_text(), before)
+        self.assertEqual(self.replaces(), [])
+        self.assertIn("last hit +0 (shadow: no mark written)", self.one_line(r))
+        row = self.ledger()[-1]
+        self.assertEqual((row["status"], row["traps_hit"], row["event"]), ("kb_flush", 6, "shadow COMMENT"))
+        self.assertEqual(self.ledger()[-2]["status"], "shadow_comment")
 
     def test_a_mark_that_cannot_be_written_is_exit_12_with_the_line_printed(self):
         (self.tmp / "bin" / "ctx").write_text('#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$STUB_CTX_LOG"\n'
