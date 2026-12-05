@@ -26,11 +26,13 @@
 # where the brief goes straight to the session that shows it. `--mark-only --run` marks a run's `printed.json`
 # when the run has one, else the shown rows of its `queue.json` (`pr-scan-monitor.sh` runs it after its wake line).
 # `--pr owner/name#n` (repeatable; the re-review watch) narrows the sweep to the named PRs: after the union step only those keys stay,
-# and a named key the union lacks is added as a `sweep` row (the stale freshness check is skipped for it; the bot rule, the open, own and
-# draft checks and the ledger's terminal-head drop still apply). A `--pr` run is a read of those PRs only: both unattended paths (A and C)
+# and a named key the union lacks is added as a `sweep` row (the stale freshness check is skipped for it; the bot rule (`github.bots`, and
+# a pull author of type Bot), the open, own and draft checks and the ledger's terminal-head drop still apply; its key is then taken from the
+# pull's `base.repo.full_name`, so a key typed in another case reads and writes the canonical ledger rows; a repo that cannot be read is a
+# counted error, exit 1, never a row). The repo may lie outside `sweep_repos`: the direct and team searches cover the whole org. A `--pr` run is a read of those PRs only: both unattended paths (A and C)
 # are closed (`single-PR run`, a slot count over rows it did not read is unreadable), it keeps every other entry of the enrichment cache
 # (the prune reads the unfiltered union), writes no cache entry for a row the union lacked, and does not repoint `latest`. A key that is not
-# `owner/name#n`, or whose owner is not `github.org`, is a usage error (exit 2). The kind, section and label of the named row are the
+# `owner/name#n` (a name starts with a letter or digit), or whose owner is not `github.org`, is a usage error (exit 2). The header counters of a `--pr` run count only the named PRs. The kind, section and label of the named row are the
 # ones a full sweep gives it; only the two unattended gates differ.
 # Enrichment cache (#786): a candidate's fetched inputs (pull, reviews, threads, the trivial-check result) are kept in
 # `$PR_REVIEW_HOME/enrich-cache.json` (per workspace, beside `.scan.lock`, which the sweep holds while it writes), keyed by
@@ -103,7 +105,7 @@ while [ $# -gt 0 ]; do case $1 in
   --mark-only) MARK_ONLY=1; shift;; --run) MARK_RUN=$2; shift 2;; --quiet) QUIET=1; shift;; --no-cache) NO_CACHE=1; shift;;
   --brief) BRIEF=1; QUIET=1; shift;; --mark) MARK=1; shift;;
   --pr) [ $# -ge 2 ] || { echo "pr-scan: --pr needs a value (owner/name#n)" >&2; exit 2; }
-    [[ $2 =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$ ]] || { echo "pr-scan: --pr needs owner/name#n, got '$2'" >&2; exit 2; }
+    [[ $2 =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*#[1-9][0-9]{0,8}$ ]] || { echo "pr-scan: --pr needs owner/name#n, got '$2'" >&2; exit 2; }
     PR_KEYS+=("$2"); shift 2;;
   *) echo "usage: pr-scan.sh [--days N] [--limit N] [--repo o/r]... [--pr o/r#n]... [--quiet] [--no-cache] [--brief [--mark]] | pr-scan.sh --mark-only --run <dir>" >&2; exit 2;; esac; done
 [ ${#REPO_OVERRIDE[@]} -gt 0 ] && REPOS=("${REPO_OVERRIDE[@]}")
@@ -267,6 +269,7 @@ if [ "${#PR_KEYS[@]}" -gt 0 ]; then
     || { FAILS=$((FAILS+1)); echo "FAIL union: jq could not apply --pr; the queue is incomplete, not empty" >> "$ERR"; : > "$OUT/union.jsonl"; }
 fi
 total=$(wc -l < "$OUT/union.jsonl")
+[ "${#PR_KEYS[@]}" -gt 0 ] && { pre_stale=0; pre_bot=0; pre_done=0; }   # the sweep's drops are not the named PRs'
 
 # review claims (#784): `session_claims.py list` reads the live `sessions/*/prs.tsv` claims (an `author` or `review` row of an
 # active session with a heartbeat 0 to 12 h old; the caller's own claim never counts). A claim takes the claimed row off the
@@ -325,6 +328,14 @@ while IFS= read -r row; do
   author=$(jq -r .user.login <<<"$pr"); draft=$(jq -r .draft <<<"$pr"); upd=$(jq -r .updated_at <<<"$pr"); state=$(jq -r .state <<<"$pr")
   [ "$author" = "$ME" ] && continue
   [ "$state" = "open" ] || { dropped_done=$((dropped_done+1)); continue; }
+  if [ "$pr_only" = true ]; then
+    # a key only `--pr` names: the canonical repo comes from the pull, before any ledger, cache or claim read and before anything is written
+    canon=$(jq -r '.base.repo.full_name // empty' <<<"$pr")
+    [[ $canon =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { dropped_fail=$((dropped_fail+1)); FAILS=$((FAILS+1)); echo "FAIL pull $key: no base.repo.full_name in the pull" >> "$ERR"; continue; }
+    repo=$canon; key="$canon#$num"
+    # the pre-filter's bot rule: a pull author of type Bot is dropped as `gh pr list`'s is_bot is
+    [ "$(jq -r '.user.type // ""' <<<"$pr")" = Bot ] && { dropped_bot=$((dropped_bot+1)); continue; }
+  fi
   [ "$draft" = "true" ] && { dropped_draft=$((dropped_draft+1)); continue; }
   # freshness applies to swept PRs only — a direct or team request is a request, however old the PR is
   # (a `--pr` run skips it: the person named the PR)

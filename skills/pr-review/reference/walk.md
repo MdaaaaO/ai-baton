@@ -97,6 +97,12 @@ in the body only on an interactive APPROVE under thread resolution, `review-writ
 - On the answer, write `$CTX/walk.json`: `{"event": "<the chosen event>", "body_draft": "<the body as shown>",
   "ff_redirects": [{"n": <n>, "to": "<ask the author | open a ticket | …>"}]}` (its three keys; `ff_redirects` is `[]` when
   nothing was redirected). With `triage.json` it is all a resumed session needs to post.
+- **Re-review watch** — after the post (step 6) and the flush, when the event was COMMENT or REQUEST_CHANGES and at least one finding was posted, ask once: "Watch this PR for a re-review?" Never after a clean APPROVE. On yes, arm
+  `Monitor({command: "bash $BATON/skills/pr-scan/pr-scan-monitor.sh --every 1800 --pr <owner/repo>#<n>", timeout_ms: 1800000})` and re-arm the identical call on each expiry while the PR is open
+  (`$BATON/bin/kgh pr view <n> --repo <owner/repo> --json state`) and no APPROVE of ours stands. The watch only reports and posts and approves nothing itself: one `PR QUEUE` line for a new head or an author reply
+  (also `PR SCAN ERRORS` / `PR SCAN FAILED` lines). A row the watch announced counts as seen in the queue (the loop marks it, as a full tick does). On a `PR QUEUE` line run this skill on the PR in `follow_up` mode.
+  The watch ends when the PR merges or closes, a clean APPROVE lands, or the person says stop. When `.scan-monitor.lock` is held (`another pr-scan-monitor.sh already watches`, exit 3), say so in one line and arm nothing;
+  if that loop is this session's own watch, re-arm it once with every watched `--pr` key instead.
 - `--post` (or "review and post") skips 5b/5c **only** for a COMMENT with no STOP finding; the overview is still
   printed. It records the decisions the walk would have: `post` for a finding with a `path` and `line`, `body` for one
   without (the runner's draft body already carries its text), and `walk.json` with `COMMENT` and
