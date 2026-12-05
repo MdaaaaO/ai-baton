@@ -35,6 +35,8 @@
 # (a path test only: a repo with `models/` at its root is not covered; the runner still judges BI tables and reshaping SQL).
 # Readers of the two additions: agents/review-runner.md (repo-rules/, skipped.tsv rows, modelling) and the tests (test_pr_review_repo_rules.py, test_pr_review_bundle_contract.py);
 # trivial-check.py, auto-runner, row-state.py and pr-scan.sh read neither.
+# voice.md: with config.json voice_file set (a path from the workspace root), the first 30 lines (at most 8192 bytes) of that file, for agents/review-runner.md step 6 (the
+# only reader; auto-runner does not draft inline text) and removed by post.sh with the rest of the bundle. Unset: no file. A bad or unreadable path: one line in errors.txt, exit 0, no file.
 # Prints the manifest summary; the SKILL tells the model what to do with it.
 set -uo pipefail
 FILES_CAP=3000   # the files API lists at most this many files: a list this long may be cut, so never complete
@@ -111,11 +113,80 @@ head=$(jq -r .head.sha "$out/pr.json"); base=$(jq -r .base.sha "$out/pr.json"); 
 # a runner sheet written for another head (or for an unknown one: no manifest) is stale — remove it, so the
 # approve_on_clean gate (submit-review.sh) can never read an old clean sheet as this head's
 if [ "$prev_head" != "$head" ]; then
-  stale=$(cd "$out" && ls triage.json sheet.json traps.json ff.json impact.json 2>/dev/null | tr '\n' ' ')
+  # post.log is NOT in the list: it is the record post.sh's exit 15 sends a person to read (post.sh header); a head move appends one separator line to it
+  HEADFILES="request.draft.json walk.json kb.json request.json request.json.tmp"
+  stale=$(cd "$out" && ls triage.json sheet.json traps.json ff.json impact.json $HEADFILES 2>/dev/null | tr '\n' ' ')
   # the bundle belongs to a head too: a bundle.json is the mark of a COMPLETE bundle, so it goes first
   rm -f "$out/bundle.json" "$out/bundle.json.tmp"; rm -rf "$out/head" "$out/base" "$out/diffs" "$out/repo-rules"
-  [ -z "$stale" ] || { (cd "$out" && rm -f triage.json sheet.json traps.json ff.json impact.json); echo "note: head ${prev_head:0:9} -> ${head:0:9}: removed the stale runner sheet (${stale% })" >&2; }
+  [ -z "$stale" ] || { (cd "$out" && rm -f triage.json sheet.json traps.json ff.json impact.json $HEADFILES); echo "note: head ${prev_head:0:9} -> ${head:0:9}: removed the stale runner sheet (${stale% })" >&2; }
+  [ ! -f "$out/post.log" ] || [ -L "$out/post.log" ] || printf -- '-- head %s -> %s, fetch %s\n' "${prev_head:0:7}" "${head:0:7}" "$(date +%F)" >> "$out/post.log"
 fi
+# voice.md: the workspace's own wording rule, the first 30 lines (and at most 8192 bytes, cut at a whole line, never inside a UTF-8 character)
+# of config.json voice_file (a path from the workspace root), for the runner to read before it writes a `comment`. Removed on every fetch (so
+# unsetting the key leaves no file), written only when the key is set (null or absent: unset; "" and false are bad values). A bad value (not a string,
+# empty, absolute, a `..` part, outside the workspace, inside a repo checkout or under .worktrees/, not a readable file) is one line in errors.txt
+# (and on stderr), no voice.md, and the exit stays 0: a review that needs no wording is never refused, and nothing unattended rests on this file.
+rm -f "$out/voice.md" "$out/voice.md.tmp"
+VF=$(jq -r 'if has("voice_file") and .voice_file != null then (if (.voice_file | type) == "string" then "s:" + .voice_file else "b:" end) else "u:" end' "$ROOT/config.json" 2>/dev/null) || VF="b:"
+vlog(){ echo "voice_file: $*" >> "$ERR"; echo "note: voice_file: $*" >&2; }
+case $VF in
+  u:) ;;
+  s:*)
+    vp=${VF#s:}; ws=$(dirname "$CTX"); vj=$(jq -cn --arg v "$vp" '$v')
+    vf_why=""
+    if [ -z "$vp" ]; then vf_why="must not be empty"
+    else case "/$vp/" in /\/*|*/../*) vf_why="must be a path from the workspace root, not absolute and with no .. part";; esac; fi
+    if [ -z "$vf_why" ]; then
+      rp(){ python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$1" 2>/dev/null; }
+      vreal=$(rp "$ws/$vp"); wreal=$(rp "$ws")
+      case "$vreal/" in "$wreal"/?*) ;; *) vf_why="resolves outside the workspace";; esac
+    fi
+    if [ -z "$vf_why" ]; then
+      case "$vreal" in "$wreal"/.worktrees/*) vf_why="is under .worktrees/ (keep it outside any repo checkout)";; esac
+    fi
+    if [ -z "$vf_why" ]; then
+      # a checkout can sit on a PR's branch and the wording file is text the runner follows: only the workspace root's own repo (if any) or the context store's own repo (its top level is the real path of $CTX) may hold it
+      gtop=$(git -C "$(dirname "$vreal")" rev-parse --show-toplevel 2>/dev/null) && [ -n "$gtop" ] && gtop=$(rp "$gtop")
+      if [ -n "${gtop:-}" ] && [ "$gtop" != "$wreal" ] && [ "$gtop" != "$(rp "$CTX")" ]; then vf_why="is inside a repo checkout (keep it outside any repo checkout, or inside the context store)"; fi
+    fi
+    if [ -z "$vf_why" ] && ! { [ -f "$vreal" ] && [ -r "$vreal" ]; }; then vf_why="is not a readable file"; fi
+    if [ -n "$vf_why" ]; then vlog "config.json voice_file ($vj) $vf_why: no voice.md"
+    else
+      vcut=$(python3 -I -c '
+import sys
+N, CAP = 30, 8192
+src, dst = sys.argv[1], sys.argv[2]
+out, n, cut = b"", 0, False
+with open(src, "rb") as f:
+    while n < N:
+        ln = f.readline(CAP + 1)
+        if not ln:
+            break
+        if len(out) + len(ln) > CAP:
+            cut = True
+            if not out:  # one first line over the cap: cut it, but not inside a UTF-8 character
+                b = ln[:CAP]
+                i = len(b)
+                while i > 0 and len(b) - i < 4 and b[i - 1] & 0xC0 == 0x80:
+                    i -= 1
+                if i > 0 and b[i - 1] >= 0xC0:
+                    need = 2 if b[i - 1] < 0xE0 else 3 if b[i - 1] < 0xF0 else 4
+                    if len(b) - (i - 1) < need:
+                        b = b[: i - 1]
+                out = b
+            break
+        out += ln
+        n += 1
+    else:
+        cut = bool(f.read(1))
+open(dst, "wb").write(out)
+print("cut" if cut else "")
+' "$vreal" "$out/voice.md.tmp" 2>/dev/null) && mv "$out/voice.md.tmp" "$out/voice.md" \
+        || { rm -f "$out/voice.md.tmp" "$out/voice.md"; vlog "config.json voice_file ($vj) could not be read: no voice.md"; vcut=""; }
+      [ "$vcut" != cut ] || vlog "config.json voice_file ($vj) truncated to 30 lines / 8192 bytes"
+    fi;;
+  *) vlog "config.json voice_file ($(jq -c .voice_file "$ROOT/config.json" 2>/dev/null)) must be a string, a path from the workspace root: no voice.md";;
+esac
 pages "repos/$repo/pulls/$pr/files?per_page=100" > "$out/files.json" || fail "cannot fetch the file list"
 get "repos/$repo/pulls/$pr" -H 'Accept: application/vnd.github.diff' > "$out/diff.patch" || { echo "diff fetch failed (huge PR?) — per-file patches in files.json/diffs/ still apply" >> "$ERR"; : > "$out/diff.patch"; }
 pages "repos/$repo/pulls/$pr/reviews?per_page=100" > "$out/reviews.json" || fail "cannot fetch reviews — mode would be wrong"

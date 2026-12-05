@@ -45,7 +45,7 @@ The runner works from the **bundle** `fetch-context.sh` writes (`head/`, `base/`
 shows it did (many `gh`/`git` calls in its transcript, or `NEEDS fetch failed`), that is a bundle gap to
 fix in the script, not a prompt to repeat. A file left out on purpose is a line in `skipped.tsv` (`size: <n> bytes` over
 `bundle_blob_max_kb`, `size: ~<n>KB` over the older line-count cap `bundle_max_kb`, `glob:` from `bundle_skip_globs`, `cap:`, `fetch-failed:`, `no-patch:`): its diff is still in `diffs/` and
-`diff.patch` (a file whose `bundle.json` `diff` is null has none: `coverage.unreadable` names it, whatever its row says), and `files.json` carries no `patch` field. A `repo-rules/<file>` row is no touched file: it is the repo's rule file, read at the baseline ref (`review-runner.md` step 2).
+`diff.patch` (a file whose `bundle.json` `diff` is null has none: `coverage.unreadable` names it, whatever its row says), and `files.json` carries no `patch` field. A `repo-rules/<file>` row is no touched file: it is the repo's rule file, read at the baseline ref (`review-runner.md` step 2). `voice.md` (config.json `voice_file`, 30 lines and 8192 bytes at most) is the workspace's wording rule, read only by `review-runner.md` step 6; absent when the key is unset.
 
 ## Prompt template
 
