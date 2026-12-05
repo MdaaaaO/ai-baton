@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pr-scan.sh [--days N] [--limit N] [--repo owner/name]... [--quiet] [--no-cache] [--brief [--mark]]
+# pr-scan.sh [--days N] [--limit N] [--repo owner/name]... [--pr owner/name#n]... [--quiet] [--no-cache] [--brief [--mark]]
 # pr-scan.sh --mark-only --run <dir>
 # --limit N caps how many candidates get enriched (up to 3 per-candidate gh calls below; a cache hit makes fewer but takes a slot), not how many
 # rows are shown or counted new — `max_rows` in config.json trims the table itself.
@@ -25,6 +25,13 @@
 # --mark` then marks exactly those printed rows itself and drops the MARK trailer: the default `/pr-scan` call,
 # where the brief goes straight to the session that shows it. `--mark-only --run` marks a run's `printed.json`
 # when the run has one, else the shown rows of its `queue.json` (`pr-scan-monitor.sh` runs it after its wake line).
+# `--pr owner/name#n` (repeatable; #862, the re-review watch) narrows the sweep to the named PRs: after the union step only those keys stay,
+# and a named key the union lacks is added as a `sweep` row (the stale freshness check is skipped for it; the bot rule, the open, own and
+# draft checks and the ledger's terminal-head drop still apply). A `--pr` run is a read of those PRs only: both unattended paths (A and C)
+# are closed (`single-PR run`, a slot count over rows it did not read is unreadable), it keeps every other entry of the enrichment cache
+# (the prune reads the unfiltered union), writes no cache entry for a row the union lacked, and does not repoint `latest`. A key that is not
+# `owner/name#n`, or whose owner is not `github.org`, is a usage error (exit 2). The kind, section and label of the named row are the
+# ones a full sweep gives it; only the two unattended gates differ.
 # Enrichment cache (#786): a candidate's fetched inputs (pull, reviews, threads, the trivial-check result) are kept in
 # `$PR_REVIEW_HOME/enrich-cache.json` (per workspace, beside `.scan.lock`, which the sweep holds while it writes), keyed by
 # `repo#n` + the `updatedAt` the list/search call gave. While that `updatedAt` is unchanged a hit reuses them: no pull call,
@@ -90,14 +97,18 @@ ROW_STATE=$(dirname "$0")/row-state.py
 eval "$(python3 "$KIT/context-db/bin/kit_profile.py" gh-env)"  # github.sandbox_token_prefix, if any
 REPOS=()
 while IFS= read -r _repo; do REPOS+=("$_repo"); done < <(jq -r '.sweep_repos[]' "$CFG")  # a loop, not a bash-4-only array builtin — macOS ships bash 3.2
-MARK_ONLY=0; NO_CACHE=0; QUIET=0; MARK_RUN=""; REPO_OVERRIDE=(); BRIEF=0; MARK=0
+MARK_ONLY=0; NO_CACHE=0; QUIET=0; MARK_RUN=""; REPO_OVERRIDE=(); BRIEF=0; MARK=0; PR_KEYS=()
 while [ $# -gt 0 ]; do case $1 in
   --days) DAYS=$2; shift 2;; --limit) CAP=$2; shift 2;; --repo) REPO_OVERRIDE+=("$2"); shift 2;;
   --mark-only) MARK_ONLY=1; shift;; --run) MARK_RUN=$2; shift 2;; --quiet) QUIET=1; shift;; --no-cache) NO_CACHE=1; shift;;
   --brief) BRIEF=1; QUIET=1; shift;; --mark) MARK=1; shift;;
-  *) echo "usage: pr-scan.sh [--days N] [--limit N] [--repo o/r]... [--quiet] [--no-cache] [--brief [--mark]] | pr-scan.sh --mark-only --run <dir>" >&2; exit 2;; esac; done
+  --pr) [ $# -ge 2 ] || { echo "pr-scan: --pr needs a value (owner/name#n)" >&2; exit 2; }
+    [[ $2 =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$ ]] || { echo "pr-scan: --pr needs owner/name#n, got '$2'" >&2; exit 2; }
+    PR_KEYS+=("$2"); shift 2;;
+  *) echo "usage: pr-scan.sh [--days N] [--limit N] [--repo o/r]... [--pr o/r#n]... [--quiet] [--no-cache] [--brief [--mark]] | pr-scan.sh --mark-only --run <dir>" >&2; exit 2;; esac; done
 [ ${#REPO_OVERRIDE[@]} -gt 0 ] && REPOS=("${REPO_OVERRIDE[@]}")
 [ "$MARK" = 1 ] && [ "$BRIEF" = 0 ] && { echo "pr-scan: --mark only goes with --brief (it marks the rows the brief printed)" >&2; exit 2; }
+[ "${#PR_KEYS[@]}" -gt 0 ] && [ "$MARK_ONLY" = 1 ] && { echo "pr-scan: --pr narrows a sweep; --mark-only never sweeps — pick one" >&2; exit 2; }
 [ "$BRIEF" = 1 ] && [ "$MARK_ONLY" = 1 ] && { echo "pr-scan: --brief sweeps; --mark-only never does — pick one" >&2; exit 2; }
 
 # mark_run <dir> — append `surfaced` ledger rows for the run's unsurfaced printed rows: `printed.json` when the
@@ -157,13 +168,19 @@ fi
 FACTS=$(python3 "$KIT/context-db/bin/kit_profile.py" review-facts --need login,owner) \
   || { echo "pr-scan: a GitHub fact is missing (the kit_profile line above names where to set it) — not sweeping" >&2; exit 2; }
 ME=$(jq -r .login <<<"$FACTS"); OWNER=$(jq -r .owner <<<"$FACTS"); BOTS=$(jq -c .bots <<<"$FACTS")
+# a `--pr` key of another owner is no PR of this queue: a usage error, never an empty success
+for _k in ${PR_KEYS[@]+"${PR_KEYS[@]}"}; do
+  [ "$(tr '[:upper:]' '[:lower:]' <<<"${_k%%/*}")" = "$(tr '[:upper:]' '[:lower:]' <<<"$OWNER")" ] \
+    || { echo "pr-scan: --pr $_k is not in the configured GitHub org ($OWNER)" >&2; exit 2; }
+done
 
 # one scan at a time, taken before the retention sweep and the `latest` repoint: a second sweep would repeat the
 # gh calls and race the first for `latest` (the ledger is written only by --mark-only, under ledger-append.sh's
 # own lock); with_lock falls back to an atomic mkdir where this host has no flock (macOS without coreutils)
 with_lock "$ROOT/.scan.lock" || { echo "error: another pr-scan holds $ROOT/.scan.lock — not starting a second sweep" >&2; [ "$BRIEF" = 1 ] && echo NO-OP; exit 3; }
 find "$BASE_OUT" -mindepth 1 -maxdepth 1 -type d -name 'run.*' -mtime +7 -exec rm -rf {} + 2>/dev/null
-OUT=$(mktemp -d "$BASE_OUT/run.$(date -u +%Y%m%dT%H%M%SZ).XXXX"); ln -sfn "$OUT" "$BASE_OUT/latest"
+OUT=$(mktemp -d "$BASE_OUT/run.$(date -u +%Y%m%dT%H%M%SZ).XXXX")
+[ "${#PR_KEYS[@]}" -gt 0 ] || ln -sfn "$OUT" "$BASE_OUT/latest"   # a `--pr` run is no sweep of the queue: `latest` stays on the last full one
 ERR=$OUT/errors.txt; : > "$ERR"; : > "$ERR.raw"
 # epoch arithmetic + epoch_to_iso, not `date -d "-N days"` (GNU-only — BSD `date` has no `-d`)
 since=$(epoch_to_iso "$(( $(date -u +%s) - DAYS * 86400 ))")
@@ -239,6 +256,16 @@ cat "$OUT/direct.jsonl" "$OUT/team.jsonl" "$OUT/sweep.jsonl" | jq -sc --slurpfil
              (if .src=="sweep" then (.updated|explode|map(-.)) else (.updated|explode) end)])
   | map(del(._fs)) | .[]' > "$OUT/union.jsonl" \
   || { FAILS=$((FAILS+1)); echo "FAIL union: jq could not order the requests; the queue is incomplete, not empty" >> "$ERR"; : > "$OUT/union.jsonl"; }
+# --pr: keep the named keys; the cache write below still prunes against the unfiltered union (union.all.jsonl)
+UNION_ALL=$OUT/union.jsonl
+if [ "${#PR_KEYS[@]}" -gt 0 ]; then
+  mv "$OUT/union.jsonl" "$OUT/union.all.jsonl"; UNION_ALL=$OUT/union.all.jsonl
+  WANT=$(printf '%s\n' "${PR_KEYS[@]}" | jq -R . | jq -sc 'unique_by(ascii_downcase)')
+  jq -sc --argjson w "$WANT" '(. as $u | ($w | map(ascii_downcase)) as $wl | [$u[] | select((.key|ascii_downcase) as $k | $wl | index($k))]) as $have
+    | $have + [$w[] | select((ascii_downcase) as $k | ($have | map(.key|ascii_downcase) | index($k)) | not)
+        | {key: ., src: "sweep", updated: "", author: "", bot: false, pr_only: true}] | .[]' "$OUT/union.all.jsonl" > "$OUT/union.jsonl" \
+    || { FAILS=$((FAILS+1)); echo "FAIL union: jq could not apply --pr; the queue is incomplete, not empty" >> "$ERR"; : > "$OUT/union.jsonl"; }
+fi
 total=$(wc -l < "$OUT/union.jsonl")
 
 # review claims (#784): `session_claims.py list` reads the live `sessions/*/prs.tsv` claims (an `author` or `review` row of an
@@ -275,7 +302,7 @@ cache_hits=0
 while IFS= read -r row; do
   key=$(jq -r .key <<<"$row"); src=$(jq -r .src <<<"$row"); repo=${key%#*}; num=${key##*#}
   [ "$n" -ge "$CAP" ] && { dropped_cap=$((dropped_cap+1)); continue; }
-  rowupd=$(jq -r .updated <<<"$row")
+  rowupd=$(jq -r .updated <<<"$row"); pr_only=$(jq -r '.pr_only // false' <<<"$row")
   hit=$(jq -c --arg k "$key" --arg u "$rowupd" '.entries[$k] // empty | select(.updated==$u and .complete==true)' "$OUT/cache.json")
   # a refused bot row: the pull and a gate result that is a refusal and nothing else (or no result, where the gate
   # did not apply); never a full hit, so a row it does not drop fetches its reviews and threads afresh. The reader
@@ -300,7 +327,8 @@ while IFS= read -r row; do
   [ "$state" = "open" ] || { dropped_done=$((dropped_done+1)); continue; }
   [ "$draft" = "true" ] && { dropped_draft=$((dropped_draft+1)); continue; }
   # freshness applies to swept PRs only — a direct or team request is a request, however old the PR is
-  [ "$src" = sweep ] && [[ "$upd" < "$since" ]] && { dropped_stale=$((dropped_stale+1)); continue; }
+  # (a `--pr` run skips it: the person named the PR)
+  [ "$src" = sweep ] && [ "${#PR_KEYS[@]}" = 0 ] && [[ "$upd" < "$since" ]] && { dropped_stale=$((dropped_stale+1)); continue; }
   # trivial-PR auto-approve gate (owner decision 2026-09-19): cheap pre-filter on size, then trivial-check.py (deterministic).
   # Bot authors listed in auto_approve.bot_authors (dependabot/renovate) are kept ONLY when eligible; other bots drop.
   # Auto-approve is scoped to PRs the user was asked to review (direct or via github.owner_teams) — sweep rows never run the gate.
@@ -383,6 +411,8 @@ while IFS= read -r row; do
   # ledger: every status ever recorded for THIS head (order-independent — no grep on serialised key order)
   lset=$(jq -c --arg repo "$repo" --argjson pr "$num" --arg h "$head" '[.[] | select(.repo==$repo and .pr==$pr and .head==$h)]' <<<"$LEDGER_JSON")
   has(){ jq -e --arg s "$1" 'map(.status) | index($s)' >/dev/null <<<"$lset"; }
+  # a `--pr` key the union lacked skipped the sweep's pre-filters: the one on a terminal ledger status of this head still holds
+  [ "$pr_only" = true ] && jq -e 'any(.[]; .status | IN("skipped","shadow_approve","auto_approved","shadow_comment","auto_approved_clean"))' >/dev/null <<<"$lset" && { dropped_done=$((dropped_done+1)); continue; }
   # the one case where our last review does not anchor my_head (a thread reply on a new head): it reads the live head, yet every review of ours there is a
   # bodiless COMMENTED one (a thread reply shows up as one), our kit review (my-review.jq) sits on an older head, no open thread of
   # ours waits (threads.mine is 0, read), and the ledger holds no closing status for this head. my_head is then that kit review's head and
@@ -418,7 +448,8 @@ while IFS= read -r row; do
   held=0; has held && held=1
   if [ "$auto" != null ]; then
     noauto=""
-    if [ "$post_uncertain" = 1 ]; then noauto="post uncertain on this head"
+    if [ "${#PR_KEYS[@]}" -gt 0 ]; then noauto="single-PR run (--pr)"
+    elif [ "$post_uncertain" = 1 ]; then noauto="post uncertain on this head"
     elif [ "$post_failed" = 1 ]; then noauto="$pf on this head"
     elif [ "$held" = 1 ]; then noauto="held on this head"
     elif [ "$my_review_err" = 1 ]; then noauto="$MY_REVIEW_REASON"; fi
@@ -470,7 +501,8 @@ while IFS= read -r row; do
   claimed_by=$(jq -r --arg k "$(tr '[:upper:]' '[:lower:]' <<<"$key")" '(.[$k] // []) | join(", ")' <<<"$CLAIMS" 2>/dev/null) || claimed_by=""
   ac_eligible=false; ac_reason="mode off"
   if [ "$AUTOC_MODE" != off ]; then
-    if [ "$kind" = follow_up ]; then ac_reason="follow-up"
+    if [ "${#PR_KEYS[@]}" -gt 0 ]; then ac_reason="single-PR run (--pr)"   # the slots and the claims' freed slot are read over every row: not readable here
+    elif [ "$kind" = follow_up ]; then ac_reason="follow-up"
     elif [ "$kind" = "done" ]; then ac_reason="already reviewed"
     elif [ "$kind" = re_review ] && [ "$AUTOC_REREVIEW" != true ]; then ac_reason="re-review"
     elif has held; then ac_reason="held"
@@ -505,8 +537,8 @@ while IFS= read -r row; do
 done < "$OUT/union.jsonl"
 # the cache for the next sweep: this sweep's clean entries over the old ones still in the union (a cap-deferred row keeps its entry)
 if [ "$NO_CACHE" = 0 ]; then
-  if jq -n --arg fp "$CACHE_FP" --slurpfile old "$OUT/cache.json" --slurpfile new "$OUT/enrich.jsonl" --slurpfile un "$OUT/union.jsonl" \
-      '{fp:$fp, entries: ((($old[0].entries // {}) | with_entries(select(.key as $k | any($un[]; .key==$k)))) + ($new | map({key:.key, value:.}) | from_entries))}' \
+  if jq -n --arg fp "$CACHE_FP" --slurpfile old "$OUT/cache.json" --slurpfile new "$OUT/enrich.jsonl" --slurpfile un "$UNION_ALL" \
+      '{fp:$fp, entries: ((($old[0].entries // {}) | with_entries(select(.key as $k | any($un[]; .key==$k)))) + ($new | map(select(.updated != "")) | map({key:.key, value:.}) | from_entries))}' \
       > "$CACHE_FILE.tmp.$$" 2>>"$ERR.raw" && mv "$CACHE_FILE.tmp.$$" "$CACHE_FILE"; then :
   else rm -f "$CACHE_FILE.tmp.$$"; echo "pr-scan: warning: could not write the enrichment cache $CACHE_FILE (next sweep enriches in full)" >&2; fi
 fi

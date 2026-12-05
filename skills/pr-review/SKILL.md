@@ -2,7 +2,7 @@
 name: pr-review
 description: "Reviews another's PR as the user: snapshot, trap KB, Opus pass, walks findings, posts one review, replies in threads, writes notes back to the KB and self-assessment; a trivial PR auto-approves via Sonnet. Use when reviewing a PR pr-scan surfaces or the user names; the user's own only on their explicit ask."
 metadata:
-  version: "75"
+  version: "76"
   updated: "2026-12-05"
   reviewed: "2026-11-04"
   facts: "systems.jira,systems.datalake,systems.slack,tracker.mcp_tools.search,datalake.mcp_tools.probe"
@@ -84,7 +84,7 @@ never an archive move; what it could not write it prints (exit 12), and those ar
    outcome). Items 1 and 3 write through the ctx tools (`ctx_str_replace` / `ctx_insert` / `ctx_create`); a direct
    `Write`/`Edit` of a `.context/` doc is denied.
 4. A fast follow that needs a ticket → offer `ticket-open` (the backlog convention `environment.md` § Rules names, if any);
-   never assign it.
+   never assign it. **Re-review watch** — after a COMMENT or REQUEST_CHANGES review with findings (never after a clean APPROVE) ask once whether to watch the PR; on yes arm `Monitor({command: "bash $BATON/skills/pr-scan/pr-scan-monitor.sh --every 1800 --pr <owner/repo>#<n>", timeout_ms: 1800000})` and re-arm the identical call on each expiry while the PR is open and no clean APPROVE of ours stands. It only reports (one `PR QUEUE` line for a new head or an author reply) and posts or approves nothing itself; it ends when the PR merges or closes, a clean APPROVE lands, or the person says stop. On that line hand the PR to this skill in `follow_up` mode. When `.scan-monitor.lock` is held (exit 3, `another pr-scan-monitor.sh already watches`) say so in one line and arm nothing.
 
 ## Auto-approve path for trivial PRs *(`auto-runner` + main session)*
 
