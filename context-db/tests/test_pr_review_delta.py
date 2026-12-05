@@ -294,26 +294,42 @@ class DeltaFetch(unittest.TestCase):
         self.assertEqual(rc, 3, text)
         self.assertIn("no addressed finding cites", " ".join(gate["reasons"]))
 
+    def prior_in_process(self, cmp, events: str = "[]", dmax: int = 200, threads=None) -> dict:
+        """the script's own `prior` step over fixture inputs, in-process (no fetch): prior.json as the fetch would write it"""
+        ns = delta_py()
+        d = self.tmp / "fetchside"
+        shutil.rmtree(d, True)
+        d.mkdir()
+        raw = d / "threads.raw"
+        raw.write_text("".join(json.dumps(t) + "\n" for t in (threads or [thread("T1", 10, [(ME, "c is wrong"), (AUTHOR, "fixed")])])))
+        (d / "events.json").write_text(events)
+        (d / "compare.json").write_text(cmp)
+        (d / "manifest.json").write_text("{}")
+        inp = {"repo": REPO, "pr": int(PR), "head": HEAD, "marker_head": OLD, "me": ME, "dmax": dmax, "margin": 10, "footer": "",
+               "mine": {"id": 1, "body": marked(OLD), "submitted_at": "2026-01-01T00:00:00Z"}, "pr_author": AUTHOR,
+               "threads_complete": True, "coverage": {"files_complete": True, "unreadable": []}}
+        with contextlib.redirect_stdout(io.StringIO()):
+            ns["prior"](str(d), inp, str(raw), "1", "1", str(d), str(d / "seal.json"))
+        return json.loads((d / "prior.json").read_text())
+
     def test_each_fetch_side_doubt_closes_the_delta_path(self):
-        """A force-push, a base retarget, a merge commit, a delta over delta_max_lines, a failed compare, no bundle."""
+        """A force-push, a base retarget, a merge commit, a delta over delta_max_lines (the script's own prior step), a failed
+        compare and no bundle (two real fetches)."""
         retarget = json.dumps([{"event": "base_ref_changed", "created_at": "2026-01-03T00:00:00Z"}])
-        cases = [("not a fast-forward", dict(cmp=compare(HUNK1, HUNK2, status="diverged"))),
-                 ("base was changed", dict(cmp=compare(HUNK1, HUNK2), events=retarget)),
-                 ("a merge commit", dict(cmp=compare(HUNK1, HUNK2, parents=2))),
-                 ("could not be read", dict(cmp=None)),
-                 ("coverage record is not complete", dict(cmp=compare(HUNK1, HUNK2), bundle=False))]
-        for why, kw in cases:
+        for why, kw in [("not a fast-forward", dict(cmp=compare(HUNK1, HUNK2, status="diverged"), threads=TWO)),
+                        ("base was changed", dict(cmp=compare(HUNK1, HUNK2), events=retarget, threads=TWO)),
+                        ("a merge commit", dict(cmp=compare(HUNK1, HUNK2, parents=2), threads=TWO)),
+                        ("over delta_max_lines=3", dict(cmp=compare(HUNK1, HUNK2), dmax=3, threads=TWO))]:
+            with self.subTest(why):
+                prior = self.prior_in_process(**kw)
+                self.assertFalse(prior["eligible"])
+                self.assertTrue(any(why in x for x in prior["reasons"]), prior["reasons"])
+        for why, kw in [("could not be read", dict(cmp=None)), ("coverage record is not complete", dict(cmp=compare(HUNK1, HUNK2), bundle=False))]:
             with self.subTest(why):
                 _, out = self.fetch(**kw)
                 prior = json.loads((out / "prior.json").read_text())
                 self.assertFalse(prior["eligible"])
                 self.assertTrue(any(why in x for x in prior["reasons"]), prior["reasons"])
-        self.config(delta_max_lines=3)
-        try:
-            _, out = self.fetch(cmp=compare(HUNK1, HUNK2))
-            self.assertTrue(any("over delta_max_lines=3" in x for x in json.loads((out / "prior.json").read_text())["reasons"]))
-        finally:
-            self.config()
 
     def test_a_bad_delta_max_lines_is_exit_2(self):
         self.config(delta_max_lines="200")
@@ -381,26 +397,12 @@ class DeltaFetch(unittest.TestCase):
     def test_the_fetch_closes_the_same_shapes_before_any_runner(self):
         """The same location rule at fetch time (one helper): prior.json's anchored_lines_changed and fix_signal read changed
         lines, not context; B-I and W are not eligible, A is."""
-        ns = delta_py()
-        d = self.tmp / "fetchside"
-        shutil.rmtree(d, True)
-        d.mkdir()
-        raw = d / "threads.raw"
-        raw.write_text(json.dumps(thread("T1", 10, [(ME, "c is wrong"), (AUTHOR, "fixed")])) + "\n")
-        (d / "events.json").write_text("[]")
-        (d / "manifest.json").write_text("{}")
-        inp = {"repo": REPO, "pr": int(PR), "head": HEAD, "marker_head": OLD, "me": ME, "dmax": 200, "margin": 10, "footer": "",
-               "mine": {"id": 1, "body": marked(OLD), "submitted_at": "2026-01-01T00:00:00Z"}, "pr_author": AUTHOR,
-               "threads_complete": True, "coverage": {"files_complete": True, "unreadable": []}}
         for name, hunks in SHAPES.items():
             with self.subTest(name):
                 cmp = json.loads(compare(*hunks))
                 if name.startswith("I "):
                     cmp["files"][0]["status"] = "removed"
-                (d / "compare.json").write_text(json.dumps(cmp))
-                with contextlib.redirect_stdout(io.StringIO()):
-                    ns["prior"](str(d), inp, str(raw), "1", "1", str(d), str(d / "seal.json"))
-                p = json.loads((d / "prior.json").read_text())
+                p = self.prior_in_process(json.dumps(cmp))
                 self.assertEqual(p["eligible"], name.startswith("A "), p["reasons"])
                 f = p["findings"][0]
                 self.assertEqual(f["anchored_lines_changed"], {"E": False, "I": None}.get(name[0], True), name)
@@ -410,7 +412,16 @@ class DeltaFetch(unittest.TestCase):
     def test_a_rewritten_prior_and_patch_break_the_seal(self):
         """The review's case N: the runner (it can Write in the bundle) drops finding T2 from prior.json and its hunk from
         delta.patch, re-hashes, and writes a one-entry delta.json: the seal outside the bundle refuses it. A missing seal too."""
+        ns = delta_py()
         _, out = self.fetch(cmp=compare(HUNK1, HUNK2))
+        both = self.verdict(("T1", "addressed", ["@@ -8,5 +8,5 @@"]), ("T2", "addressed", ["@@ -28,5 +28,5 @@"]))
+        seal = Path(ns["seal_path"](str(self.state), REPO, int(PR)))
+        kept = seal.read_text()
+        seal.unlink()
+        rc, text, gate = self.check(out, both)
+        self.assertEqual(rc, 3, text)
+        self.assertIn("seal", " ".join(gate["reasons"]))
+        seal.write_text(kept)
         patch = "--- a/app.py\n+++ b/app.py\n%s\n" % HUNK1
         (out / "delta.patch").write_text(patch)
         prior = json.loads((out / "prior.json").read_text())
@@ -420,12 +431,6 @@ class DeltaFetch(unittest.TestCase):
         rc, text, gate = self.check(out, self.verdict(("T1", "addressed", ["@@ -8,5 +8,5 @@"])))
         self.assertEqual(rc, 3, text)
         self.assertIn("not what the fetch sealed", " ".join(gate["reasons"]))
-        _, out = self.fetch(cmp=compare(HUNK1, HUNK2))
-        delta_py_ns = delta_py()
-        Path(delta_py_ns["seal_path"](str(self.state), REPO, int(PR))).unlink()
-        rc, text, gate = self.check(out, self.verdict(("T1", "addressed", ["@@ -8,5 +8,5 @@"]), ("T2", "addressed", ["@@ -28,5 +28,5 @@"])))
-        self.assertEqual(rc, 3, text)
-        self.assertIn("seal", " ".join(gate["reasons"]))
 
     def test_exit_0_means_every_changed_line_sits_at_an_addressed_finding_that_cites_it(self):
         """Property, over 400 generated deltas (seeded): whenever the gate passes, every changed line of delta.patch (a '-' at
