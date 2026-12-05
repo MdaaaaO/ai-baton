@@ -2,11 +2,11 @@
 name: pr-scan
 description: "Review-queue sweep: direct and team requests, then open PRs minus bots, drafts and seen heads. A script renders the <=8-row brief or NO-OP in one call, no fork; hand a row to `pr-review`. Use when sweeping the queue, often armed with `/loop 2h /pr-scan` (`--monitor`, `--fork` options)."
 metadata:
-  version: "42"
-  updated: "2026-12-04"
+  version: "43"
+  updated: "2026-12-05"
   reviewed: "2026-12-03"
   facts: "github.display_names"
-argument-hint: "[--monitor [--every SECONDS] | --fork] [--days N] [--limit N (enrich cap, not row count — max_rows caps rows)] [--repo owner/name] [--no-cache]"
+argument-hint: "[--monitor [--every SECONDS] | --fork] [--days N] [--limit N (enrich cap, not row count — max_rows caps rows)] [--repo owner/name] [--pr owner/name#n]... [--no-cache]"
 ---
 
 # pr-scan — the user's review queue in one shell call
@@ -67,6 +67,10 @@ Monitor({
 **Re-arm on expiry = the identical call.** The loop keeps the time of its last tick in the state dir
 (`.scan-monitor.stamp`), so a re-armed loop sleeps out the rest of `--every` (default 7200) instead of sweeping at once.
 Cost: one billed wake per 30-minute expiry, so on a quiet session this costs more than `/loop 2h /pr-scan`.
+
+**A single-PR watch** (`pr-review` step 8, `skills/pr-review/reference/walk.md` § 5c): `--every 1800 --pr <owner/repo>#<n>` (repeatable) sweeps only the named PRs. Both unattended gates are closed in that run (no AUTO lines), `latest` is not
+repointed, the other PRs' cache entries stay, and a typed key may name an org repo outside `sweep_repos` (a foreign owner or a malformed key is exit 2). It shares `.scan-monitor.lock` with the queue loop (one loop per workspace)
+but keeps its own tick stamp (`.scan-monitor.pr-<n>.stamp`). A row the watch announced counts as seen in the queue: the loop marks it `surfaced`, as a full tick does.
 
 Each tick runs `pr-scan.sh --brief`, then prints at most one line, then marks the run it announced:
 

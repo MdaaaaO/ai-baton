@@ -2,7 +2,7 @@
 name: pr-review
 description: "Reviews another's PR as the user: snapshot, trap KB, Opus pass, walks findings, posts one review, replies in threads, writes notes back to the KB and self-assessment; a trivial PR auto-approves via Sonnet. Use when reviewing a PR pr-scan surfaces or the user names; the user's own only on their explicit ask."
 metadata:
-  version: "75"
+  version: "76"
   updated: "2026-12-05"
   reviewed: "2026-11-04"
   facts: "systems.jira,systems.datalake,systems.slack,tracker.mcp_tools.search,datalake.mcp_tools.probe"
@@ -84,7 +84,7 @@ never an archive move; what it could not write it prints (exit 12), and those ar
    outcome). Items 1 and 3 write through the ctx tools (`ctx_str_replace` / `ctx_insert` / `ctx_create`); a direct
    `Write`/`Edit` of a `.context/` doc is denied.
 4. A fast follow that needs a ticket → offer `ticket-open` (the backlog convention `environment.md` § Rules names, if any);
-   never assign it.
+   never assign it. **Re-review watch** (`pr-scan-monitor.sh --pr`): after a COMMENT or REQUEST_CHANGES with a posted finding, offer it once; `reference/walk.md` § 5c holds the rest.
 
 ## Auto-approve path for trivial PRs *(`auto-runner` + main session)*
 
