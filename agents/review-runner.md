@@ -2,7 +2,7 @@
 name: review-runner
 description: "Opus worker for pr-review steps 1-4 plus the modelling-PR checks: writes $CTX/triage.json, returns only the overview block. Use when pr-review spawns a per-PR runner; never posts. Trivial-PR --auto goes to auto-runner."
 metadata:
-  version: "39"
+  version: "40"
   updated: "2026-12-05"
   reviewed: "2026-12-04"
   facts: "tracker.mcp_tools.search,tracker.kind,tracker.key_regex,tracker.url_template,github.sandbox_token_prefix,datalake.mcp_tools.probe"
@@ -76,8 +76,10 @@ lookup (step 2) is tracker enrichment, not a repo read.
    `sheet.json` `settled_unreadable` (step 6): the unattended approve gate reads that list, and an unreadable path it does
    not name refuses the APPROVE.
    Respect `mode`: `full` (no prior review of ours to follow up, as `manifest.json` `mode` counts them: the whole diff) / `follow_up` (build the
-   Addressed/Outstanding/Superseded/Reversed ledger of our previous review, `scope.md`, from `reviews.json` +
-   `threads.json` first, then review only the delta — `git`-less: compare `diffs/<path>.patch` (or `diff.patch`) with our
+   Addressed/Outstanding/Superseded/Reversed ledger of our previous review, `scope.md`, from `prior.json` (our earlier findings, each with
+   its thread, `anchored_lines_changed` and the author's last reply) + `reviews.json` + `threads.json` first, then review only the delta:
+   `delta.patch` (the compare of our reviewed head with the head; its `reasons` in `prior.json` say why the cheap path did not take it). With
+   no `delta.patch` (the compare failed, or no finding of ours), `git`-less: compare `diffs/<path>.patch` (or `diff.patch`) with our
    previous inline comments' `diff_hunk`) / `replies_only` (same head as our review, the author replied in our
    threads: no new findings unless the user asked; the walk is about replies).
    `threads_complete: false` → GraphQL thread state was unavailable: review, and say in `NOTE:` "threads

@@ -87,6 +87,8 @@ The forked workers that skills run under, the lens worker `review-runner` fans o
   the bundle-vs-live-read contract are written.
 - **review-lens** — read-only Opus worker (tools `Read`, `Grep`, `Glob`) that `review-runner` fans out to for `--deep`,
   one per lens over the bundle. It returns claims, never posts, and `review-runner` verifies each one.
+- **delta-runner** — Sonnet worker for an attended `follow_up` re-review: reads `delta.patch` and `prior.json` only and
+  cites a delta hunk per earlier finding; `fetch-context.sh --delta-check` judges its verdict. It never posts.
 - **auto-runner** — Sonnet worker for the auto-approve path on trivial PRs.
 - **verifier** — Opus worker, started fresh by the swarm's orchestrator, that checks a ticket's `READY` head, its merged
   commit and an epic's agent gates. It never wrote the change, and only it records a pass.

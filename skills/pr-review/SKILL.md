@@ -2,13 +2,14 @@
 name: pr-review
 description: "Reviews another's PR as the user: snapshot, trap KB, Opus pass, walks findings, posts one review, replies in threads, writes notes back to the KB and self-assessment; a trivial PR auto-approves via Sonnet. Use when reviewing a PR pr-scan surfaces or the user names; the user's own only on their explicit ask."
 metadata:
-  version: "76"
+  version: "77"
   updated: "2026-12-05"
   reviewed: "2026-11-04"
   facts: "systems.jira,systems.datalake,systems.slack,tracker.mcp_tools.search,datalake.mcp_tools.probe"
 argument-hint: "<owner/repo> <pr> [--deep] [--post] [--dive-all] [--local]"
 ---
- # pr-review — review a PR, post it as the user, grow the repo KB
+
+# pr-review — review a PR, post it as the user, grow the repo KB
 
 The user is the reviewer of record: everything posted carries their name. The model drafts, verifies and proposes; **the user
 walks every finding before anything is posted** (step 5, the Post / Deep dive / Body only / Skip rhythm of
@@ -39,11 +40,12 @@ question; a Skip releases the claim).
 
 ## 1–4. Snapshot, trap KB, review pass, verification *(`review-runner` child)*
 
-Spawn `Agent(subagent_type: "review-runner")` — prompt, budget and return contract: `reference/runner.md`. The steps themselves
-(bundle, mode, trap KB, review rules, tickets, review pass, `--deep` lenses, verification, stakeholder impact) live only in
-`$BATON/agents/review-runner.md` § Contract. It writes `$CTX/triage.json` and returns the overview plus `CTX:` / `NEEDS` /
-`NOTE:` lines. The main session never opens `$CTX/diff.patch`, `files.json`, `reviews.json` or `threads.json` (that is a deep
-dive). `--local` (runner.md § `--local`) runs steps 1–4 in-session, only in a session that exists for this one review.
+Spawn `Agent(subagent_type: "review-runner")` — prompt, budget and return contract: `reference/runner.md` (a `follow_up`
+re-review fetches first: § Delta re-review). The steps themselves (bundle, mode, trap KB, review rules, tickets, review pass,
+`--deep` lenses, verification, stakeholder impact) live only in `$BATON/agents/review-runner.md` § Contract. It writes
+`$CTX/triage.json` and returns the overview plus `CTX:` / `NEEDS` / `NOTE:` lines. The main session never opens
+`$CTX/diff.patch`, `files.json`, `reviews.json` or `threads.json` (that is a deep dive). `--local` (runner.md § `--local`) runs
+steps 1–4 in-session, only in a session that exists for this one review.
 
 ## 5. Walk every finding with the user *(main session)*
 
@@ -63,7 +65,6 @@ repeat submit, among others; `post.sh`'s own codes 12-15 are its header); its `p
 Details: `reference/walk.md` § 6.
 
 ## 7. Thread replies (follow_up / replies_only) *(main session)*
-
 Same loop as 5 over `$CTX/replies.draft.json` (the runner's thread drafts), decisions in `$CTX/replies.json`, preview and submit
 via `reply-threads.sh`; never resolve a thread we did not open. Details: `reference/walk.md` § 7.
 
@@ -87,7 +88,6 @@ never an archive move; what it could not write it prints (exit 12), and those ar
    never assign it. **Re-review watch** (`pr-scan-monitor.sh --pr`): after a COMMENT or REQUEST_CHANGES with a posted finding, offer it once; `reference/walk.md` § 5c holds the rest.
 
 ## Auto-approve path for trivial PRs *(`auto-runner` + main session)*
-
 Docs-only PRs and dependency patch bumps that pass `scripts/trivial-check.py` skip steps 3–5 (`pr-scan` flags them `A`). The
 whole contract: `reference/auto-approve.md`.
 
