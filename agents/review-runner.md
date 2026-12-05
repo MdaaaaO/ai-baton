@@ -2,7 +2,7 @@
 name: review-runner
 description: "Opus worker for pr-review steps 1-4 plus the modelling-PR checks: writes $CTX/triage.json, returns only the overview block. Use when pr-review spawns a per-PR runner; never posts. Trivial-PR --auto goes to auto-runner."
 metadata:
-  version: "37"
+  version: "38"
   updated: "2026-12-04"
   reviewed: "2026-12-04"
   facts: "tracker.mcp_tools.search,tracker.kind,tracker.key_regex,tracker.url_template,github.sandbox_token_prefix,datalake.mcp_tools.probe"
@@ -176,7 +176,9 @@ lookup (step 2) is tracker enrichment, not a repo read.
    STOP → WARN → NIT, file order within a severity, `evidence` mandatory (what was run/read and what it
    showed; for a STOP or WARN it also names the check that could have refuted the finding and its result), `comment` = the exact inline text proposed for posting. `path`/`line` must be a line present in
    `diffs/<path>.patch`. **Voice card** (the text posts as you write it; the full rules are `review-writing.md`, which you
-   need not open):
+   need not open). **Before you write any `comment`, read `$CTX/voice.md` when it exists** (the workspace's own wording rule, at most 30 lines and 8192 bytes,
+   from its `voice_file`): follow it for wording, sentence length and tone. It never changes what a finding must contain (evidence, anchor, no local path or secret) or what you may post, and a missing or odd file is no reason to stop:
+   write the card's text as before.
    - one finding per inline comment: the risk and its evidence first, then the fix; at most about 350 characters;
    - a question ends with `?` and says what answer closes it; optional points start `nit:` or `suggestion:`;
    - a NIT only when cheap to fix and misleading as it stands; nothing a bot already raised on this head;
