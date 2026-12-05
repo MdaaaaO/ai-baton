@@ -109,6 +109,27 @@ SHAPES = {
 }
 
 
+def hk(a: int, *body: str) -> str:
+    """a hunk at old (and new) line a whose counts come from its body"""
+    return hunk(a, sum(x[:1] in " -" for x in body), a, sum(x[:1] in " +" for x in body), *body)
+
+
+# the code-change rule ON the finding's own lines (fix round 2, the verifier's G1 and G2): finding T1 at app.py:10, margin 10,
+# one hunk cited for it; the exit the gate must give
+OWN = {
+    "G1 a re-indent of its line and a code change at line 15, one hunk": (3, [hk(8, " a", " b", "-c = 1", "+c  =  1", " d", " e", " f", " g", "-h = 1", "+h = 2", " i")]),
+    "G2 only the trailing comment of its line changes": (3, [hk(8, " a", " b", "-c = 1  # old", "+c = 1  # new", " d", " e")]),
+    "G2 plus a code change at line 15, one hunk": (3, [hk(8, " a", " b", "-c = 1  # old", "+c = 1  # new", " d", " e", " f", " g", "-h = 1", "+h = 2", " i")]),
+    "a comment marker inside a string literal (cannot tell)": (3, [hk(8, " a", " b", '-c = "x # a"', '+c = "x # b"', " d", " e")]),
+    "its line moved to line 15 and a change at 16": (3, [hk(8, " a", " b", "-c = 1", " d", " e", " f", " g", "+c = 1", "-h = 1", "+h = 2", " i")]),
+    "a real change on its line and a far change in the same hunk beyond the margin": (
+        3, [hk(8, " a", " b", "-c = 1", "+c = 2", *[" k%d" % i for i in range(11, 25)], "-z = 1", "+z = 2", " y")]),
+    "a real change on its line and a comment change on line 11": (0, [hk(8, " a", " b", "-c = 1", "-d = 1  # old", "+c = 2", "+d = 1  # new", " e")]),
+    "insertion only: a code line right after its line": (0, [hk(8, " a", " b", " c = 1", "+guard(c)", " d", " e")]),
+    "deletion only: its line removed": (0, [hk(8, " a", " b", "-c = 1", " d", " e")]),
+}
+
+
 TWO = [thread("T1", 10, [(ME, "c is wrong"), (AUTHOR, "fixed")]),
        thread("T2", 30, [(ME, "the second c too")], resolved=True)]
 
@@ -284,13 +305,13 @@ class DeltaFetch(unittest.TestCase):
             self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
 
     def test_an_uncited_delta_hunk_goes_to_the_full_runner(self):
-        """Code in the delta that no finding asked for is never closed by the cheap path."""
+        """Code in the delta that no finding asked for is never closed by the cheap path (the prior step and the gate, both
+        driven directly: no fetch run)."""
         extra = "@@ -50,5 +50,6 @@\n a\n b\n+new code\n c\n d\n e"
-        r, out = self.fetch(cmp=compare(HUNK1, HUNK2, extra, adds=3))
-        prior = json.loads((out / "prior.json").read_text())
+        prior = self.prior_in_process(compare(HUNK1, HUNK2, extra, adds=3), threads=TWO)
         self.assertFalse(prior["eligible"])
         self.assertIn("delta hunk app.py @@ -50,5 +50,6 @@ changes lines at no single earlier finding", " ".join(prior["reasons"]))
-        rc, text, gate = self.check(out, self.verdict(("T1", "addressed", ["@@ -8,5 +8,5 @@"]), ("T2", "addressed", ["@@ -28,5 +28,5 @@"])))
+        rc, text, gate = self.check(self.sealed_bundle("uncited", [FIX, extra], cite=[0]), None)
         self.assertEqual(rc, 3, text)
         self.assertIn("no addressed finding cites", " ".join(gate["reasons"]))
 
@@ -353,9 +374,9 @@ class DeltaFetch(unittest.TestCase):
 
     # --- B1: the gate lets no unreviewed code through; W1: changed lines, not context; W2: the seal ---
 
-    def sealed_bundle(self, name: str, hunks: list, path: str = "app.py") -> Path:
+    def sealed_bundle(self, name: str, hunks: list, path: str = "app.py", cite=None) -> Path:
         """a bundle as an eligible fetch leaves it (finding T1 at <path>:10, fix_signal true), sealed the way the fetch seals it,
-        with a delta.json that calls T1 addressed and cites every hunk"""
+        with a delta.json that calls T1 addressed and cites every hunk (or the hunks at the indexes in `cite`)"""
         ns = delta_py()
         d = self.tmp / ("gate-" + "".join(c if c.isalnum() else "-" for c in name))
         shutil.rmtree(d, True)
@@ -372,7 +393,7 @@ class DeltaFetch(unittest.TestCase):
                           "fix_signal": True, "is_resolved": False, "last_author": AUTHOR}]}))
         (d / "delta.json").write_text(json.dumps({"head": HEAD, "new_findings": [], "findings": [
             {"thread_id": "T1", "verdict": "addressed", "why": "x",
-             "hunks": [{"path": path, "hunk": h.split("\n")[0]} for h in hunks]}]}))
+             "hunks": [{"path": path, "hunk": h.split("\n")[0]} for i, h in enumerate(hunks) if cite is None or i in cite]}]}))
         (d / "request.draft.json").write_text("{}")
         seal = Path(ns["seal_path"](str(self.state), REPO, int(PR)))
         seal.parent.mkdir(exist_ok=True)
@@ -393,6 +414,23 @@ class DeltaFetch(unittest.TestCase):
             rc, text, gate = self.check(self.sealed_bundle("unknown", [FIX], path="app.xyz"), None)
             self.assertEqual(rc, 3, text)
             self.assertIn("cannot tell comments from code", " ".join(gate["reasons"]))
+
+    def test_the_code_change_must_be_on_the_findings_own_lines(self):
+        """The verifier's G1 and G2 (both exit 0 at 48e5fc6, whose rewrite test ran over the whole hunk): the code-change rule
+        reads only the finding's own lines, pairs a replacement's '-' and '+' lines, drops a trailing comment and whitespace, and
+        does not count a moved line. An insertion or a deletion of a code line at its lines counts. The gate runs in-process."""
+        ns = delta_py()
+        for name, (want, hunks) in OWN.items():
+            with self.subTest(name):
+                d = self.sealed_bundle(name, hunks)
+                with contextlib.redirect_stdout(io.StringIO()) as o:
+                    rc = ns["check"](str(d), 200, 10, str(self.state))
+                gate = json.loads((d / "delta-gate.json").read_text())
+                self.assertEqual(rc, want, o.getvalue() + json.dumps(gate))
+                if want == 3 and not name.startswith("a real change"):
+                    self.assertIn("no code change on its own lines", " ".join(gate["reasons"]))
+                pre = ns["prefixes"]("app.py")
+                self.assertEqual(ns["own"]([ns["hunks_of"](h)[0] for h in hunks], 10, 10, pre)[1], want == 0 or name.startswith("a real change"), name)
 
     def test_the_fetch_closes_the_same_shapes_before_any_runner(self):
         """The same location rule at fetch time (one helper): prior.json's anchored_lines_changed and fix_signal read changed
@@ -445,7 +483,7 @@ class DeltaFetch(unittest.TestCase):
         for case in range(400):
             old = ["v%d = %d" % (i, i) for i in range(1, 301)]
             lines = sorted(rng.sample(range(20, 280), rng.randint(1, 3)))
-            edits = [(ln + rng.choice([0, 0, 0, 0, 1, -1, 3, 8, 14]), rng.choice(["replace", "replace", "insert", "comment", "delete", "many"]))
+            edits = [(ln + rng.choice([0, 0, 0, 0, 1, -1, 3, 8, 14]), rng.choice(["replace", "replace", "insert", "comment", "delete", "many", "reindent", "tcomment"]))
                      for ln in lines if rng.random() < 0.95]
             if rng.random() < 0.3:
                 edits.append((rng.randint(5, 295), "replace"))
@@ -459,6 +497,10 @@ class DeltaFetch(unittest.TestCase):
                     new.insert(p - 1, "# note %d" % p)
                 elif kind == "delete":
                     del new[p - 1]
+                elif kind == "reindent":
+                    new[p - 1] = "v%d  =  %d" % (p, p)
+                elif kind == "tcomment":
+                    new[p - 1] = "v%d = %d  # note" % (p, p)
                 else:
                     new[p:p] = ["x%d_%d = 0" % (p, i) for i in range(rng.choice([3, 30]))]
             diff = list(difflib.unified_diff(old, new, lineterm="", n=3))[2:]

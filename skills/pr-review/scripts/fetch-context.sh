@@ -59,12 +59,16 @@ FILES_CAP=3000   # the files API lists at most this many files: a list this long
 # `check CTX DMAX MARGIN ROOT` is the gate of --delta-check. An earlier finding = a thread whose first comment is ours, opened in our
 # last kit review or still unresolved. THE LOCATION RULE (`place`/`judge`, one helper for the fetch and the gate) reads a hunk's
 # CHANGED lines only (a `-` line at its old line, a `+` line at the old line it goes in before; context lines never count) against the
-# finding's original lines s..e: anchored_lines_changed = a changed line ON s..e (a `+` line also right after e). fix_signal = that,
-# and the hunks with a change within s..e widened by delta_fix_margin have no changed line beyond it, their `+` lines are at most the
-# widened span, one of them changes CODE on s..e (a line neither blank nor a comment by the file's comment prefixes, not a
-# whitespace-only rewrite; a file type whose prefix the kit does not know cannot tell: a reason), the file was not deleted or renamed,
-# and the comment sits on our reviewed head's RIGHT side. A delta hunk whose changed lines do not all sit within ONE finding's widened
-# lines is a reason too (new code: the full runner).
+# finding's original lines s..e: anchored_lines_changed = a changed line ON s..e (`edits`/`own`: a replacement pairs a run's '-'
+# and '+' code lines in order and sits at the '-' line; an inserted line also right after e). fix_signal = that, and the hunks with a
+# change within s..e widened by delta_fix_margin have no changed line beyond it, their `+` lines are at most the widened span, and
+# s..e ITSELF gets a CODE change (`own`: a replacement whose code part differs, or a deleted or inserted code line that is not moved
+# within these hunks; the code part is the line up to its first comment marker, whitespace dropped, so a comment, a blank line, a
+# trailing-comment edit or a whitespace-only rewrite is no change; a file type whose prefix the kit does not know cannot tell: a
+# reason), the file was not deleted or renamed, and the comment sits on our reviewed head's RIGHT side. A delta hunk whose changed
+# lines do not all sit within ONE finding's widened lines is a reason too (new code: the full runner). Limits, all on the safe side
+# (exit 3): at delta_fix_margin 0 a replacement fails (its '+' line sits one line after the finding); a CRLF delta.patch never
+# matches its sha; a comment marker inside a string literal cuts the code part there.
 DELTA_PY=$(cat <<'PY'
 import hashlib, json, os, re, sys
 HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -159,52 +163,82 @@ def prefixes(path):
     base = os.path.basename(path or "")
     return NOTE.get(base, NOTE.get(os.path.splitext(base)[1].lower()))
 
-def is_code(t, pre):
+def code_of(t, pre):
+    """the CODE part of a line, whitespace dropped: '' for a blank line or one that starts with a comment prefix; else the text up
+    to the first trailing comment marker of the table (every prefix but '*'). A marker inside a string literal also cuts there, so
+    a change after it never counts as code (the kit cannot tell: the safe side, exit 3)."""
     x = t.strip()
-    return bool(x) and not (pre and x.startswith(pre))
+    if not x or (pre and x.startswith(pre)):
+        return ""
+    cut = min([i for i in (x.find(k) for k in (pre or ()) if k != "*") if i >= 0] + [len(x)])
+    return "".join(x[:cut].split())
 
-def place(h, s, e, m, pre):
-    """THE location rule (#785), one helper behind prior.json's anchored_lines_changed and fix_signal and the gate: the hunk's
-    changed lines against the finding's lines s..e. (on, code, outside, adds): `on` changed lines ON its lines (a '+' line also
-    right after them), `code` of those the ones that are code (pre: the file's comment prefixes), `outside` changed lines beyond
-    s..e widened by m (delta_fix_margin), `adds` the '+' lines within the widened lines."""
+def edits(h, pre):
+    """THE line mapping (#785) behind anchored_lines_changed and the code-change rule: [(pos, ins, old, new)] for a hunk's changed
+    lines, context never counted. Each run of changed lines (no context line between) pairs its code '-' lines with its code '+'
+    lines in order: a REPLACEMENT is (the '-' line's old line, False, old code, new code). An unpaired '-' line is a DELETION (its
+    old line, False, code, None); an unpaired '+' line an INSERTION (the old line it goes in before, True, None, code). A line with
+    no code part (blank, comment) pairs with nothing: (its place, ins, '', '')."""
+    o, out, i, body = (h[0] if h[1] else h[0] + 1), [], 0, h[6]
+    while i < len(body):
+        if body[i][:1] not in ("-", "+"):
+            o += body[i][:1] in (" ", "")
+            i += 1
+            continue
+        rem, add = [], []
+        while i < len(body) and body[i][:1] in ("-", "+", "\\"):
+            if body[i][:1] == "-":
+                rem.append((o, code_of(body[i][1:], pre))); o += 1
+            elif body[i][:1] == "+":
+                add.append(code_of(body[i][1:], pre))
+            i += 1
+        rc, ac = [x for x in rem if x[1]], [c for c in add if c]
+        out += [(p, False, "", "") for p, c in rem if not c] + [(o, True, "", "") for c in add if not c]
+        out += [(p, False, c, ac[k]) if k < len(ac) else (p, False, c, None) for k, (p, c) in enumerate(rc)]
+        out += [(o, True, None, c) for c in ac[len(rc):]]
+    return out
+
+def own(hs, s, e, pre):
+    """(touched, code) for a finding's lines s..e over its hunks, from `edits`: `touched` a changed line ON s..e (an inserted
+    line also right after e), `code` a real code change there: a replacement whose code part differs, or a deletion or insertion
+    of a code line that does not reappear on the other side of these hunks (a moved line is no change). Comment-only, blank and
+    whitespace-only rewrites are not code changes; a file whose comment prefixes are unknown (pre None) has none."""
+    lo, hi, ed = min(s, e), max(s, e), [x for h in hs for x in edits(h, pre)]
+    gone, new = {x[2] for x in ed if x[2]}, {x[3] for x in ed if x[3]}
+    mine = [x for x in ed if lo <= x[0] <= hi + x[1]]
+    code = pre is not None and any((o != n) if o and n else bool(o and o not in new) if n is None else bool(n and n not in gone)
+                                   for _, _, o, n in mine)
+    return bool(mine), code
+
+def place(h, s, e, m):
+    """the margin half of the location rule: (outside, adds) of a hunk's changed lines against the finding's lines s..e widened
+    by m (delta_fix_margin): `outside` changed lines beyond them, `adds` the '+' lines within them"""
     lo, hi = min(s, e), max(s, e)
-    on = code = out = adds = 0
+    out = adds = 0
     for pos, sg, t in changes(h):
         if not lo - m <= pos <= hi + m:
             out += 1
             continue
         adds += sg == "+"
-        if lo <= pos <= hi + (sg == "+"):
-            on += 1
-            code += pre is not None and is_code(t, pre)
-    return on, code, out, adds
-
-def rewrite_only(h, pre):
-    """True when the hunk's code lines, whitespace dropped, are the same on both sides (a re-indent, a moved blank or comment)"""
-    side = {"-": [], "+": []}
-    for _, sg, t in changes(h):
-        if is_code(t, pre):
-            side[sg].append("".join(t.split()))
-    return sorted(side["-"]) == sorted(side["+"])
+    return out, adds
 
 def judge(path, hs, s, e, m):
     """the rule for one finding over the hunks cited for it (the gate) or near its lines (the fetch's fix_signal): [] when it
     holds, else every reason. Each hunk: no changed line beyond the finding's lines widened by m, the file not deleted; the '+'
-    lines of all of them at most the widened span; one of them changes CODE on the finding's own lines (not only comments, blank
-    lines or whitespace). A file whose comment prefix is unknown cannot tell code from comment: a reason."""
-    why, adds, fix, pre = [], 0, False, prefixes(path)
+    lines of all of them at most the widened span; a real CODE change on the finding's own lines (`own`: not a comment, a blank
+    line, a whitespace-only rewrite or a change elsewhere in the hunk). A file whose comment prefix is unknown: a reason."""
+    why, adds, pre = [], 0, prefixes(path)
     lo, hi = min(s, e), max(s, e)
     if pre is None:
         why.append("the kit cannot tell comments from code in %s" % path)
     for h in hs:
-        on, code, out, a = place(h, s, e, m, pre)
+        out, a = place(h, s, e, m)
         if h[2] == 0 and h[3] == 0:
             why.append("hunk %s deletes the file (superseded: the full runner)" % head_of(h))
         elif out:
             why.append("hunk %s changes %d line(s) beyond lines %d-%d widened by %d" % (head_of(h), out, lo, hi, m))
         adds += a
-        fix = fix or (code > 0 and not rewrite_only(h, pre))
+    fix = own(hs, s, e, pre)[1]
     if adds > (hi - lo + 1) + 2 * m:
         why.append("%d added lines at lines %d-%d: more than a fix there (new code)" % (adds, lo, hi))
     if hs and not why and not fix:
@@ -337,8 +371,8 @@ def prior(out, inp, raw, cmp_ok, ev_ok, d, seal):
                 why.append("its file was deleted in the delta (superseded: the full runner)")
             else:
                 pre, hs = prefixes(path), (df["hunks"] if df else [])
-                near = [h for h in hs if place(h, ostart, oline, mg, pre)[2] < len(changes(h))]
-                changed = any(place(h, ostart, oline, mg, pre)[0] for h in near)
+                near = [h for h in hs if place(h, ostart, oline, mg)[0] < len(changes(h))]
+                changed = own(near, ostart, oline, pre)[0]
                 cited = [head_of(h) for h in near]
                 if not changed:
                     why.append("no change at its lines in the delta")
@@ -367,7 +401,7 @@ def prior(out, inp, raw, cmp_ok, ev_ok, d, seal):
     # asked for (the gate would refuse it; the delta-runner is not spawned for it)
     for x in dfiles:
         for h in x["hunks"]:
-            if not any(place(h, s, e, mg, pre)[2] == 0 for s, e, pre in spots.get(x["path"], [])):
+            if not any(place(h, s, e, mg)[0] == 0 for s, e, pre in spots.get(x["path"], [])):
                 reasons.append("delta hunk %s %s changes lines at no single earlier finding: new code needs the full runner" % (x["path"], head_of(h)))
     doc = {"repo": inp["repo"], "pr": inp["pr"], "head": inp["head"], "marker_head": inp["marker_head"],
            "review_id": inp["mine"].get("id"), "pr_author": author, "delta": delta, "fix_margin": mg,
@@ -560,7 +594,7 @@ jq -e 'type == "object"' "$ROOT/config.json" >/dev/null 2>&1 || { echo "fetch-co
 numkey(){ jq -r --arg k "$1" --argjson d "$2" 'if has($k) then .[$k] else $d end | if . == null then $d else . end | if type=="number" and . >= 1 and . == floor then (floor | tostring) else "bad" end' "$ROOT/config.json"; }
 DMAX=$(numkey delta_max_lines 200)
 case $DMAX in bad|''|*[!0-9]*) echo "fetch-context.sh: delta_max_lines in $ROOT/config.json must be a whole number, 1 or more (a JSON number, not a string)" >&2; exit 2;; esac
-# delta_fix_margin: how many lines around a finding's own lines a fix may change (the location rule in DELTA_PY `place`); 0 to 50
+# delta_fix_margin: how many lines around a finding's own lines a fix may change (the location rule in DELTA_PY `place`); 0 to 50 (at 0 a replacement fix exits 3)
 DMARGIN=$(jq -r 'if has("delta_fix_margin") then .delta_fix_margin else 10 end | if . == null then 10 else . end | if type=="number" and . >= 0 and . <= 50 and . == floor then (floor | tostring) else "bad" end' "$ROOT/config.json")
 case $DMARGIN in bad|''|*[!0-9]*) echo "fetch-context.sh: delta_fix_margin in $ROOT/config.json must be a whole number from 0 to 50 (a JSON number, not a string)" >&2; exit 2;; esac
 # --delta-check <dir>: the script-side gate on the delta-runner's verdict (agents/delta-runner.md); no network call, it reads only the
@@ -569,7 +603,7 @@ case $DMARGIN in bad|''|*[!0-9]*) echo "fetch-context.sh: delta_fix_margin in $R
 # JSON files, prior.json eligible with no reason, a complete coverage record, delta.patch readable hunk by hunk and its changed lines at
 # most delta_max_lines, no new finding, every earlier finding named once with verdict `addressed`, a fix signal from the fetch, and cited
 # hunks that are real hunks of the finding's own file which pass the location rule above for THAT finding (every changed line within
-# its lines widened by delta_fix_margin, the `+` lines at most that span, a code change on its own lines, the file not deleted), and every
+# its lines widened by delta_fix_margin, the `+` lines at most that span, a code change ON its own lines, the file not deleted), and every
 # delta hunk cited by an addressed finding. So on exit 0 every changed line of the delta sits at the lines of a finding that cites it;
 # whether it fixes the finding is the delta-runner's verdict. Pass: exit 0, it removes request.draft.json and writes triage.json ([]),
 # sheet.json (recommend COMMENT), replies.draft.json and delta-gate.json for the attended walk (reference/runner.md § Delta re-review).
