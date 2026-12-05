@@ -79,7 +79,7 @@ BUNDLE_DIRS="head base diffs repo-rules"
 BUNDLE_FILES=".bundle-owner manifest.json manifest.json.tmp bundle.json bundle.json.tmp pr.json files.json files.json.tmp diff.patch
   checks.json status.json threads.json threads.raw reviews.json review_comments.json issue_comments.json errors.txt skipped.tsv
   kb-traps.md triage.json sheet.json traps.json ff.json impact.json trivial.json request.draft.json request.json request.json.tmp
-  walk.json kb.json replies.draft.json replies.json sa.md post.log voice.md"
+  walk.json kb.json replies.draft.json replies.json sa.md post.log voice.md delta.patch prior.json delta.json delta-gate.json"
 say(){ printf '%s\n' "$*"; }
 leave(){ # leave CODE: exit with a code of the table above; any other code (what submit-review.sh's table lacks) is 15
   local c=$1

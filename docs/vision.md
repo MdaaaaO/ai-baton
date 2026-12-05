@@ -84,7 +84,7 @@ is on `main` today. A status with a version means it shipped in that release. `p
 | `pr-scan`: your review queue | verifier | PR queue | n/a | existing |
 | `pr-review`: you review another's PR | verifier | PR | n/a | existing |
 | `ticket-close`: outcome comment per criterion | verifier | ticket | n/a | existing |
-| agents `triage`, `review-runner`, `review-lens`, `auto-runner` | verifier | PR review | n/a | existing |
+| agents `triage`, `review-runner`, `review-lens`, `delta-runner`, `auto-runner` | verifier | PR review | n/a | existing |
 | evals (`evals/`): cases the reviewer must pass | verifier | CI | n/a | existing |
 | `alerts-sweep`: classifies new alerts | verifier | alert channel | n/a | existing |
 | `dbt-sqlfluff-fixes`: clears recurring lint findings | verifier | PR | n/a | existing |

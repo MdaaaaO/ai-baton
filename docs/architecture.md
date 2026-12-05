@@ -63,7 +63,7 @@ flowchart TB
   always-on layer.
 - **Skills and agents**: Claude Code discovers `skills/*/SKILL.md` and `agents/*.md` (clone path) or the plugin's
   copies (`docs/packaging.md`). A skill body loads on invoke; a `context: fork` skill runs under the agent its
-  `agent:` names (`triage`, `review-runner`, `auto-runner`) and returns a brief, never acts. The other three agents run under no skill: `review-runner` starts `review-lens` by name, and the swarm's
+  `agent:` names (`triage`, `review-runner`, `auto-runner`) and returns a brief, never acts. The other four agents run under no skill: `review-runner` starts `review-lens` by name, `pr-review`'s main session starts `delta-runner` by name, and the swarm's
   orchestrator starts `verifier` and `builder` by name (`docs/swarm.md`).
 - **Engine**: every script under `context-db/bin/` (reference: `docs/engine-cli.md`) reads the environment through
   `kit_profile.py` and the env store through `kb.py`; `session.py` / `gen_sessions.py` keep the registry,

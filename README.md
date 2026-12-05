@@ -214,7 +214,7 @@ explains the clone's hooks and guards.
 | Swarm mode | `epic-discover` · `epic-decompose` · `swarm-run` · `swarm-inbox` · `swarm-status` |
 | Needs a system (`systems.*`) | `sign-queue` · `slack-draft` · `alerts-sweep` · `aws-sso-login` · `dbt-sqlfluff-fixes` · `notion-page-review` |
 
-It ships six agents (`triage`, `review-runner`, `review-lens`, `auto-runner`, `verifier`, `builder`) and `context-db/`
+It ships seven agents (`triage`, `review-runner`, `review-lens`, `delta-runner`, `auto-runner`, `verifier`, `builder`) and `context-db/`
 (`make -C $BATON/context-db help`). [`docs/skills.md`](docs/skills.md) describes each.
 
 ## Documentation

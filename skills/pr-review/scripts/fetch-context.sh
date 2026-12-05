@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fetch-context.sh <owner/repo> <pr> [--out DIR] [--no-bundle]
+# fetch-context.sh <owner/repo> <pr> [--out DIR] [--no-bundle]  |  fetch-context.sh --delta-check <bundle dir>
 # Snapshots everything a review needs into one directory and decides the review mode. Read-only.
 # Fail-closed: a fetch that fails after a retry aborts (exit 1) — a swallowed error must never read as "no reviews".
 # A review-thread list that stops at a failed page is not fatal: threads_complete=false in the manifest, one line in errors.txt.
@@ -37,9 +37,383 @@
 # trivial-check.py, auto-runner, row-state.py and pr-scan.sh read neither.
 # voice.md: with config.json voice_file set (a path from the workspace root), the first 30 lines (at most 8192 bytes) of that file, for agents/review-runner.md step 6 (the
 # only reader; auto-runner does not draft inline text) and removed by post.sh with the rest of the bundle. Unset: no file. A bad or unreadable path: one line in errors.txt, exit 0, no file.
+# Threads: a thread's root is its first comment and its last comment is read on its own (`last:comments(last:1)`, the read
+# reply-threads.sh makes), so last_author and n_comments hold past the 50 comments the list reads; a thread over 50 gets `last_comment`.
+# Delta (#785), follow_up mode only: delta.patch (compare <marker head>...<head>, one `--- a/ +++ b/` section per file) and prior.json
+# (our earlier findings: thread id, resolved_by, outdated flag, anchored_lines_changed, the author's last reply, and `eligible` with
+# every `reasons` line that keeps the cheap delta-runner path closed). Every fetch removes delta.patch, prior.json, delta.json and
+# delta-gate.json first; any other mode writes none. A compare or events read that fails is a reason, never an exit: the full runner
+# is the default. `fetch-context.sh --delta-check <dir>` is the script-side gate on the delta-runner's delta.json (its own block below:
+# exit 0 close-out, 3 full runner, 2 usage). delta_max_lines (config.json, a whole number, 1 or more, default 200) caps the delta.
 # Prints the manifest summary; the SKILL tells the model what to do with it.
 set -uo pipefail
 FILES_CAP=3000   # the files API lists at most this many files: a list this long may be cut, so never complete
+# DELTA_PY: the one program behind the delta files (#785). `count IN RAW` prints how many earlier findings of ours the threads
+# hold; `prior OUT IN RAW CMP_OK EV_OK DIR` writes delta.patch and prior.json and prints the summary line; `check CTX DMAX` is
+# the gate of --delta-check. An earlier finding = a thread whose first comment is ours, opened in our last kit review or still
+# unresolved. Its lines are "changed" only when a delta hunk's old range (our reviewed head's coordinates, context lines included)
+# overlaps the finding's original lines, the comment sits on that head and on the RIGHT side, and the file kept its name.
+DELTA_PY=$(cat <<'PY'
+import hashlib, json, os, re, sys
+HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+MARKER = re.compile(r"<!--\s*pr-review:v1\b[^>]*-->")
+
+def one_hunk(lines, i):
+    """((a, b, c, d, adds, dels), next index) for the hunk whose header is lines[i]; (None, i) when the text does not add up"""
+    m = HUNK.match(lines[i])
+    if not m:
+        return None, i
+    a, b = int(m[1]), int(m[2]) if m[2] is not None else 1
+    c, d = int(m[3]), int(m[4]) if m[4] is not None else 1
+    ob, nb, adds, dels, i = b, d, 0, 0, i + 1
+    while (ob > 0 or nb > 0) and i < len(lines):
+        t = lines[i][:1]
+        if t in (" ", ""):
+            ob -= 1; nb -= 1
+        elif t == "-":
+            ob -= 1; dels += 1
+        elif t == "+":
+            nb -= 1; adds += 1
+        elif t != "\\":
+            return None, i
+        i += 1
+    if ob != 0 or nb != 0:
+        return None, i
+    while i < len(lines) and lines[i].startswith("\\"):
+        i += 1
+    return (a, b, c, d, adds, dels), i
+
+def split(text):
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+def hunks_of(patch):
+    lines, i, out = split(patch), 0, []
+    while i < len(lines):
+        h, i = one_hunk(lines, i)
+        if h is None:
+            return None
+        out.append(h)
+    return out or None
+
+def parse_delta(text):
+    """[{old, path, hunks}] of delta.patch as this script writes it; None when any part cannot be read"""
+    lines, i, files = split(text), 0, []
+    while i < len(lines):
+        if not (lines[i].startswith("--- a/") and i + 1 < len(lines) and lines[i + 1].startswith("+++ b/")):
+            return None
+        old, new, hs = lines[i][6:], lines[i + 1][6:], []
+        i += 2
+        while i < len(lines) and lines[i].startswith("@@"):
+            h, i = one_hunk(lines, i)
+            if h is None:
+                return None
+            hs.append(h)
+        if not hs or any(f["path"] == new for f in files):
+            return None
+        files.append({"old": old, "path": new, "hunks": hs})
+    return files
+
+def head_of(h):
+    return "@@ -%d,%d +%d,%d @@" % h[:4]
+
+def covers(h, s, e):
+    a, b = h[0], h[1]
+    if b == 0:
+        return s - 1 <= a <= e
+    return a <= e and a + b - 1 >= s
+
+def threads(raw):
+    with open(raw, encoding="utf-8") as f:
+        return [json.loads(x) for x in f if x.strip()]
+
+def nodes(t, k):
+    v = t.get(k) or {}
+    return [n for n in (v.get("nodes") or []) if isinstance(n, dict)]
+
+def login(n):
+    return ((n or {}).get("author") or {}).get("login")
+
+def earlier(inp, ts):
+    """the threads that hold our earlier findings, with their root comment"""
+    out = []
+    for t in ts:
+        first = nodes(t, "comments")
+        root = (nodes(t, "root") or first[:1] or [None])[0]
+        if root is None or login(root) != inp["me"]:
+            continue
+        rid = ((root.get("pullRequestReview") or {}).get("databaseId"))
+        if rid == inp["mine"].get("id") or not t.get("isResolved"):
+            out.append((t, root))
+    return out
+
+def body_text(inp):
+    b = MARKER.sub("", inp["mine"].get("body") or "")
+    foot = (inp.get("footer") or "").strip()
+    if foot:
+        b = b.replace(foot, "")
+    rest = [x.strip() for x in b.splitlines() if x.strip()]
+    return rest if not (len(rest) == 1 and rest[0].startswith("Checked:")) else []
+
+def write(path, text):
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(path + ".tmp", path)
+
+def prior(out, inp, raw, cmp_ok, ev_ok, d):
+    reasons, dmax, me, author = [], inp["dmax"], inp["me"], inp["pr_author"]
+    delta = {"from": inp["marker_head"], "to": inp["head"], "status": None, "files": 0, "lines": 0, "hunks": 0, "max_lines": dmax, "sha256": None}
+    dfiles = []
+    cmp = None
+    if cmp_ok == "1":
+        try:
+            with open(os.path.join(d, "compare.json"), encoding="utf-8") as f:
+                cmp = json.load(f)
+        except Exception:
+            cmp = None
+    if not isinstance(cmp, dict):
+        reasons.append("the compare of our reviewed head with the head could not be read")
+    else:
+        delta["status"] = cmp.get("status")
+        if cmp.get("status") != "ahead" or cmp.get("behind_by") != 0:
+            reasons.append("the head is not a fast-forward of our reviewed head (compare status %s): history was rewritten" % cmp.get("status"))
+        commits = cmp.get("commits") if isinstance(cmp.get("commits"), list) else []
+        if cmp.get("total_commits") != len(commits):
+            reasons.append("the compare lists only part of the delta's commits")
+        if any(len((c or {}).get("parents") or []) > 1 for c in commits):
+            reasons.append("a merge commit in the delta: it can carry code no finding asked for")
+        files = cmp.get("files")
+        if not isinstance(files, list) or not files:
+            reasons.append("the compare lists no changed file")
+            files = []
+        if len(files) >= 300:
+            reasons.append("the compare lists 300 files or more: the list may be cut")
+        for f in files:
+            p = f.get("filename") if isinstance(f, dict) else None
+            if not isinstance(p, str) or not p or "\n" in p or "\n" in (f.get("previous_filename") or ""):
+                reasons.append("a delta file name cannot be read"); continue
+            delta["lines"] += int(f.get("additions") or 0) + int(f.get("deletions") or 0)
+            hs = hunks_of(f["patch"]) if isinstance(f.get("patch"), str) and f.get("patch") else None
+            if hs is None:
+                reasons.append("no readable patch for %s in the delta" % p); continue
+            dfiles.append({"old": f.get("previous_filename") or p, "path": p, "patch": f["patch"], "hunks": hs})
+        delta["files"], delta["hunks"] = len(files), sum(len(x["hunks"]) for x in dfiles)
+        if delta["lines"] > dmax:
+            reasons.append("the delta has %d changed lines, over delta_max_lines=%d" % (delta["lines"], dmax))
+    if dfiles:
+        text = "".join("--- a/%s\n+++ b/%s\n%s\n" % (x["old"], x["path"], x["patch"].rstrip("\n")) for x in dfiles)
+        write(os.path.join(out, "delta.patch"), text)
+        delta["sha256"] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    if ev_ok != "1":
+        reasons.append("the PR's events could not be read: a base retarget cannot be ruled out")
+    else:
+        try:
+            with open(os.path.join(d, "events.json"), encoding="utf-8") as f:
+                ev = json.load(f)
+            since = inp["mine"].get("submitted_at") or ""
+            if any(isinstance(e, dict) and e.get("event") == "base_ref_changed" and (e.get("created_at") or "") >= since for e in ev):
+                reasons.append("the PR's base was changed after our review")
+        except Exception:
+            reasons.append("the PR's events could not be read: a base retarget cannot be ruled out")
+    if inp.get("threads_complete") is not True:
+        reasons.append("the review thread list is incomplete")
+    cov = inp.get("coverage") or {}
+    if cov.get("files_complete") is not True or cov.get("unreadable") != []:
+        reasons.append("the coverage record is not complete (files_complete, unreadable)")
+    if body_text(inp):
+        reasons.append("our last review's body holds text no thread carries")
+    found = []
+    for n, (t, root) in enumerate(earlier(inp, threads(raw)), 1):
+        first = nodes(t, "comments")
+        last = (nodes(t, "last") or first[-1:] or [None])[0]
+        total = (t.get("last") or {}).get("totalCount")
+        total = total if isinstance(total, int) else len(first)
+        read = first + ([last] if last is not None and total > len(first) else [])
+        reply = next((c for c in reversed(read) if login(c) == author), None)
+        path, side = t.get("path"), t.get("diffSide")
+        oline, ostart = t.get("originalLine"), t.get("originalStartLine") or t.get("originalLine")
+        commit = (root.get("originalCommit") or {}).get("oid")
+        why, changed, cited = [], None, []
+        if not isinstance(path, str) or not path:
+            why.append("its file cannot be read")
+        elif side != "RIGHT" or commit != inp["marker_head"] or not isinstance(oline, int):
+            why.append("its lines are not on our reviewed head's new side")
+        elif cmp is not None:
+            df = next((x for x in dfiles if x["path"] == path or x["old"] == path), None)
+            if df is not None and (df["path"] != path or df["old"] != path):
+                why.append("its file was renamed in the delta")
+            else:
+                cited = [head_of(h) for h in (df["hunks"] if df else []) if covers(h, ostart, oline)]
+                changed = bool(cited)
+                if not changed:
+                    why.append("no change at its lines in the delta")
+        if total > len(read):
+            why.append("its thread has %d comments, only the first 50 and the last were read" % total)
+        if login(last) not in (me, author):
+            why.append("a third party spoke last in its thread")
+        fx = changed is True and not why
+        found.append({"n": n, "thread_id": t.get("id"), "path": path, "line": t.get("line"), "original_line": oline,
+                      "original_start_line": ostart, "side": side, "original_commit": commit,
+                      "review_id": (root.get("pullRequestReview") or {}).get("databaseId"), "is_resolved": bool(t.get("isResolved")),
+                      "resolved_by": (t.get("resolvedBy") or {}).get("login"), "is_outdated": bool(t.get("isOutdated")),
+                      "root_author": login(root), "root_id": root.get("databaseId"), "body": (root.get("body") or "")[:600],
+                      "last_author": login(last), "n_comments": total,
+                      "last_reply": None if reply is None else {"author": login(reply), "body": (reply.get("body") or "")[:600],
+                                                                  "created_at": reply.get("createdAt"), "url": reply.get("url")},
+                      "anchored_lines_changed": changed, "hunks": cited, "fix_signal": fx, "why": why})
+        for w in why:
+            reasons.append("finding %d (%s:%s): %s" % (n, path, oline, w))
+    if not found:
+        reasons.append("no earlier finding of ours to close")
+    doc = {"repo": inp["repo"], "pr": inp["pr"], "head": inp["head"], "marker_head": inp["marker_head"],
+           "review_id": inp["mine"].get("id"), "pr_author": author, "delta": delta, "threads_complete": inp.get("threads_complete"),
+           "findings": found, "eligible": not reasons, "reasons": reasons}
+    write(os.path.join(out, "prior.json"), json.dumps(doc, indent=1) + "\n")
+    if reasons:
+        more = " (+%d more, prior.json reasons)" % (len(reasons) - 1) if len(reasons) > 1 else ""
+        print("delta: full runner - %s%s" % (reasons[0], more))
+    else:
+        print("delta: eligible for the delta-runner - %d earlier findings, %d changed lines in %d hunks" % (len(found), delta["lines"], delta["hunks"]))
+
+def load(ctx, name):
+    p = os.path.join(ctx, name)
+    if os.path.islink(p) or not os.path.isfile(p):
+        raise ValueError("no %s in the bundle (or a symlink)" % name)
+    with open(p, encoding="utf-8") as f:
+        return f.read() if name.endswith(".patch") else json.load(f)
+
+def check(ctx, dmax):
+    r, done = [], []
+    try:
+        man, pri, ver, text = (load(ctx, n) for n in ("manifest.json", "prior.json", "delta.json", "delta.patch"))
+        load(ctx, "bundle.json")
+    except Exception as e:
+        return gate(ctx, ["a gate input cannot be read: %s" % e], None)
+    head = man.get("head") if isinstance(man, dict) else None
+    if not isinstance(pri, dict) or not isinstance(ver, dict):
+        return gate(ctx, ["prior.json or delta.json is not a JSON object"], None)
+    if man.get("mode") != "follow_up":
+        r.append("the bundle's mode is %s, not follow_up" % man.get("mode"))
+    if not head or pri.get("head") != head or ver.get("head") != head:
+        r.append("prior.json or delta.json names another head than manifest.json")
+    if pri.get("eligible") is not True or pri.get("reasons"):
+        r.append("prior.json closed the delta path")
+    cov = man.get("coverage") or {}
+    if cov.get("files_complete") is not True or cov.get("unreadable") != []:
+        r.append("the coverage record is not complete")
+    if hashlib.sha256(text.encode("utf-8")).hexdigest() != (pri.get("delta") or {}).get("sha256"):
+        r.append("delta.patch is not the one the fetch wrote")
+    files = parse_delta(text)
+    if files is None:
+        return gate(ctx, r + ["delta.patch cannot be read hunk by hunk"], None)
+    lines = sum(h[4] + h[5] for f in files for h in f["hunks"])
+    if lines > dmax:
+        r.append("the delta has %d changed lines, over delta_max_lines=%d" % (lines, dmax))
+    pf = pri.get("findings") if isinstance(pri.get("findings"), list) else []
+    if not pf:
+        r.append("prior.json holds no earlier finding")
+    if ver.get("new_findings") != []:
+        r.append("the delta-runner reports new findings (or no new_findings list)")
+    vf = ver.get("findings") if isinstance(ver.get("findings"), list) else None
+    if vf is None or not all(isinstance(x, dict) for x in vf):
+        return gate(ctx, r + ["delta.json has no findings list"], None)
+    ids = [x.get("thread_id") for x in vf]
+    if len(set(ids)) != len(ids) or set(ids) != {f.get("thread_id") for f in pf}:
+        r.append("delta.json does not name each earlier finding exactly once")
+    used = set()
+    byid = {x.get("thread_id"): x for x in vf}
+    for f in pf:
+        v, tag = byid.get(f.get("thread_id")), "finding %s (%s)" % (f.get("n"), f.get("path"))
+        if f.get("fix_signal") is not True:
+            r.append("%s: the fetch found no fix signal" % tag); continue
+        if v is None:
+            continue
+        if v.get("verdict") != "addressed":
+            r.append("%s: verdict %s" % (tag, v.get("verdict"))); continue
+        hs = v.get("hunks")
+        if not isinstance(hs, list) or not hs:
+            r.append("%s: no hunk cited" % tag); continue
+        hit = False
+        for c in hs:
+            p, hd = (c.get("path"), c.get("hunk")) if isinstance(c, dict) else (None, None)
+            m = HUNK.match(hd) if isinstance(hd, str) else None
+            df = next((x for x in files if x["path"] == p), None)
+            h = None
+            if m and df is not None:
+                want = (int(m[1]), int(m[2]) if m[2] is not None else 1, int(m[3]), int(m[4]) if m[4] is not None else 1)
+                h = next((x for x in df["hunks"] if x[:4] == want), None)
+            if h is None or p != f.get("path") or df["old"] != p:
+                r.append("%s: cited hunk %s %s is not a hunk of its file in delta.patch" % (tag, p, hd)); hit = None; break
+            used.add((p, h[:4]))
+            hit = hit or covers(h, f.get("original_start_line") or f.get("original_line"), f.get("original_line"))
+        if hit is False:
+            r.append("%s: no cited hunk touches its lines" % tag)
+        elif hit:
+            done.append({"thread_id": f.get("thread_id"), "path": f.get("path"), "hunks": [c.get("hunk") for c in hs]})
+    left = ["%s %s" % (x["path"], head_of(h)) for x in files for h in x["hunks"] if (x["path"], h[:4]) not in used]
+    if left:
+        r.append("%d delta hunk(s) no addressed finding cites (%s): code no finding asked for needs the full runner" % (len(left), left[0]))
+    return gate(ctx, r, (man, pri, done))
+
+def gate(ctx, reasons, ok):
+    g = os.path.join(ctx, "delta-gate.json")
+    if not reasons:
+        man, pri, done = ok
+        me, author = man.get("me"), pri.get("pr_author")
+        humans = {h.get("login") for h in (man.get("humans") or []) if isinstance(h, dict)}
+        rows = []
+        for f in pri["findings"]:
+            if f.get("is_resolved") or f.get("last_author") == me:
+                continue
+            la = f.get("last_author")
+            rows.append({"thread_id": f["thread_id"], "location": "%s:%s" % (f.get("path"), f.get("line") or f.get("original_line")),
+                         "role": "author" if la == author else ("reviewer" if la in humans else "bot"),
+                         "last_said": "\n".join(((f.get("last_reply") or {}).get("body") or "").splitlines()[:3]),
+                         "proposed_reply": "Addressed in the latest push, thanks.", "can_resolve": True})
+        sheet = {"repo": man.get("repo"), "pr": man.get("pr"), "head": man.get("head"), "recommend": "COMMENT", "needs": [],
+                 "unverified_traps": [], "demoted": [], "settled_unreadable": [],
+                 "note": ["delta re-review: %d earlier findings addressed, each cited hunk checked against delta.patch by fetch-context.sh --delta-check; no other code in the delta; traps and lenses not run" % len(done)],
+                 "wbd": "not assessed (delta re-review)", "lenses": [], "delta": True}
+        try:
+            for n in ("request.draft.json", "delta-gate.json"):
+                if os.path.lexists(os.path.join(ctx, n)):
+                    os.remove(os.path.join(ctx, n))
+            write(os.path.join(ctx, "triage.json"), "[]\n")
+            write(os.path.join(ctx, "replies.draft.json"), json.dumps({"threads": rows}, indent=1) + "\n")
+            write(os.path.join(ctx, "sheet.json"), json.dumps(sheet, indent=1) + "\n")
+            write(g, json.dumps({"head": man.get("head"), "ok": True, "addressed": done, "reasons": []}, indent=1) + "\n")
+        except Exception as e:
+            for n in ("sheet.json", "triage.json", "replies.draft.json"):
+                try:
+                    os.remove(os.path.join(ctx, n))
+                except OSError:
+                    pass
+            reasons = ["the close-out sheet could not be written: %s" % e]
+        else:
+            print("delta: close-out - all %d earlier findings addressed, each cited hunk checked against delta.patch; triage.json, sheet.json and replies.draft.json written for the walk" % len(done))
+            return 0
+    try:
+        write(g, json.dumps({"ok": False, "reasons": reasons}, indent=1) + "\n")
+    except Exception:
+        pass
+    more = " (+%d more, delta-gate.json)" % (len(reasons) - 1) if len(reasons) > 1 else ""
+    print("delta: full runner - %s%s" % (reasons[0], more))
+    return 3
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if a[0] == "count":
+        with open(a[1], encoding="utf-8") as f:
+            print(len(earlier(json.load(f), threads(a[2]))))
+    elif a[0] == "prior":
+        with open(a[2], encoding="utf-8") as f:
+            prior(a[1], json.load(f), a[3], a[4], a[5], a[6])
+    elif a[0] == "check":
+        sys.exit(check(a[1], int(a[2])))
+PY
+)
 KIT="$(cd "$(dirname "$0")/../../.." && pwd)"
 # the workspace's .context/ (#74) the way every kit script finds it (kit_profile.py context), never from this
 # script's location: on a plugin install that is Claude Code's plugin cache, wiped on update. PR_REVIEW_HOME overrides.
@@ -49,12 +423,31 @@ export PR_REVIEW_HOME=${PR_REVIEW_HOME:-$CTX/state/pr-review}; ROOT=$PR_REVIEW_H
 eval "$(python3 "$KIT/context-db/bin/kit_profile.py" gh-env)"  # github.sandbox_token_prefix, if any
 [ -r "$ROOT/config.json" ] || { echo "fetch-context.sh: no readable config.json at $ROOT" >&2; exit 2; }
 jq -e 'type == "object"' "$ROOT/config.json" >/dev/null 2>&1 || { echo "fetch-context.sh: config.json at $ROOT cannot be parsed" >&2; exit 2; }
+# bundle_max_files, bundle_max_kb and delta_max_lines are checked like bundle_blob_max_kb: a bad value is exit 2 before anything is deleted, never a skipped block
+numkey(){ jq -r --arg k "$1" --argjson d "$2" 'if has($k) then .[$k] else $d end | if . == null then $d else . end | if type=="number" and . >= 1 and . == floor then (floor | tostring) else "bad" end' "$ROOT/config.json"; }
+DMAX=$(numkey delta_max_lines 200)
+case $DMAX in bad|''|*[!0-9]*) echo "fetch-context.sh: delta_max_lines in $ROOT/config.json must be a whole number, 1 or more (a JSON number, not a string)" >&2; exit 2;; esac
+# --delta-check <dir>: the script-side gate on the delta-runner's verdict (agents/delta-runner.md); no network call, it reads only the
+# bundle dir. It re-reads manifest.json, bundle.json, prior.json, delta.patch and delta.json, and passes only when ALL hold: mode
+# follow_up, one head in all three JSON files, prior.json eligible with no reason, a complete coverage record, delta.patch byte-equal to
+# the fetch's (prior.json delta.sha256) and readable hunk by hunk, its changed lines at most delta_max_lines, no new finding, every earlier
+# finding named once with verdict `addressed`, a fix signal from the fetch and at least one cited hunk that is a real hunk of the
+# finding's own file in delta.patch and overlaps its lines (every cited hunk must be of that file), and every delta hunk cited by some
+# finding (code no finding asked for needs the full runner). Pass: exit 0, it removes request.draft.json and writes triage.json ([]),
+# sheet.json (recommend COMMENT), replies.draft.json and delta-gate.json for the attended walk (reference/runner.md § Delta re-review).
+# Anything else, a crash included: exit 3, delta-gate.json with every reason, one line: spawn the full review-runner. Exit 2: usage
+# (no dir, a symlink) or a bad config value; nothing written.
+if [ "${1:-}" = --delta-check ]; then
+  dc=${2:-}; [ $# -eq 2 ] && [ -n "$dc" ] && [ -d "$dc" ] && [ ! -L "$dc" ] || { echo "usage: fetch-context.sh --delta-check <bundle dir> (a directory, not a symlink)" >&2; exit 2; }
+  python3 -I -c "$DELTA_PY" check "$dc" "$DMAX"; rc=$?
+  [ "$rc" = 0 ] && exit 0
+  [ "$rc" = 3 ] || echo "delta: full runner - the gate stopped with exit $rc"
+  exit 3
+fi
 # the login and the bot list are facts (#48), read through the one reader — config.json holds tuning only
 FACTS=$(python3 "$KIT/context-db/bin/kit_profile.py" review-facts --need login) \
   || { echo "fetch-context.sh: no GitHub login (the kit_profile line above names where to set it)" >&2; exit 2; }
 ME=$(jq -r .login <<<"$FACTS"); BOTS=$(jq -c .bots <<<"$FACTS")
-# bundle_max_files and bundle_max_kb are checked like bundle_blob_max_kb: a bad value is exit 2 before anything is deleted, never a skipped block
-numkey(){ jq -r --arg k "$1" --argjson d "$2" 'if has($k) then .[$k] else $d end | if . == null then $d else . end | if type=="number" and . >= 1 and . == floor then (floor | tostring) else "bad" end' "$ROOT/config.json"; }
 BMAXF=$(numkey bundle_max_files 60); BMAXKB=$(numkey bundle_max_kb 200)
 for k in bundle_max_files:$BMAXF bundle_max_kb:$BMAXKB; do case ${k#*:} in bad|''|*[!0-9]*) echo "fetch-context.sh: ${k%%:*} in $ROOT/config.json must be a whole number, 1 or more (a JSON number, not a string)" >&2; exit 2;; esac; done
 # bundle_blob_max_kb: a cap on the BYTES of one stored blob (the `.changes x 80` proxy below, bundle_max_kb, sees only changed lines, so a
@@ -101,7 +494,10 @@ if [ -e "$out" ] || [ -L "$out" ]; then
 fi
 mkdir -p "$out"; jq -cn --arg r "$repo" --argjson n "$pr" '{repo:$r,pr:$n}' > "$out/.bundle-owner" || { echo "fetch-context.sh: cannot write $out/.bundle-owner" >&2; exit 2; }
 ERR=$out/errors.txt; : > "$ERR"
-fail(){ echo "error: $*" >&2; echo "FATAL: $*" >> "$ERR"; exit 1; }
+# the delta files belong to one fetch (header): gone before any network call, so a failed fetch leaves none
+rm -f "$out/delta.patch" "$out/delta.patch.tmp" "$out/prior.json" "$out/prior.json.tmp" "$out/delta.json" "$out/delta-gate.json" "$out/delta-gate.json.tmp"
+TRAW=""
+fail(){ echo "error: $*" >&2; echo "FATAL: $*" >> "$ERR"; [ -z "$TRAW" ] || rm -f "$TRAW"; exit 1; }
 # get <args…>: 2 attempts, valid non-empty output required; stdout = the response
 get(){ local i rc o; for i in 1 2; do o=$(gh api "$@" 2>>"$ERR"); rc=$?; if [ $rc -eq 0 ] && [ -n "$o" ]; then printf '%s' "$o"; return 0; fi; [ $i -eq 1 ] && sleep 2; done; echo "FAIL gh api $* (rc=$rc)" >> "$ERR"; return 1; }
 pages(){ local o; o=$(get --paginate "$1") || return 1; jq -sc 'add // []' <<<"$o" || return 1; }
@@ -199,8 +595,9 @@ jq -sc '[.[].check_runs[]? | {name, status, conclusion, app: .app.slug, url: .ht
 st=$(get "repos/$repo/commits/$head/status") || fail "cannot fetch the combined status"
 jq -c '{state, total_count, statuses: [.statuses[]? | {context, state, target_url}]}' <<<"$st" > "$out/status.json"
 
-# review threads (GraphQL, cursor-paginated; comments capped at 50 per thread)
-q='query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:50,after:$c){pageInfo{hasNextPage endCursor}nodes{id isResolved isOutdated path line originalLine diffSide comments(first:50){nodes{databaseId author{login} body createdAt url}}}}}}}'
+# review threads (GraphQL, cursor-paginated; comments capped at 50 per thread, the root and the last comment read on their own:
+# first:1 and last:1, as reply-threads.sh reads them, so last_author and n_comments hold for a thread of any length)
+q='query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:50,after:$c){pageInfo{hasNextPage endCursor}nodes{id isResolved isOutdated path line originalLine originalStartLine diffSide resolvedBy{login} comments(first:50){nodes{databaseId author{login} body createdAt url}} root:comments(first:1){nodes{databaseId author{login} body url pullRequestReview{databaseId} originalCommit{oid}}} last:comments(last:1){totalCount nodes{databaseId author{login} body createdAt url}}}}}}}'
 cursor=""; : > "$out/threads.raw"; complete=true
 while :; do
   if [ -n "$cursor" ]; then resp=$(get graphql -f query="$q" -F o="$o" -F r="$r" -F n="$pr" -F c="$cursor"); else resp=$(get graphql -f query="$q" -F o="$o" -F r="$r" -F n="$pr"); fi
@@ -210,9 +607,11 @@ while :; do
 done
 jq -s --arg me "$ME" '[.[] | {id, is_resolved: .isResolved, is_outdated: .isOutdated, path, line: (.line // .originalLine), side: .diffSide,
    root_author: .comments.nodes[0].author.login, root_id: .comments.nodes[0].databaseId, mine: (.comments.nodes[0].author.login==$me),
-   last_author: (.comments.nodes[-1].author.login), n_comments: (.comments.nodes|length),
-   comments: [.comments.nodes[] | {id: .databaseId, author: .author.login, body, created_at: .createdAt, url}]}]' "$out/threads.raw" > "$out/threads.json"
-rm -f "$out/threads.raw"
+   last_author: (.last.nodes[0].author.login // .comments.nodes[-1].author.login), n_comments: (.last.totalCount // (.comments.nodes|length)),
+   comments: [.comments.nodes[] | {id: .databaseId, author: .author.login, body, created_at: .createdAt, url}]}
+   + (if (.last.totalCount // 0) > (.comments.nodes|length) then {last_comment: (.last.nodes[0] | {id: .databaseId, author: .author.login, body, created_at: .createdAt, url})} else {} end)]' "$out/threads.raw" > "$out/threads.json"
+# the raw nodes (root review id, original commit, resolvedBy) stay for the delta step only, outside the bundle dir
+TRAW=$(mktemp "${TMPDIR:-/tmp}/fetch-threads.XXXXXX") && mv "$out/threads.raw" "$TRAW" || { TRAW=""; rm -f "$out/threads.raw"; }
 
 # mode decision: our last kit review (my-review.jq: the marker naming the commit the review sits on; never PENDING or DISMISSED,
 # never an empty-body thread reply) against the live head. No kit review: full (also when the only reviews of ours are hand,
@@ -570,13 +969,33 @@ print("skipped (%s)" % why if why else "applied %d" % dropped)
      --slurpfile np <(jq -c '[.[].path]' <<<"$NOPATCH") --argjson bh "$bundled_head" --argjson bb "$bundled_base" --argjson sk "$skipped" --arg kb "$out/kb-traps.md" --arg skd "$out/skipped.tsv" \
      '{manifest: $m[0],
        files: [$f[0][] | {filename, status, additions, deletions, changes, previous_filename, head: ("head/" + .filename), base: ("base/" + (.previous_filename // .filename)), diff: (.filename as $fn | if ($np[0] | map(. == $fn) | any) then null else "diffs/" + .filename + ".patch" end)}],
-       unresolved_threads: [$t[0][] | select(.is_resolved|not) | {id, path, line, root_author, last_author, mine, n_comments, last_comment: (.comments[-1] | {author, body: .body[:600], url})}],
+       unresolved_threads: [$t[0][] | select(.is_resolved|not) | {id, path, line, root_author, last_author, mine, n_comments, last_comment: ((.last_comment // .comments[-1]) | {author, body: .body[:600], url})}],
        checks: $c[0], status: $s[0],
        coverage: $m[0].coverage,
        bundle: {head_files: $bh, base_files: $bb, skipped: $sk, skipped_detail: $skd, kb_traps: $kb, traps: $m[0].traps, note: "the review reads this dir: for a touched file listed in skipped.tsv (a repo-rules/ row is a rule file, never a touched one), diffs/<path>.patch is the evidence and one bounded live read is allowed (agents/review-runner.md § Contract); a file with diff null or listed in coverage.unreadable has no patch here: it is not reviewed until read, never assumed clean"}}' > "$out/bundle.json.tmp" 2>>"$ERR" && mv "$out/bundle.json.tmp" "$out/bundle.json" || fail "bundle.json build failed (see $ERR)"
   BUNDLE_DONE=1
 fi
 
+# ---- delta (#785): follow_up mode with at least one earlier finding of ours; no finding, no file and no line (the full runner) ----
+delta_line=""
+if [ "$mode" = follow_up ] && [ -n "$TRAW" ] && DIN=$(mktemp -d "${TMPDIR:-/tmp}/fetch-delta.XXXXXX"); then
+  jq -n --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg mh "$marker_head" --arg me "$ME" --argjson dmax "$DMAX" \
+    --arg footer "$(jq -r '.footer // ""' "$ROOT/config.json" 2>/dev/null)" --argjson mine "$mine" --slurpfile m "$out/manifest.json" \
+    '{repo: $repo, pr: $pr, head: $head, marker_head: $mh, me: $me, dmax: $dmax, footer: $footer, mine: $mine,
+      pr_author: $m[0].pr_meta.author, threads_complete: $m[0].threads_complete, coverage: $m[0].coverage}' > "$DIN/in.json" 2>>"$ERR" \
+    && nf=$(python3 -I -c "$DELTA_PY" count "$DIN/in.json" "$TRAW" 2>>"$ERR") || nf=x
+  case $nf in
+    0) ;;
+    ''|*[!0-9]*) delta_line="delta: full runner - the earlier findings could not be read"; echo "delta: the earlier findings could not be read: no prior.json" >> "$ERR" ;;
+    *) cmp_ok=0; ev_ok=0
+       get "repos/$repo/compare/$marker_head...$head" > "$DIN/compare.json" && cmp_ok=1
+       pages "repos/$repo/issues/$pr/events?per_page=100" > "$DIN/events.json" && ev_ok=1
+       delta_line=$(python3 -I -c "$DELTA_PY" prior "$out" "$DIN/in.json" "$TRAW" "$cmp_ok" "$ev_ok" "$DIN" 2>>"$ERR") \
+         || { rm -f "$out/prior.json" "$out/prior.json.tmp" "$out/delta.patch" "$out/delta.patch.tmp"; echo "delta: prior.json could not be built" >> "$ERR"; delta_line="delta: full runner - prior.json could not be built"; } ;;
+  esac
+  rm -rf "$DIN"
+fi
+[ -z "$TRAW" ] || rm -f "$TRAW"
 echo "context: $out"
 jq -r '"\(.repo)#\(.pr) · head \(.head[:9]) · base \(.base[:9]) (merge base \(if .merge_base then .merge_base[:9] else "unknown, base.sha used" end)) · mode \(.mode) · \(.pr_meta.author): \(.pr_meta.title)\n+\(.pr_meta.additions)/-\(.pr_meta.deletions) in \(.pr_meta.changed_files) files · \(.pr_meta.mergeable_state) · draft=\(.pr_meta.draft) · \(.pr_meta.state) · base \(.pr_meta.base_ref)\(if .pr_meta.base_ref!=.pr_meta.default_branch then " (STACKED, default \(.pr_meta.default_branch))" else "" end) · labels \(.pr_meta.labels|join(","))\nhumans: \(if (.humans|length)==0 then "none" else (.humans|map("\(.login)=\(.state)@\(.commit)")|join(" ")) end) · bot: \(.bot_assessment)\nthreads: \(.threads.unresolved)/\(.threads.total) unresolved (mine \(.threads.mine_unresolved), awaiting me \(.threads.mine_awaiting_me)) complete=\(.threads_complete) · checks not green: \(.checks.not_green|join("; ")|if .=="" then "none" else . end) pending=\(.checks.pending) · status \(.checks.status.state)/\(.checks.status.total)\(if (.checks.status.not_success|length)>0 then " (" + (.checks.status.not_success|join("; ")) + ")" else "" end)\nmy last kit review: \(if .my_last_review==null then "none (no marker review of ours)" else "\(.my_last_review.state) on \(.my_last_review.commit_id[:9]) (marker \(.my_last_review.marker_head[:9]))" end)"' "$out/manifest.json"
 if [ "$bundle" = 1 ]; then
@@ -591,5 +1010,6 @@ if [ "$bundle" = 1 ]; then
   if [ "$traps_filter" = applied ]; then echo "traps: [paths:] filter applied · $paths_dropped trap(s) left out (kb-traps.md, manifest.json traps)"
   else echo "traps: [paths:] filter $traps_filter · every trap kept"; fi
 fi
+[ -z "$delta_line" ] || echo "$delta_line"
 [ -s "$ERR" ] && echo "errors: $(wc -l < "$ERR") lines in $ERR"
 exit 0
