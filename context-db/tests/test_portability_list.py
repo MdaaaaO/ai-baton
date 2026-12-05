@@ -95,12 +95,6 @@ class RunnerRefusesABadList(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertNotIn("== tests.", r.stdout)
 
-    def test_make_refuses_one_module_and_a_list_together(self):
-        r = subprocess.run(["make", "-C", str(TESTS.parent), "test", "T=test_kb", "TEST_LIST=tests/portability.txt"],
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("give one of them", r.stderr)
-
     def test_a_missing_list_file_exits_2(self):
         r = subprocess.run([sys.executable, str(TESTS / "run_parallel.py"), "--list", str(TESTS / "no-such-list.txt")],
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)

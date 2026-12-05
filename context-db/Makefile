@@ -183,12 +183,10 @@ verify:
 # The full suite runs one module per process, JOBS at a time (default: the CPU count; tests/run_parallel.py, #615),
 # each on its own blank store that the test package builds; JOBS=1 runs it serially, as a busy host may want.
 # TEST_LIST=tests/portability.txt runs only the modules that file names (the portability legs of ci.yml); with no TEST_LIST it is the
-# full suite, which `make ci` and the kit-verify job run.
+# full suite, which `make ci` and the kit-verify job run. T= wins over TEST_LIST= (a nested `make test T=…` inside a
+# TEST_LIST= run inherits the variable through MAKEFLAGS, so make cannot refuse the pair).
 test:
 ifdef T
-ifdef TEST_LIST
-	@echo "make test: T= runs one module and TEST_LIST= a list; give one of them" >&2; exit 2
-endif
 	@tmp="$$(mktemp -d)"; trap 'rm -rf "$$tmp"' EXIT; ctx="$$tmp/.context"; \
 	  CONTEXT_ROOT="$$ctx" $(PY) $(BIN)/kb.py init --blank >/dev/null && CONTEXT_ROOT="$$ctx" $(PY) $(BIN)/kb.py config-set environment ci >/dev/null && \
 	  cd $(BIN)/.. && CONTEXT_ROOT="$$ctx" env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_JOB_DIR -u KIT_SCRATCH $(PY) -m unittest tests.$(T) -v
