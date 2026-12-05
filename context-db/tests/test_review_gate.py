@@ -317,37 +317,79 @@ class ParallelBranches(unittest.TestCase):
 
 
 class ReleasePr(unittest.TestCase):
-    """DW-4: the release PR (VERSION up + its CHANGELOG heading) may raise each changed unit by one."""
+    """DW-4 / DW-9: a release PR (VERSION up + its CHANGELOG heading) carries exactly the bumps the gate plans itself
+    against the last tag reachable from the base, over every unit the base changed since that tag."""
+
+    def released(self, tmp: str) -> "Repo":
+        """main tagged v0.1.0, then a script change to `demo` merged; the release branch cut from there."""
+        r = Repo(tmp)
+        sh(r.root, "git", "checkout", "-q", "main")
+        release(r, "0.1.0"); r.commit("chore(release): 0.1.0")
+        sh(r.root, "git", "tag", "v0.1.0")
+        r.write("skills/demo/run.sh", "#!/bin/sh\necho hi\n"); r.commit("feat: demo script")
+        sh(r.root, "git", "checkout", "-q", "-B", "release/v0.2.0", "main")
+        release(r, "0.2.0"); r.commit("chore(release): 0.2.0")
+        return r
+
+    def bump(self, r: "Repo") -> str:
+        import release_units
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(release_units.main(["--repo", str(r.root), "--date", "2026-12-05"]), 0)
+        r.commit("chore(release): bump changed units")
+        return out.getvalue()
 
     def test_a_release_pr_with_the_unit_bumps_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            r = Repo(tmp)
-            sh(r.root, "git", "checkout", "-q", "main")
-            release(r, "0.1.0"); r.commit("chore(release): 0.1.0")
-            sh(r.root, "git", "tag", "v0.1.0")
-            r.write("skills/demo/run.sh", "#!/bin/sh\necho hi\n"); r.commit("feat: demo script")
-            sh(r.root, "git", "checkout", "-q", "-B", "release/v0.2.0", "main")
-            release(r, "0.2.0"); r.commit("chore(release): 0.2.0")
-            import release_units
-            with redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(release_units.main(["--repo", str(r.root), "--date", "2026-12-05"]), 0)
-            self.assertIn("bump  skills/demo/SKILL.md  1 → 2", out.getvalue())
-            r.commit("chore(release): bump changed units")
+            r = self.released(tmp)
+            self.assertIn("bump  skills/demo/SKILL.md  1 → 2", self.bump(r))
             self.assertIn('version: "2"', (r.root / "skills/demo/SKILL.md").read_text())
             self.assertEqual(r.gate(), [])
 
-    def test_a_release_pr_still_refuses_a_jump_or_a_step_back(self):
+    def test_a_missing_bump_is_refused_with_the_fix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = self.released(tmp)  # the bump step never ran
+            f = r.gate()
+            self.assertEqual(len(f), 1, f)
+            self.assertIn("release 0.2.0: `demo` changed since v0.1.0 and misses its bump: `metadata.version` is 1, the plan says 2", f[0])
+            self.assertIn("re-run `python3 context-db/bin/release_units.py` on the release branch", f[0])
+
+    def test_a_unit_merged_after_the_cut_is_a_missing_bump(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = self.released(tmp)
+            self.bump(r)
+            sh(r.root, "git", "checkout", "-q", "main")
+            r.write("agents/tri.md", r.root.joinpath("agents/tri.md").read_text() + "more\n"); r.commit("feat: tri")
+            sh(r.root, "git", "checkout", "-q", "release/v0.2.0")
+            f = r.gate()  # the squash would carry tri's change into the tagged commit without its bump
+            self.assertEqual(len(f), 1, f)
+            self.assertIn("agents/tri.md:5 — release 0.2.0: `tri` changed since v0.1.0 and misses its bump", f[0])
+            self.assertIn("merge the base in first or cut the release again", f[0])
+            sh(r.root, "git", "merge", "-q", "main")
+            self.bump(r)  # the fix the message names
+            self.assertEqual(r.gate(), [])
+
+    def test_an_extra_or_a_wrong_bump_and_a_content_change_are_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = self.released(tmp)
+            r.write("skills/demo/SKILL.md", UNIT.format(v="3", u="2026-12-05", req="", body=""))   # jump
+            r.write("agents/tri.md", "---\nname: tri\ndescription: x\nmetadata:\n  version: \"3\"\n  updated: \"2026-09-01\"\n  reviewed: \"2026-09-01\"\n---\nbody\n")  # unchanged since the tag
+            r.write("skills/demo/extra.sh", "#!/bin/sh\n")                                          # not a version line
+            r.commit("release with bad bumps")
+            f = r.gate()
+            self.assertEqual(len(f), 3, f)
+            self.assertIn("skills/demo/SKILL.md:5 — release 0.2.0: `demo` changed since v0.1.0 and has the wrong version: `metadata.version` is 3, the plan says 2", f[0])
+            self.assertIn("agents/tri.md:5 — release 0.2.0: `tri` has no change since v0.1.0, so the plan has no bump", f[1])
+            self.assertIn("skills/demo/extra.sh:1 — release 0.2.0 changes `demo` beyond its version lines", f[2])
+
+    def test_no_reachable_tag_is_refused_and_says_why(self):
         with tempfile.TemporaryDirectory() as tmp:
             r = Repo(tmp)
-            sh(r.root, "git", "checkout", "-q", "main"); release(r, "0.1.0"); r.commit("0.1.0")
+            sh(r.root, "git", "checkout", "-q", "main"); release(r, "0.1.0"); r.commit("0.1.0")  # no tag
             sh(r.root, "git", "checkout", "-q", "pr"); sh(r.root, "git", "merge", "-q", "main")
-            release(r, "0.2.0")
-            r.write("skills/demo/SKILL.md", UNIT.format(v="3", u="2026-08-01", req="", body=""))
-            r.commit("release with a bad bump")
+            release(r, "0.2.0"); r.commit("0.2.0")
             f = r.gate()
-            self.assertEqual(len(f), 2, f)
-            self.assertIn("release 0.2.0 moves `metadata.version` 1 → 3", f[0])
-            self.assertIn("release 0.2.0 moves `metadata.updated` '2026-09-01' → '2026-08-01'", f[1])
+            self.assertEqual(len(f), 1, f)
+            self.assertTrue(f[0].startswith("[STOP] VERSION:1 — release 0.2.0: no `v*` tag is reachable from main"), f[0])
 
     def test_version_up_without_its_changelog_heading_is_no_release(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -385,6 +427,27 @@ class Evidence(unittest.TestCase):
             self.assertIn("| `demo` | changed | — | slack | 1 → 1 |", text)
             self.assertIn("PASSED", text)
             self.assertIn("says `Jira` (capability `jira` not in requires)", text)
+
+    def test_passed_line_names_the_rule_of_its_mode(self):
+        # an ordinary PR: no version line changed; a release PR: the planned bumps (the gate passes both)
+        with tempfile.TemporaryDirectory() as tmp:
+            r = Repo(tmp)
+            r.write("skills/demo/run.sh", "#!/bin/sh\n"); r.commit("script")
+            text = evidence.render(r.ev(), "x")
+            self.assertIn("PASSED: leak shapes", text)
+            self.assertIn("no existing unit's `metadata.version` / `updated` changed (the release sets them)", text)
+            with redirect_stdout(io.StringIO()):
+                self.assertIn("`--skip-bump` was passed: it no longer changes the verdict",
+                              evidence.render(evidence.build("main", "HEAD", skip_bump=True, cwd=r.root), "x"))
+        with tempfile.TemporaryDirectory() as tmp:
+            rp = ReleasePr()
+            r = rp.released(tmp)
+            rp.bump(r)
+            ev = r.ev()
+            self.assertEqual(ev["tier0"], [])
+            text = evidence.render(ev, "x")
+            self.assertIn("release 0.2.0: each unit changed since the last tag carries exactly its planned bump", text)
+            self.assertNotIn("no existing unit's `metadata.version`", text)
 
     def test_tier0_failure_is_shown_as_decided(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -14,9 +14,10 @@ locally):
          release bumps both, once, for every unit with a file changed since the last tag (`release_units.py`, run by
          `kit_release`, #906), so two open PRs on one skill never conflict on its version line. A PR that changes
          either line of a unit the base has is refused (restore the line from the base); a unit new in the PR starts
-         at `version: "1"` with an `updated` date that is not in the future. A release PR is exempt: it raises
-         `VERSION` above the base and adds a CHANGELOG.md heading for that version (what `kit_release` cuts); its
-         unit lines may only move up, each version by exactly one. `--skip-bump` is still accepted (ci.yml passes it
+         at `version: "1"` with an `updated` date that is not in the future. A release PR (it raises `VERSION`
+         above the base and adds a CHANGELOG.md heading for that version, what `kit_release` cuts) is judged by the
+         plan instead: the gate runs `release_units.plan` against the last `v*` tag reachable from the base and
+         refuses a missing, an extra or a wrong bump, any other unit change, and a base with no reachable tag. `--skip-bump` is still accepted (ci.yml passes it
          for the `wording` label, `[skip-bump]`, or a Dependabot manifest-only diff) and is now a no-op: no PR has
          a bump to skip, and the refusal above holds for every PR.
 
@@ -278,12 +279,74 @@ def meta_line(text: str, key: str) -> int:
     return 1
 
 
+VERSION_LINE = re.compile(r"^\s+(?:version|updated):.*$", re.M)
+
+
+def release_findings(base: str, head: str, release: str, cwd: Path, files: dict[str, str]) -> list[str]:
+    """A release PR carries exactly the planned unit bumps (#906, DW-9): the gate computes the plan itself —
+    `release_units.plan` against the last `v*` tag reachable from the BASE, over every unit changed on the base since
+    that tag (the release branch's merge base is an ancestor of the base, so a unit merged after the cut counts too)
+    — and refuses a missing, an extra or a wrong bump, and any other change to a unit. No reachable tag: refused."""
+    import release_units as ru  # lazy: release_units imports this module
+    out: list[str] = []
+    try:
+        tag = ru.last_tag(cwd, base)
+    except ru.Fail:
+        return [f"[STOP] VERSION:1 — release {release}: no `v*` tag is reachable from {base}, so the gate cannot plan "
+                f"the unit bumps and refuses; fetch the tags (`git fetch --tags origin`; ci.yml's checkout fetches "
+                f"them with `fetch-depth: 0`) ({RULE_BUMP})"]
+    try:
+        planned = ru.plan(cwd, tag, base)
+    except ru.Fail as e:
+        return [f"[STOP] VERSION:1 — release {release}: the gate cannot plan the unit bumps — {e} ({RULE_BUMP})"]
+    mb = merge_base(base, head, cwd)
+    again = (f"re-run `python3 context-db/bin/release_units.py` on the release branch and push; if the unit changed "
+             f"on the base after the cut, merge the base in first or cut the release again")
+    judged = {row[0] for row in planned}  # every planned unit's version line is judged above
+    for unit, v_tag, v_base, action in planned:
+        want = v_tag + 1 if action == "bump" else v_base
+        after = show(head, unit, cwd)
+        if after is None:
+            out.append(f"[STOP] {unit}:1 — release {release}: the base has this unit but the release branch does not; "
+                       f"cut the release again from the current base ({RULE_BUMP})")
+            continue
+        v_head, u_head = meta(after)
+        line = meta_line(after, "version")
+        if v_head != want:
+            what = "misses its bump" if action == "bump" and v_head == v_base else "has the wrong version"
+            out.append(f"[STOP] {unit}:{line} — release {release}: `{unit_name(unit)}` changed since {tag} and {what}: "
+                       f"`metadata.version` is {v_head!r}, the plan says {want}; {again} ({RULE_BUMP})")
+            continue
+        if action == "bump":
+            _vb, u_base = meta(show(base, unit, cwd))
+            if not u_head or (u_base and u_head < u_base) or u_head > latest_date():
+                out.append(f"[STOP] {unit}:{meta_line(after, 'updated')} — release {release}: `metadata.updated` is "
+                           f"{u_head!r} (base {u_base!r}); the bump sets the release date ({RULE_BUMP})")
+    moved = renamed_from(base, head, cwd)
+    for path in sorted(files):
+        unit = unit_of(path)
+        if not unit or files[path] == "D" and path != unit:
+            continue
+        before, after = show(mb, moved.get(path, path), cwd), show(head, path, cwd)
+        if path != unit or before is None or after is None \
+                or VERSION_LINE.sub("", before) != VERSION_LINE.sub("", after):
+            out.append(f"[STOP] {path}:1 — release {release} changes `{unit_name(unit)}` beyond its version lines; a "
+                       f"release PR carries only the planned bumps: move that change to its own PR ({RULE_BUMP})")
+        elif unit not in judged and meta(before) != meta(after):
+            out.append(f"[STOP] {unit}:{meta_line(after, 'version')} — release {release}: `{unit_name(unit)}` has no "
+                       f"change since {tag}, so the plan has no bump for it; restore its version lines from the base "
+                       f"({RULE_BUMP})")
+    return out
+
+
 def bump_findings(base: str, head: str, cwd: Path = KIT, files: dict[str, str] | None = None) -> list[str]:
     """The version rule (#906): a PR never changes an existing unit's `metadata.version` / `metadata.updated`; a new
-    unit starts at version 1; a release PR (release_version) raises each changed unit's version by exactly one."""
+    unit starts at version 1; a release PR (release_version) is judged by release_findings instead."""
     files = changed_files(base, head, cwd) if files is None else files
     mb = merge_base(base, head, cwd)
     release = release_version(base, head, cwd)
+    if release:
+        return release_findings(base, head, release, cwd, files)
     moved = renamed_from(base, head, cwd)
     units = sorted({u for u in (unit_of(p) for p in files) if u})
     out: list[str] = []
@@ -306,17 +369,6 @@ def bump_findings(base: str, head: str, cwd: Path = KIT, files: dict[str, str] |
         v_old, u_old = meta(before)
         md_old, md_new = fmt.meta(fmt.parse(before)), fmt.meta(fmt.parse(after))
         raw = {k: (fmt.unquote(md_old.get(k, "")), fmt.unquote(md_new.get(k, ""))) for k in ("version", "updated")}
-        if release:
-            if raw["version"][0] != raw["version"][1] and (v_old is None or v_new != v_old + 1):
-                out.append(f"[STOP] {unit}:{meta_line(after, 'version')} — release {release} moves `metadata.version` "
-                           f"{v_old!r} → {v_new!r}; a release raises a changed unit by exactly one ({RULE_BUMP})")
-            if raw["updated"][0] != raw["updated"][1]:
-                if not u_new or (u_old and u_new < u_old):
-                    out.append(f"[STOP] {unit}:{meta_line(after, 'updated')} — release {release} moves `metadata.updated` "
-                               f"{u_old!r} → {u_new!r}; it may only move forward ({RULE_BUMP})")
-                elif u_new > latest_date():
-                    out.append(f"[STOP] {unit}:{meta_line(after, 'updated')} — `metadata.updated` {u_new!r} is in the future ({RULE_BUMP})")
-            continue
         for key in ("version", "updated"):
             old, new = raw[key]
             if old != new:

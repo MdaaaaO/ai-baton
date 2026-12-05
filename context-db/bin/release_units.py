@@ -3,7 +3,9 @@
 
 For every skill or agent with a file changed since the last release tag (what counts as a unit's file is
 `review_gate.unit_of`: anything under `skills/<x>/` except README.md, or `agents/<x>.md`), raise `metadata.version` by
-one over the version the tag has and set `metadata.updated` to the release date. `kit_release` (workspace.mk) runs it
+one over the version the tag has and set `metadata.updated` to the release date. A unit renamed since the tag is
+bumped at its new path from the version its old path had. `review_gate.py` checks a release PR against the same
+`plan`, so what this writes and what the gate expects cannot drift. `kit_release` (workspace.mk) runs it
 on the release branch after conventional-release's `chore(release): X.Y.Z` commit and commits the result there;
 `kit_release_dry` runs it with `--dry-run` to print what the release would bump.
 
@@ -15,7 +17,8 @@ Left as it is:
   release_units.py [--repo DIR] [--since REF] [--date YYYY-MM-DD] [--dry-run]
 
 `--since` defaults to the newest `v[0-9]*` tag reachable from HEAD (`git describe`, the tag lookup conventional-release
-uses). `--date` defaults to today's local date. Prints one line per changed unit (`bump`, `keep`) and a summary.
+uses). `--date` defaults to today's local date, which is never later than tomorrow in UTC (UTC+14 is the furthest
+zone ahead), the latest `updated` the gate accepts. Prints one line per changed unit (`bump`, `keep`) and a summary.
 Exit 0 done (also when nothing needed a bump), 1 a unit's version or updated line is missing or not an integer
 (nothing is written) or a write failed, 2 a usage error, no release tag, or a failed git call. Stdlib only.
 """
@@ -47,11 +50,11 @@ def git(cwd: Path, *args: str) -> str:
     return r.stdout
 
 
-def last_tag(cwd: Path) -> str:
-    r = subprocess.run(["git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "HEAD"], cwd=cwd,
+def last_tag(cwd: Path, ref: str = "HEAD") -> str:
+    r = subprocess.run(["git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", ref], cwd=cwd,
                        capture_output=True, text=True)
     if r.returncode != 0 or not r.stdout.strip():
-        raise Fail(2, "no `v[0-9]*` tag reachable from HEAD — fetch the tags (`git fetch --tags origin`) or pass "
+        raise Fail(2, f"no `v[0-9]*` tag reachable from {ref} — fetch the tags (`git fetch --tags origin`) or pass "
                       f"--since <ref> ({r.stderr.strip() or 'no output'})")
     return r.stdout.strip()
 
@@ -61,11 +64,22 @@ def read(path: Path) -> str:
         return f.read()
 
 
-def changed_units(cwd: Path, since: str) -> list[str]:
-    """The units with a file changed between `since` and HEAD that HEAD still has, sorted."""
-    names = git(cwd, "diff", "--name-only", "-z", "--no-renames", since, "HEAD").split("\0")
-    units = {u for u in (gate.unit_of(p) for p in names if p) if u}
-    return sorted(u for u in units if (cwd / u).is_file())
+def changed_units(cwd: Path, since: str, ref: str = "HEAD") -> dict[str, str]:
+    """{unit at `ref`: its path at `since`} for each unit with a file changed, added or renamed between `since` and
+    `ref` that `ref` still has. Renames are followed (`-M`), so a unit renamed since the tag keeps its tagged version
+    as the base of its bump (#906, DW-10), the same rule the gate applies to a renamed unit in a PR."""
+    rec = git(cwd, "diff", "--name-status", "-z", "-M", since, ref).split("\0")
+    touched: set[str] = set()
+    moved: dict[str, str] = {}  # a unit FILE renamed: new unit → old unit
+    i = 0
+    while i < len(rec) and rec[i]:
+        status = rec[i]
+        paths = rec[i + 1:i + 3] if status[0] in "RC" else rec[i + 1:i + 2]
+        i += 1 + len(paths)
+        touched |= {u for u in (gate.unit_of(x) for x in paths) if u}
+        if status[0] == "R" and gate.unit_of(paths[0]) == paths[0] and gate.unit_of(paths[1]) == paths[1]:
+            moved[paths[1]] = paths[0]
+    return {u: moved.get(u, u) for u in sorted(touched) if gate.show(ref, u, cwd) is not None}
 
 
 def set_meta(text: str, unit: str, version: int, updated: str) -> str:
@@ -94,14 +108,15 @@ def set_meta(text: str, unit: str, version: int, updated: str) -> str:
     return "".join(lines)
 
 
-def plan(cwd: Path, since: str) -> list[tuple[str, int | None, int, str]]:
-    """[(unit, version at the tag, version at HEAD, action)] for each changed unit; action is bump or keep:<why>."""
+def plan(cwd: Path, since: str, ref: str = "HEAD") -> list[tuple[str, int | None, int, str]]:
+    """[(unit, version at the tag, version at `ref`, action)] for each changed unit; action is bump or keep:<why>.
+    The one plan: release_units writes it, review_gate checks a release PR against it."""
     out = []
-    for unit in changed_units(cwd, since):
-        v_head, _u = gate.meta(read(cwd / unit))
+    for unit, old in changed_units(cwd, since, ref).items():
+        v_head, _u = gate.meta(gate.show(ref, unit, cwd))
         if v_head is None:
             raise Fail(1, f"{unit}: `metadata.version` is missing or not an integer — fix it before the release")
-        tagged = gate.show(since, unit, cwd)
+        tagged = gate.show(since, old, cwd)
         if tagged is None:
             out.append((unit, None, v_head, "keep:new since the tag"))
             continue

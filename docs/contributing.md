@@ -143,7 +143,7 @@ description: …                     # the trigger (§ Versioning caps it); "<wh
 compatibility: "Designed for Claude Code; needs slack (systems.*)"   # required with metadata.requires; names every flag
 metadata:
   version: "6"                     # integer: "1" for a new unit, then raised by the release, never by a PR
-  updated: "2026-09-26"            # YYYY-MM-DD of that change
+  updated: "2026-09-26"            # YYYY-MM-DD: a new unit's writing date, then set by the release
   reviewed: "2026-09-26"           # YYYY-MM-DD the unit was last re-read (`kit-verify --stale N` warns)
   requires: "slack"                # comma-separated `systems.*` flags — the ONLY gate a unit carries
   facts: "slack.channel eng-help,tracker.kind"   # comma-separated env facts; a space separates kind and name

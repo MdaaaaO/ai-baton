@@ -92,6 +92,22 @@ class ReleaseBumps(unittest.TestCase):
                 self.assertEqual(k.text(u), text, u)
             self.assertEqual(sorted(sh(k.root, "git", "diff", "--name-only").split()), ["agents/helper.md", "skills/changed/SKILL.md"])
 
+    def test_a_renamed_unit_is_bumped_at_its_new_path_from_its_old_version(self):
+        # DW-10: a rename alone, and a rename with a change, both bump from the version the tag has at the old path
+        with tempfile.TemporaryDirectory() as tmp:
+            k = Kit(tmp)
+            sh(k.root, "git", "mv", "agents/helper.md", "agents/aide.md")                    # renamed only
+            sh(k.root, "git", "mv", "skills/changed", "skills/moved")                         # renamed ...
+            k.write("skills/moved/SKILL.md", k.text("skills/moved/SKILL.md") + "1. One more step.\n")  # ... and changed
+            k.commit("refactor: rename two units")
+            rc, out, err = k.run("--date", "2026-12-05")
+            self.assertEqual((rc, err), (0, ""), out)
+            self.assertIn("bump  agents/aide.md  7 → 8", out)
+            self.assertIn("bump  skills/moved/SKILL.md  3 → 4", out)
+            self.assertIn('  version: "8"\n', k.text("agents/aide.md"))
+            self.assertIn('  version: "4"\n  updated: "2026-12-05"\n', k.text("skills/moved/SKILL.md"))
+            self.assertNotIn("new since the tag", out)
+
     def test_a_second_run_at_the_same_tag_does_not_bump_again(self):
         with tempfile.TemporaryDirectory() as tmp:
             k = Kit(tmp)

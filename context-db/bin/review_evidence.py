@@ -123,6 +123,7 @@ def build(base: str, head: str, skip_bump: bool = False, cwd: Path = KIT) -> dic
     findings, files = gate.run(base, head, skip_bump, cwd)
     units = units_changed(base, head, files, cwd)
     return {"base": base, "head": head, "files": files, "units": units, "tier0": findings, "skip_bump": skip_bump,
+            "release": gate.release_version(base, head, cwd),
             "swallowed": swallowed(base, head, files, cwd), "vocabulary": vocabulary(base, head, files, units, cwd)}
 
 
@@ -144,8 +145,10 @@ def render(ev: dict, rules_source: str) -> str:
         L += ["**FAILED** — the PR is red until these are fixed; do not repeat them as findings:", ""] + [f"- {f}" for f in ev["tier0"]]
     else:
         L.append("PASSED: leak shapes on every added line (chat/user ids, ticket keys, account ids, org hosts, timezone literals, e-mails, "
-                 "home paths, token shapes); no existing unit's `metadata.version` / `updated` changed (the release sets them), "
-                 "a new unit at version 1"
+                 "home paths, token shapes); "
+                 + (f"release {ev['release']}: each unit changed since the last tag carries exactly its planned bump, no other unit changed"
+                    if ev.get("release") else
+                    "no existing unit's `metadata.version` / `updated` changed (the release sets them), a new unit at version 1")
                  + (" (`--skip-bump` was passed: it no longer changes the verdict)" if ev["skip_bump"] else "")
                  + ". Also green before this step: frontmatter schema, description budget, referenced scripts, plugin manifests (kit-verify).")
     L += ["", "## 3. Pre-flagged for judgment (grep found the shape, only you can tell the meaning)", "", "### Swallowed errors on added lines", ""]
