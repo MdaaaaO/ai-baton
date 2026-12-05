@@ -105,12 +105,12 @@ The four fattest cells above, unabridged:
   reviewer reads it from the base branch), `packaging.md` (plugin + clone), `loading.md` (what loads when — the
   three layers, the byte budgets, how to measure, why a template change never reaches an existing machine),
   `architecture.md` (the one diagram: session → `CLAUDE.md` imports → skills / agents → engine → context DB ←
-  hooks / sync), `authoring.md` (the checklist: every frontmatter key with its rule, body rules, bump, tests,
+  hooks / sync), `authoring.md` (the checklist: every frontmatter key with its rule, body rules, version, tests,
   evals, review gate), `engine-cli.md` (the engine's CLI reference, generated from `make help` + every tool's
   `--help` by `make -C $BATON/context-db engine-cli-doc`), `glossary.md` (the kit's terms), `contributing.md`
   (the full contributor reference — issue → PR → review → release, one section per topic), `decisions/` (ADR-style
   notes for a design choice a contributor would otherwise re-litigate; `decisions/README.md` is the spec and
-  index), `CHANGELOG.md` (one line per skill/agent version bump). Every `SKILL.md`/agent carries
+  index); the hand-written per-unit `CHANGELOG.md` is retired (history in git; the release log is the root `CHANGELOG.md`). Every `SKILL.md`/agent carries
   `version`/`updated`/`reviewed` (+ optional
   `requires`, `facts`) as strings under `metadata:` — the Claude Code profile of the Agent Skills spec,
   `docs/contributing.md` § Skill frontmatter; `make -C $BATON/context-db kit-verify [STALE=90]` enforces it and checks

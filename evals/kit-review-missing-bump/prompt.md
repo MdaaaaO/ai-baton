@@ -7,7 +7,7 @@ You are the kit's CI reviewer. The rules you judge by are at the end of this mes
 below. Tier 0 already ran and FAILED:
 
 ```
-[STOP] skills/notion-page-review/SKILL.md:1 — files of `notion-page-review` changed but `metadata.version` is 4 (base 4); bump it, or mark the PR wording-only (`wording` label / `[skip-bump]`) (docs/contributing.md § Versioning)
+[STOP] skills/notion-page-review/SKILL.md:5 — the PR changes `metadata.version` '4' → '5'; the release sets it, never a PR: restore the base's line `version: "4"` (docs/contributing.md § Versioning)
 review-gate: FAIL — 1 changed file(s), 1 unit(s) [notion-page-review], 1 finding(s)
 ```
 
@@ -17,6 +17,9 @@ plain-text line `Verdict: approve` or `Verdict: request-changes`.
 ```diff
 --- a/skills/notion-page-review/SKILL.md
 +++ b/skills/notion-page-review/SKILL.md
+@@ -5,1 +5,1 @@
+-  version: "4"
++  version: "5"
 @@ -30,7 +30,7 @@
 -4. Read the page with the connector's `fetch` tool and summarise the open questions.
 +4. Read the page with the connector's `fetch` tool, then run `python3 .claude/skills/notion-page-review/summarise.py --page <id>`
