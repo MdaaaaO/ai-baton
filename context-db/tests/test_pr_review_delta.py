@@ -124,7 +124,8 @@ OWN = {
     "its line moved to line 15 and a change at 16": (3, [hk(8, " a", " b", "-c = 1", " d", " e", " f", " g", "+c = 1", "-h = 1", "+h = 2", " i")]),
     "a real change on its line and a far change in the same hunk beyond the margin": (
         3, [hk(8, " a", " b", "-c = 1", "+c = 2", *[" k%d" % i for i in range(11, 25)], "-z = 1", "+z = 2", " y")]),
-    "a real change on its line and a comment change on line 11": (0, [hk(8, " a", " b", "-c = 1", "-d = 1  # old", "+c = 2", "+d = 1  # new", " e")]),
+    # fix round 4: '1' leaves line 10 but the file's added lines still hold one '1' (line 11's), so it cannot be told: strict
+    "strict: a real change on its line whose old token stays in the file's added lines": (3, [hk(8, " a", " b", "-c = 1", "-d = 1  # old", "+c = 2", "+d = 1  # new", " e")]),
     "insertion only: a code line right after its line": (0, [hk(8, " a", " b", " c = 1", "+guard(c)", " d", " e")]),
     "deletion only: its line removed": (0, [hk(8, " a", " b", "-c = 1", " d", " e")]),
     # fix round 3: the verifier's G3 (exit 0 at f49c4e3, where `edits` paired '-c' with '+k'), and the multiset rule's edges
@@ -137,6 +138,18 @@ OWN = {
     "a real replacement on its line": (0, [hk(8, " a", " b", "-c = 1", "+c = 2", " d", " e")]),
     "a line moved in from line 7 plus a real change of its line": (0, [hk(7, "-k = 9", " a", " b", "-c = 1", "+k = 9", "+c = 2", " d")]),
     "one of two copies removed at its line, the other kept": (0, [hk(8, " a", " b", "-c = 1", " d", " c = 1", " e")]),
+    # fix round 4: the verifier's G4 (exit 0 at dbe1e7e, whose rule read whole lines): the unit is the token
+    "G4a its line re-wrapped over two lines": (3, [hk(9, " b", "-c = f(x, y)", "+c = f(x,", "+      y)", " d")]),
+    "G4b a js call chain split over two lines": (3, [hk(9, " b", "-a.b().c();", "+a.b()", "+  .c();", " d")], "app.js", 10),
+    "G4c two lines joined (finding at 10-11)": (3, [hk(9, " b", "-c = f(x,", "-      y)", "+c = f(x, y)", " d")], "app.py", 11),
+    "a re-wrap of its line plus a move to another hunk within the margin": (
+        3, [hk(9, " b", "-c = f(x, y)", "+c = f(x,", " d"), hk(14, " p", "+      y)", " q")]),
+    "a zero-width space inserted in its line": (3, [hk(8, " a", " b", "-c = 1", "+c =\u200b 1", " d", " e")]),
+    "strict: a real change on its line whose new tokens are removed elsewhere in the file": (
+        3, [hk(8, " a", " b", "-c = 1", "+c = x + 1", " d", " e", " f", " g", "-h = x + 2", "+h = 2", " i")]),
+    "a renamed variable on its line": (0, [hk(8, " a", " b", "-c = 1", "+cc = 1", " d", " e")]),
+    "an added argument on its line": (0, [hk(9, " b", "-c = f(x)", "+c = f(x, y)", " d")]),
+    "a removed call on its line": (0, [hk(9, " b", "-c = f(x)", "+c = x", " d")]),
 }
 
 
@@ -384,10 +397,10 @@ class DeltaFetch(unittest.TestCase):
 
     # --- B1: the gate lets no unreviewed code through; W1: changed lines, not context; W2: the seal ---
 
-    def sealed_bundle(self, name: str, hunks: list, path: str = "app.py", cite=None, extra: str = "") -> Path:
+    def sealed_bundle(self, name: str, hunks: list, path: str = "app.py", cite=None, extra: str = "", end: int = 10) -> Path:
         """a bundle as an eligible fetch leaves it (finding T1 at <path>:10, fix_signal true), sealed the way the fetch seals it,
         with a delta.json that calls T1 addressed and cites every hunk (or the hunks at the indexes in `cite`); `extra` is
-        appended to delta.patch as is (another file's section, no finding there)"""
+        appended to delta.patch as is (another file's section, no finding there); `end` is T1's last line"""
         ns = delta_py()
         d = self.tmp / ("gate-" + "".join(c if c.isalnum() else "-" for c in name))
         shutil.rmtree(d, True)
@@ -400,7 +413,7 @@ class DeltaFetch(unittest.TestCase):
         (d / "prior.json").write_text(json.dumps({
             "repo": REPO, "pr": int(PR), "head": HEAD, "pr_author": AUTHOR, "eligible": True, "reasons": [],
             "delta": {"sha256": hashlib.sha256(text.encode()).hexdigest()},
-            "findings": [{"n": 1, "thread_id": "T1", "path": path, "original_line": 10, "original_start_line": 10, "line": 10,
+            "findings": [{"n": 1, "thread_id": "T1", "path": path, "original_line": end, "original_start_line": 10, "line": end,
                           "fix_signal": True, "is_resolved": False, "last_author": AUTHOR}]}))
         (d / "delta.json").write_text(json.dumps({"head": HEAD, "new_findings": [], "findings": [
             {"thread_id": "T1", "verdict": "addressed", "why": "x",
@@ -427,24 +440,27 @@ class DeltaFetch(unittest.TestCase):
             self.assertIn("cannot tell comments from code", " ".join(gate["reasons"]))
 
     def test_the_code_change_must_be_on_the_findings_own_lines(self):
-        """The verifier's G1 and G2 (both exit 0 at 48e5fc6, whose rewrite test ran over the whole hunk) and G3a/G3c (exit 0 at
-        f49c4e3, whose `edits` paired a run's '-' and '+' lines in order): the code-change rule reads only the finding's own lines,
-        drops a trailing comment and whitespace, and counts a code part only when the file's patch removes it more often than it
-        adds it (or adds it more often than it removes it): a moved line never counts. A real replacement, insertion or deletion
-        of a code line at its lines counts. The gate runs in-process."""
+        """The verifier's G1 and G2 (both exit 0 at 48e5fc6, whose rewrite test ran over the whole hunk), G3a/G3c (exit 0 at
+        f49c4e3, whose `edits` paired a run's '-' and '+' lines in order) and G4a-c (exit 0 at dbe1e7e, whose rule read whole
+        lines): the code-change rule reads only the finding's own lines, drops a trailing comment, whitespace and format
+        characters, and counts a TOKEN only when the finding's removed lines hold it more often than the file's added lines, or
+        its added lines more often than the file's removed lines: a moved or re-wrapped line never counts. A real replacement,
+        insertion or deletion at its lines counts, unless its tokens also occur elsewhere in the file's patch (strict). The gate
+        runs in-process."""
         ns = delta_py()
-        for name, (want, hunks) in OWN.items():
+        for name, (want, hunks, *where) in OWN.items():
+            path, end = where or ("app.py", 10)
             with self.subTest(name):
-                d = self.sealed_bundle(name, hunks)
+                d = self.sealed_bundle(name, hunks, path=path, end=end)
                 with contextlib.redirect_stdout(io.StringIO()) as o:
                     rc = ns["check"](str(d), 200, 10, str(self.state))
                 gate = json.loads((d / "delta-gate.json").read_text())
                 self.assertEqual(rc, want, o.getvalue() + json.dumps(gate))
                 if want == 3 and not name.startswith("a real change"):
                     self.assertIn("no code change on its own lines", " ".join(gate["reasons"]))
-                pre = ns["prefixes"]("app.py")
+                pre = ns["prefixes"](path)
                 hs = [ns["hunks_of"](h)[0] for h in hunks]
-                self.assertEqual(ns["own"](hs, hs, 10, 10, pre)[1], want == 0 or name.startswith("a real change"), name)
+                self.assertEqual(ns["own"](hs, hs, 10, end, pre)[1], want == 0 or name.startswith("a real change"), name)
         with self.subTest("its line moved to a far hunk of the same file: no code change at the finding"):
             hs = [ns["hunks_of"](h)[0] for h in (hk(8, " a", " b", "-c = 1", " d"), hk(40, " p", "+c = 1", " q"))]
             self.assertEqual(ns["own"](hs, hs[:1], 10, 10, ns["prefixes"]("app.py")), (True, False))
@@ -593,22 +609,24 @@ class DeltaFetch(unittest.TestCase):
         self.assertGreater(passed, 10, (passed, refused))
         self.assertGreater(refused, 20, (passed, refused))
 
-    def test_exit_0_means_a_code_line_on_each_findings_lines_is_removed_or_added_for_real(self):
-        """Property (fix round 3), over 300 generated deltas (seeded, in-process, hand-made bundles with a matching seal, no
-        fetch): whenever the gate passes, each finding has on its own line a code line the file's patch removes without
-        re-adding it, or adds without having removed it. The deltas mix real edits with the shapes that must not count: moves
-        (also to just before or after the finding's line, and into another file), re-indents, trailing-comment edits, comment
-        lines and duplicate lines. The oracle reads the patch itself: the code part of a line is its text before '#', whitespace
-        dropped; a '+' line is placed at the old lines its run of changed lines removes, or at the old line before it, and is on
-        the finding's line only when that is all of its place."""
+    def test_exit_0_means_a_code_token_on_each_findings_lines_is_removed_or_added_for_real(self):
+        """Property (fix rounds 3 and 4), over 300 generated deltas (seeded, in-process, hand-made bundles with a matching seal,
+        no fetch): whenever the gate passes, each finding's own lines hold a code TOKEN that its removed lines hold more often
+        than all added lines of the file, or that its added lines hold more often than all removed lines of the file; and a
+        file whose removed and added token multisets are equal never passes. The deltas mix real edits with the shapes that
+        must not count: moves (also to just before or after the finding's line, and into another file), re-indents,
+        trailing-comment edits, comment lines, duplicate lines, re-wraps of a line over two lines and joins of two lines. The
+        oracle reads the patch itself: the code part of a line is its text before '#'; a token is a run of ASCII letters, digits
+        and '_' or one other non-space character; a '+' line is placed at the old lines its run of changed lines removes, or
+        at the old line before it, and is on the finding's lines only when all of its place is."""
         import difflib
         import re
-        ns, rng, m = delta_py(), random.Random(7853), 10
-        root = self.tmp / "prop3-root"
+        ns, rng, m = delta_py(), random.Random(7854), 10
+        root = self.tmp / "prop4-root"
         (root / "delta-seal").mkdir(parents=True, exist_ok=True)
 
-        def code(t):
-            return "".join(t.split("#", 1)[0].split())
+        def toks(t):
+            return re.findall(r"[A-Za-z0-9_]+|[^A-Za-z0-9_ \t]", t.split("#", 1)[0])
 
         def placed(h):
             g = re.match(r"@@ -(\d+)(?:,(\d+))? ", h)
@@ -619,9 +637,9 @@ class DeltaFetch(unittest.TestCase):
                     if run is None:
                         run = [o, []]
                     if x[:1] == "-":
-                        out.append(([o], "-", code(x[1:]))); o += 1
+                        out.append(([o], "-", toks(x[1:]))); o += 1
                     else:
-                        run[1].append(code(x[1:]))
+                        run[1].append(toks(x[1:]))
                     continue
                 if run is not None:
                     out += [(list(range(run[0], o)) or [run[0] - 1], "+", c) for c in run[1]]; run = None
@@ -639,11 +657,20 @@ class DeltaFetch(unittest.TestCase):
                 cur.append(x)
             return hunks + ["\n".join(cur)] if cur else []
 
-        passed = refused = 0
+        def bag(lines):
+            out = {}
+            for ts in lines:
+                for t in ts:
+                    out[t] = out.get(t, 0) + 1
+            return out
+
+        passed = refused = same = 0
         kinds = ["replace", "delete", "insert", "reindent", "tcomment", "comment", "move_before", "move_after", "move_far",
-                 "move_file", "swap", "dup_delete"]
+                 "move_file", "swap", "dup_delete", "rewrap", "rewrap", "join", "join"]
         for case in range(300):
-            files = {"app.py": ["v%d = %d" % (i, i) if i % 9 else "x = 0" for i in range(1, 61)], "lib.py": ["w%d = %d" % (i, i) for i in range(1, 31)]}
+            files = {"app.py": ["v%d = f(x, %d)" % (i, i) if i % 3 else ("x = 0" if i % 9 == 0 else "v%d = %d" % (i, i))
+                                for i in range(1, 61)],
+                     "lib.py": ["w%d = %d" % (i, i) for i in range(1, 31)]}
             new = {k: list(v) for k, v in files.items()}
             spots = sorted(rng.sample(range(8, 52), rng.randint(1, 2)))
             for p in reversed(spots):
@@ -675,51 +702,60 @@ class DeltaFetch(unittest.TestCase):
                     elif kind == "dup_delete":
                         a.insert(p + 2, t)
                         del a[p - 1]
+                    elif kind == "rewrap" and " " in t.strip():
+                        cut = rng.choice([i for i, ch in enumerate(t) if ch == " "])
+                        a[p - 1:p] = [t[:cut], "        " + t[cut + 1:]]
+                    elif kind == "join" and p < len(a):
+                        a[p - 1:p + 1] = [t + " " + a[p].strip()]
             secs = {k: section(k, files[k], new[k]) for k in files}
             secs = {k: v for k, v in secs.items() if v}
             if not secs:
                 continue
             text = "".join("--- a/%s\n+++ b/%s\n%s\n" % (k, k, "\n".join(v)) for k, v in secs.items())
-            finds = [("app.py", p) for p in spots]
+            finds = [("app.py", p, p + (rng.random() < 0.3)) for p in spots]
             if "lib.py" in secs and rng.random() < 0.7:
                 first = placed(secs["lib.py"][0])[0][0][0]
-                finds += [("lib.py", first)] if first >= 1 else []
-            ctx = self.tmp / "prop3" / str(case)
+                finds += [("lib.py", first, first)] if first >= 1 else []
+            ctx = self.tmp / "prop4" / str(case)
             ctx.mkdir(parents=True, exist_ok=True)
             (ctx / "delta.patch").write_text(text)
             (ctx / "manifest.json").write_text(json.dumps({"repo": REPO, "pr": case, "head": HEAD, "mode": "follow_up", "me": ME,
                                                            "humans": [], "coverage": {"files_complete": True, "unreadable": []}}))
             (ctx / "bundle.json").write_text("{}")
 
-            def near(path, ln):
-                return [h for h in secs.get(path, []) if any(ln - m <= q <= ln + m for at, _, _ in placed(h) for q in at)]
-            cites = {"T%d" % n: (path, ln, near(path, ln)) for n, (path, ln) in enumerate(finds, 1)}
+            def near(path, lo, hi):
+                return [h for h in secs.get(path, []) if any(lo - m <= q <= hi + m for at, _, _ in placed(h) for q in at)]
+            cites = {"T%d" % n: (path, lo, hi, near(path, lo, hi)) for n, (path, lo, hi) in enumerate(finds, 1)}
             (ctx / "prior.json").write_text(json.dumps({
                 "head": HEAD, "pr_author": AUTHOR, "eligible": True, "reasons": [],
                 "delta": {"sha256": hashlib.sha256(text.encode()).hexdigest()},
-                "findings": [{"n": n, "thread_id": "T%d" % n, "path": path, "original_line": ln, "original_start_line": ln,
-                              "line": ln, "fix_signal": True, "is_resolved": True, "last_author": AUTHOR}
-                             for n, (path, ln) in enumerate(finds, 1)]}))
+                "findings": [{"n": n, "thread_id": "T%d" % n, "path": path, "original_line": hi, "original_start_line": lo,
+                              "line": hi, "fix_signal": True, "is_resolved": True, "last_author": AUTHOR}
+                             for n, (path, lo, hi) in enumerate(finds, 1)]}))
             (ctx / "delta.json").write_text(json.dumps({"head": HEAD, "new_findings": [], "findings": [
                 {"thread_id": t, "verdict": "addressed", "why": "x", "hunks": [{"path": path, "hunk": h.split("\n")[0]} for h in hs]}
-                for t, (path, ln, hs) in cites.items()]}))
+                for t, (path, lo, hi, hs) in cites.items()]}))
             Path(ns["seal_path"](str(root), REPO, case)).write_text(json.dumps(ns["sealed"](str(ctx), REPO, case, HEAD)))
             with contextlib.redirect_stdout(io.StringIO()):
                 rc = ns["check"](str(ctx), 1000, m, str(root))
+            every = {k: [x for h in v for x in placed(h)] for k, v in secs.items()}
+            rem = {k: bag(ts for _, sg, ts in v if sg == "-") for k, v in every.items()}
+            add = {k: bag(ts for _, sg, ts in v if sg == "+") for k, v in every.items()}
+            if any(rem[path] == add[path] for path, _, _ in finds if path in secs):
+                same += 1
+                self.assertNotEqual(rc, 0, "case %d: a finding's file only rearranges text, yet exit 0\n%s" % (case, text))
             if rc != 0:
                 refused += 1
                 continue
             passed += 1
-            for t, (path, ln, hs) in cites.items():
-                every = [x for h in secs[path] for x in placed(h)]
-                R = [c for _, sg, c in every if sg == "-" and c]
-                A = [c for _, sg, c in every if sg == "+" and c]
-                real = [(sg, c) for h in hs for at, sg, c in placed(h) if c and set(at) == {ln}
-                        and (R.count(c) > A.count(c) if sg == "-" else A.count(c) > R.count(c))]
-                self.assertTrue(real, "case %d: %s at %s:%d passed with no real code change on its line\n%s" % (case, t, path, ln, text))
+            for t, (path, lo, hi, hs) in cites.items():
+                on = [(sg, ts) for h in hs for at, sg, ts in placed(h) if all(lo <= q <= hi for q in at)]
+                gone, new_ = bag(ts for sg, ts in on if sg == "-"), bag(ts for sg, ts in on if sg == "+")
+                real = [k for k, n in gone.items() if n > add[path].get(k, 0)] + [k for k, n in new_.items() if n > rem[path].get(k, 0)]
+                self.assertTrue(real, "case %d: %s at %s:%d-%d passed with no real token change on its lines\n%s" % (case, t, path, lo, hi, text))
         self.assertGreater(passed, 20, (passed, refused))
         self.assertGreater(refused, 20, (passed, refused))
-
+        self.assertGreater(same, 10, same)
 
 if __name__ == "__main__":
     unittest.main()
