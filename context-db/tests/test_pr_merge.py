@@ -201,8 +201,8 @@ class ForceReviewOnBehind(unittest.TestCase):
     def test_a_refused_re_request_stops_instead_of_waiting_out_the_verdict_timeout(self):
         # `force_review` used to ignore both `gh api` calls' exit status, so a refused
         # (DELETE 422) re-request went unreported and the script sat in `wait_verdict`'s up-to-40-minute
-        # loop before giving up with exit 3. A short `timeout=` here proves it: without the fix this test
-        # would hang/time out instead of failing fast.
+        # loop before giving up with exit 3. The guard is the asserts below: the `reviews` call count and
+        # no POST (the `sleep` is a no-op here, so the loop is bounded by its 40 tries, not by a clock).
         reviews = json.dumps([{"user": {"login": "test-review-bot"}, "commit_id": FULL,
                                "body": "### Assessment: 🟢 looks good"}])
         env = {k: v for k, v in os.environ.items() if k not in ("PR_WATCH_BOT_LOGIN", "GH_TOKEN")}
@@ -210,7 +210,7 @@ class ForceReviewOnBehind(unittest.TestCase):
                    STUB_LOG=str(self.log), STUB_REVIEWS=reviews, FULL=FULL, STUB_RD="APPROVED",
                    STUB_MERGED_AT="2026-01-01T12:00:00Z", STUB_DELETE_FAIL="1")
         # the script's one `sleep 30` is a no-op here (BEHIND -> update-branch -> re-check) like the sibling test above;
-        # 45s is still far short of the 40-minute `wait_verdict` timeout the unfixed code would run into.
+        # the `timeout=` is only a backstop against a hang.
         r = subprocess.run(["bash", str(SCRIPT), "o/r", "7"], env=env, capture_output=True, text=True, timeout=45)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("ERROR o/r#7", r.stdout)
