@@ -295,7 +295,9 @@ def open_prs(text: str) -> list[dict]:
 def prs_tsv_entries(path: Path) -> list[dict] | None:
     """The open PRs of the `prs.tsv` that sits in the directory named like the session file (`sessions/<name>/`, or
     `sessions/archive/<stem>/` for an archived lane, whose stem may carry a `-YYYYMMDD` suffix); `None` when there is none.
-    Each data row is `repo<TAB>pr<TAB>head7<TAB>state<TAB>ticket`; the header line alone means no open PR."""
+    Each data row is `repo<TAB>pr<TAB>head7<TAB>state<TAB>ticket[<TAB>role]`; the header line alone means no open PR.
+    A row whose `role` is `review` or `watch` (a `session-register CLAIM=` row, #784) is another author's PR this session
+    claimed, not its own: its entry carries `claim: <role>` and its text reads `<role> claim: <repo>#<n>`."""
     f = path.parent / path.stem / "prs.tsv"
     try:
         lines = f.read_text(encoding="utf-8", errors="replace").split("\n")
@@ -307,6 +309,11 @@ def prs_tsv_entries(path: Path) -> list[dict] | None:
         if len(c) < 2 or c[0] == "repo" or not c[1].isdigit():
             continue
         repo, num = c[0], int(c[1])
+        role = c[5].strip() if len(c) >= 6 else ""
+        if role in ("review", "watch"):
+            out.append({"repo": repo, "number": num, "url": pr_url(repo, num), "text": f"{role} claim: {repo}#{num}",
+                        "claim": role})
+            continue
         text = f"{repo}#{num}" + "".join(f" {x}" for x in c[2:] if x.strip())
         out.append({"repo": repo, "number": num, "url": pr_url(repo, num), "text": text})
     return out

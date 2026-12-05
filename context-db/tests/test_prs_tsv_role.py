@@ -2,6 +2,8 @@
 `owner/repo` and a role, and every reader of the file takes a six-column row as it takes a five-column one. Stdlib
 unittest. Run: make -C .claude/context-db test."""
 from __future__ import annotations
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -62,6 +64,32 @@ class Writer(unittest.TestCase):
             self.assertNotEqual(self.register(root, "--claim", "widgets#12:review").returncode, 0)
 
 
+class WriterRules(unittest.TestCase):
+    """The claim rows CLAIM= writes, in process: lower-case, no `.`/`..`, `none` releases, a non-claim row is kept."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.sess = Path(self.tmp.name, "sessions"); (self.sess / "lane-w").mkdir(parents=True)
+        self.tsv = self.sess / "lane-w" / "prs.tsv"
+        p = unittest.mock.patch.object(session, "SESS_DIR", str(self.sess)); p.start(); self.addCleanup(p.stop)
+        q = contextlib.redirect_stderr(io.StringIO()); q.__enter__(); self.addCleanup(q.__exit__, None, None, None)
+
+    def test_case_dot_segments_release_and_a_kept_non_claim_row(self):
+        self.assertEqual(session.parse_claims("ACME/Widgets#0007:review"), [("acme/widgets", 7, "review")])
+        for bad in ("a/..#1:review", "./b#1:review", "a/.#1:review"):
+            with self.assertRaises(SystemExit, msg=bad):
+                session.parse_claims(bad)
+        self.tsv.write_text("repo\tpr\thead7\tstate\tticket\n" + FIVE + "\n")   # what swarm.py render writes
+        session.write_claims("lane-w", session.parse_claims("acme/widgets#5:review,acme/widgets#7:review"))
+        rows = [ln.split("\t") for ln in self.tsv.read_text().splitlines()]
+        self.assertEqual({len(c) for c in rows}, {6})                      # the header and the rows agree
+        self.assertEqual(rows[1][:5], FIVE.split("\t"))                    # the render's row is kept, not replaced
+        self.assertEqual([(c[1], c[5]) for c in rows[1:]], [("5", ""), ("7", "review")])
+        session.write_claims("lane-w", session.parse_claims("acme/widgets#7:none,acme/widgets#5:none"))
+        self.assertEqual(self.tsv.read_text().splitlines()[1:], [FIVE + "\t"])   # released; the own row stays
+
+
 class Readers(unittest.TestCase):
     """DW-5: session.py, mission.py, gen_sessions.py, swarm.py and cost_report.py against a six-column file."""
 
@@ -76,14 +104,27 @@ class Readers(unittest.TestCase):
     def test_session_py_reads_both_widths(self):
         with unittest.mock.patch.object(session, "SESS_DIR", str(self.sess)):
             self.assertEqual(session._prs_tsv_rows("lane-r"), [SIX, FIVE])
-            self.assertEqual(session._owned("lane-r", {})[1], ["acme/widgets#12", "acme/widgets#5"])
+            self.assertEqual(session._owned("lane-r", {})[1], ["acme/widgets#5"])   # a review claim is not owned
             out = session._predecessor_open_prs("lane-r")
-        self.assertIn(SIX, out)
-        self.assertIn(FIVE, out)
+        # BLOCK-2: the successor re-arms the open-PR block only; the review row sits in its own block, never in that one
+        own, _, claims = out.partition("review/watch claims")
+        self.assertIn(FIVE, own)
+        self.assertNotIn(SIX, own)
+        self.assertIn(SIX, claims)
 
     def test_mission_py_reads_both_widths(self):
         rows = mission.prs_tsv_entries(self.sess / "lane-r.md")
         self.assertEqual([(r["repo"], r["number"]) for r in rows], [("acme/widgets", 12), ("acme/widgets", 5)])
+        self.assertEqual((rows[0].get("claim"), rows[0]["text"]), ("review", "review claim: acme/widgets#12"))
+        self.assertNotIn("claim", rows[1])
+
+    def test_a_restored_swept_lane_loses_its_review_claims(self):
+        arch = self.sess / "archive"; arch.mkdir()
+        os.replace(self.sess / "lane-r.md", arch / "lane-r.md")
+        os.replace(self.sess / "lane-r", arch / "lane-r")
+        with unittest.mock.patch.object(session, "SESS_DIR", str(self.sess)), contextlib.redirect_stdout(io.StringIO()):
+            session.restore_from_archive("lane-r")
+        self.assertEqual(self.tsv.read_text(), "repo\tpr\thead7\tstate\tticket\trole\n" + FIVE + "\n")
 
     def test_gen_sessions_py_carries_the_six_column_file_with_its_row(self):
         dst_md = str(self.sess / "archive" / "lane-r-20260101.md")

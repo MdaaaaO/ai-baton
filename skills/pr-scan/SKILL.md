@@ -115,8 +115,8 @@ summary goes to stderr and the run dir also holds `brief.md` and `printed.json`.
   included), surfaced or not, so a deferred request wakes the tick again. Direct and team rows are taken in the order
   first surfaced (oldest first), then never-surfaced rows by the PR's `updatedAt` (oldest first, not the
   review-request time), so the cap defers the newest. A row another live session claims in its `prs.tsv`
-  (`session_claims.py`, `.claimed_by`; the brief shows `lane: <session>`) is never `C` and takes no slot; a stale, ended
-  or unreadable claim reads as no claim.
+  (`session_claims.py`, `.claimed_by`; the brief shows `lane: <session>`) is never `C`; its slot goes to the next shown
+  row, while the shown rows and the `A` list stay as without the claim; a stale, ended or unreadable claim reads as no claim.
 - `--limit N` caps how many candidates get *enriched* (up to 3 per-candidate `gh` calls; a cache hit makes fewer but still takes a slot); it is not a cap on rows shown
   or counted as new. `max_rows` in `config.json` trims the table (`.[:$m]` in `queue.json`: the shown rows in prio
   order, then the rows cut off; which rows make the cut is the slot order of `reference/answer-format.md` § Template 4,

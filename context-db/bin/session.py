@@ -284,6 +284,7 @@ def restore_from_archive(name: str) -> str:
         print(f"restored {name}.md from sessions/archive/{fn}")
         stem = fn[:-3]
         _move_session_dir(os.path.join(adir, stem), os.path.join(SESS_DIR, name))
+        _drop_review_claims(name)  # a swept lane's review/watch claims are not revived; it re-claims with CLAIM=
     return live
 
 
@@ -496,7 +497,15 @@ def _predecessor_open_prs(name: str) -> str:
     head = f"predecessor {name} open PRs:"
     tsv = _prs_tsv_rows(name)
     if tsv is not None:  # the machine-readable table `swarm.py render` keeps; the prose list is the fallback
-        return head + " (prs.tsv)\n" + ("\n".join(tsv) or "none")
+        # only rows the predecessor authored (no role, or `author`) are PRs to re-arm; `review`/`watch` claims (#784) are
+        # listed apart and never watched: pr-watch would act unattended (update-branch) on a PR this lane does not own
+        own = [ln for ln in tsv if _row_role(ln) == "author"]
+        other = [ln for ln in tsv if _row_role(ln) != "author"]
+        out = head + " (prs.tsv)\n" + ("\n".join(own) or "none")
+        if other:
+            out += (f"\npredecessor {name} review/watch claims (not yours to watch or re-arm; re-claim with "
+                    f"CLAIM=<owner/repo#n>:review if you take the review over):\n" + "\n".join(other))
+        return out
     if not path:
         return f"{head}\nunknown (no session file for {name} — check `gh pr list --author @me`)"
     _, body = read_doc(path)
@@ -510,6 +519,26 @@ def _predecessor_open_prs(name: str) -> str:
                 sec.append(nxt.rstrip())
             return head + "\n" + ("\n".join(x for x in sec if x.strip()) or "none")
     return f"{head}\nunknown (no {OPEN_PRS_HEADING} heading — check `gh pr list --author @me`)"
+
+
+def _row_role(line: str) -> str:
+    """The `role` of one `prs.tsv` data row: its sixth column, `author` when absent or empty (a five-column row)."""
+    c = line.rstrip("\r").split("\t")
+    return (c[5].strip() if len(c) >= 6 else "") or "author"
+
+
+def _drop_review_claims(name: str) -> None:
+    """Remove the `review`/`watch` rows of `sessions/<name>/prs.tsv` (a restored swept lane holds none of them)."""
+    f = os.path.join(SESS_DIR, name, "prs.tsv")
+    try:
+        with open(f, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return
+    kept = [ln for ln in lines if ln.startswith("repo\t") or not ln.strip() or _row_role(ln) == "author"]
+    if kept != lines:
+        atomic_write(f, "".join(ln + "\n" for ln in kept))
+        print(f"dropped {len(lines) - len(kept)} review/watch claim row(s) of the restored {name} (re-claim with CLAIM=)")
 
 
 def _prs_tsv_rows(name: str):
@@ -557,7 +586,7 @@ def _owned(name: str, meta: dict):
                     prs.append(f"{r.get('repo') or led.get('repo') or ''}#{r['pr']}")
     for ln in _prs_tsv_rows(name) or []:
         c = ln.split("\t")
-        if len(c) >= 2:
+        if len(c) >= 2 and _row_role(ln) == "author":  # a review/watch claim is not a PR this lane owns
             prs.append(f"{c[0]}#{c[1]}")
     return sorted(set(tickets), key=lambda x: (len(x), x)), sorted(set(prs))
 
@@ -715,49 +744,64 @@ def _reconfirm_working_on(meta: dict, name: str) -> None:
           f"- pass WORKING=\"...\" to session-register (or session-touch) to say what it is doing now", file=sys.stderr)
 
 
-CLAIM_RE = re.compile(r"([A-Za-z0-9][A-Za-z0-9._/-]*)#([0-9]+):(author|review|watch)")
+CLAIM_RE = re.compile(r"([A-Za-z0-9][A-Za-z0-9._/-]*)#([0-9]+):(author|review|watch|none)")
+PRS_TSV_HEADER = "repo\tpr\thead7\tstate\tticket\trole"
 
 
 def parse_claims(spec: str) -> list:
-    """`CLAIM=<repo#n:role>[,<repo#n:role>...]` as `[(owner/repo, n, role)]`; a bare repo takes `github.org`. Anything
-    else (a bad shape, a role off author/review/watch, a bare repo with no `github.org`) exits non-zero before any write."""
+    """`CLAIM=<repo#n:role>[,<repo#n:role>...]` as `[(owner/repo, n, role)]`, `owner/repo` lower-cased; a bare repo takes
+    `github.org`; role `none` releases a claim. Anything else (a bad shape, a role off author/review/watch/none, a `.` or
+    `..` segment, a bare repo with no `github.org`) exits non-zero before any write."""
     out = []
     org = str(profile.get("github.org") or "").strip()
     for item in [x.strip() for x in spec.split(",") if x.strip()]:
         m = CLAIM_RE.fullmatch(item)
-        if not m or m.group(1).count("/") > 1:
-            sys.exit(f"session: --claim wants <repo#n:role>[,...] with role author, review or watch, not {item!r}")
+        if not m or m.group(1).count("/") > 1 or any(seg in ("", ".", "..") for seg in m.group(1).split("/")):
+            sys.exit(f"session: --claim wants <owner/repo#n:role>[,...] with role author, review, watch or none, not {item!r}")
         repo = m.group(1)
         if "/" not in repo:
             if not org:
                 sys.exit(f"session: --claim {item!r} names a bare repo and github.org is not set (kb.py config-set github.org <org>)")
             repo = f"{org}/{repo}"
-        out.append((repo, int(m.group(2)), m.group(3)))
+        out.append((repo.lower(), int(m.group(2)), m.group(3)))
     return out
 
 
 def write_claims(name: str, claims: list) -> None:
-    """Upsert one six-column row per claim into `sessions/<name>/prs.tsv` (`repo pr head7 state ticket role`), replacing a
-    row of the same PR and keeping every other row as it is. `swarm.py render` rewrites the whole file from its ledger, so
-    a claim row lives until the next render (a claim lost that way reads as no claim)."""
+    """Upsert one six-column row per claim into `sessions/<name>/prs.tsv` (`repo pr head7 state ticket role`); role `none`
+    removes that PR's claim row. Only a claim row (a non-empty `role` column) is ever replaced or removed: a row
+    `swarm.py render` or a hand refresh wrote (no role, the session's own PR) is kept as it is and the claim on that PR is
+    skipped with a note. A five-column header (and its rows, padded with an empty `role`) gains the sixth column, so the
+    header and the rows agree. `swarm.py render` rewrites the whole file from its ledger, so a claim row lives until the
+    next render (a claim lost that way reads as no claim)."""
     f = os.path.join(SESS_DIR, name, "prs.tsv")
     try:
         with open(f, encoding="utf-8") as fh:
-            lines = [ln.rstrip("\n") for ln in fh if ln.strip()]
+            lines = [ln.rstrip("\r\n") for ln in fh if ln.strip()]
     except FileNotFoundError:
         lines = []
-    except OSError as e:
+    except (OSError, UnicodeDecodeError) as e:
         sys.exit(f"session: cannot read {f} to add the claim: {e}")
+    if lines and lines[0].startswith("repo\t") and lines[0].count("\t") == 4:
+        lines = [PRS_TSV_HEADER] + [ln + "\t" if ln.count("\t") == 4 else ln for ln in lines[1:]]
     if not lines:
-        lines = ["repo\tpr\thead7\tstate\tticket\trole"]
-    mine = {(r.lower(), n) for r, n, _ in claims}
-    kept = []
-    for ln in lines:
+        lines = [PRS_TSV_HEADER]
+
+    def key(ln):
         c = ln.split("\t")
-        if len(c) >= 2 and c[1].strip().isdigit() and (c[0].strip().lower(), int(c[1])) in mine:
+        return (c[0].strip().lower(), int(c[1])) if len(c) >= 2 and c[1].strip().isdigit() else None
+
+    fixed = {key(ln) for ln in lines if key(ln) and not ln.startswith("repo\t") and not (len(ln.split("\t")) >= 6 and ln.split("\t")[5].strip())}
+    todo = []
+    for r, n, role in claims:
+        if (r, n) in fixed:
+            print(f"session: {r}#{n} is already a row of sessions/{name}/prs.tsv (not a claim row); kept as it is, claim skipped",
+                  file=sys.stderr)
             continue
-        kept.append(ln)
-    kept += [f"{r}\t{n}\t\tclaimed\t\t{role}" for r, n, role in claims]
+        todo.append((r, n, role))
+    mine = {(r, n) for r, n, _ in todo}
+    kept = [ln for ln in lines if key(ln) not in mine or ln.startswith("repo\t")]
+    kept += [f"{r}\t{n}\t\tclaimed\t\t{role}" for r, n, role in todo if role != "none"]
     atomic_write(f, "\n".join(kept) + "\n")
 
 
@@ -840,7 +884,8 @@ def cmd_register(a) -> None:
     print(f"registered {os.path.relpath(path, CTX)}")
     if claims:
         write_claims(a.name, claims)
-        print(f"claimed {', '.join(f'{r}#{n}:{role}' for r, n, role in claims)} (sessions/{a.name}/prs.tsv)")
+        print(f"claims {', '.join(f'{r}#{n}:{role}' for r, n, role in claims)} written (sessions/{a.name}/prs.tsv; "
+              f"`none` released)")
     if getattr(a, "successor_of", ""):
         pred = check_name(a.successor_of)
         _supersede_predecessor(pred, a.name, a, ref_gone=getattr(a, "ref_gone", False))
@@ -1163,7 +1208,7 @@ def main() -> int:
             sp.add_argument("--role", default="", help="swarm role: orchestrator, worker or verifier")
             sp.add_argument("--state", default="", help="swarm state: " + " · ".join(SWARM_STATES))
             sp.add_argument("--claim", default="", help="PRs this session holds, `<repo#n:role>[,...]` (role author, review or "
-                            "watch): upserted as six-column rows of sessions/<name>/prs.tsv; session_claims.py reads them")
+                            "watch; `none` releases): six-column rows of sessions/<name>/prs.tsv; session_claims.py reads them")
         sp.add_argument("--epic", default="")
         sp.add_argument("--repos", default="")
         sp.add_argument("--working", default=None)   # None = unchanged; "" allowed to clear

@@ -28,7 +28,9 @@ else `kit_profile.py get systems.<x>`) is skipped with one `n/a` line in the ove
 
 `python3 $BATON/context-db/bin/session_claims.py who <owner/repo>#<n>` prints the live session that claimed the PR
 (an `author` or `review` row of its `prs.tsv`; a session with no heartbeat for 12 h holds nothing), or nothing. Nothing
-→ the PR is free: claim it (`session-register … CLAIM=<owner/repo>#<n>:review`) and go on. A name other than your own →
+or a non-zero exit → also `grep -n "<repo>#<n>" SESSION_INDEX.md` (prose lanes, until every session writes claims);
+no other lane there → the PR is free: claim it (`session-register … CLAIM=<owner/repo>#<n>:review`) and go on; once
+the review is posted, release it (`CLAIM=<owner/repo>#<n>:none`). A name other than your own →
 agree ownership with one `SendMessage` before posting; two names → that is the collision, one message to settle it.
 Parallel reads are fine; two reviews on one PR are not.
 

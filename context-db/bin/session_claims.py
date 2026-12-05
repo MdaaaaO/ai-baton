@@ -9,14 +9,18 @@ A `prs.tsv` data row is `repo<TAB>pr<TAB>head7<TAB>state<TAB>ticket[<TAB>role]`;
 `/`) is read as `<github.org>/<repo>`. Only `author` and `review` rows claim a PR; a `watch` row does not.
 
 A claim is live only when its session's doc `sessions/<name>.md` has status `active`, is not in state `retired`,
-and its heartbeat is at most `gen_sessions.STALE_HOURS` (12) hours old. A session that ended, a missing or unreadable
-doc, a heartbeat that cannot be read, an unknown role, a bare repo with no `github.org` and a row of fewer than two
-columns all read as no claim: this reader only ever LEAVES A CLAIM OUT, so a caller that acts on "nobody holds it"
-acts as it did before claims existed. A claim expires 12 hours after its session's last heartbeat.
+and its heartbeat is 0 to `gen_sessions.STALE_HOURS` (12) hours old (a heartbeat in the future is not live). A session
+that ended, a missing or unreadable doc (one stderr note names it), a heartbeat that cannot be read, an unknown role, a
+bare repo with no `github.org`, a row of fewer than two columns and a symlinked session directory all read as no claim:
+this reader only ever LEAVES A CLAIM OUT, so a caller that acts on "nobody holds it" acts as it did before claims
+existed. A claim expires 12 hours after its session's last heartbeat; a moved PR head does not void it (rows carry no
+head), so a session releases a claim with `session-register … CLAIM=<repo#n>:none`.
 The caller's own claim never counts: a session whose `session_id` equals $CLAUDE_CODE_SESSION_ID (or
 `--self-session-id`) is skipped, so the lane that claimed a PR is not held back by its own claim.
 
-Exit 0 = read (the output may be empty); 2 = bad usage or a key that is not `owner/repo#n`.
+Exit 0 = read (the output may be empty; a session it could not read adds a note on stderr); 2 = bad usage or a key that
+is not `owner/repo#n`; any other non-zero exit (a crash) means the claims are UNKNOWN: a caller treats it as "cannot
+tell" (pr-review step 0 falls back to the `SESSION_INDEX.md` grep), never as "free".
 """
 from __future__ import annotations
 
@@ -31,7 +35,7 @@ import kit_profile as profile  # noqa: E402
 
 ROLES = ("author", "review", "watch")
 CLAIMING = ("review", "author")   # the order a claimant list is printed in; `watch` claims nothing
-KEY_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9._-]+)#([0-9]+)$")
+KEY_RE = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9._-]+)#([0-9]+)")
 
 
 def norm_repo(repo: str, org: str) -> str:
@@ -60,13 +64,18 @@ def live_session(name: str, sess_dir: str, self_id: str):
     """True when `name` holds claims now: active, not retired, a heartbeat within STALE_HOURS, not the caller."""
     import gen_sessions  # lazy: it imports session.py, which resolves the content root on import
     import session
-    meta, _ = session.read_doc(os.path.join(sess_dir, f"{name}.md"))
+    try:
+        meta, _ = session.read_doc(os.path.join(sess_dir, f"{name}.md"))
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        print(f"session_claims: note: cannot read sessions/{name}.md ({type(e).__name__}); its claims count as none",
+              file=sys.stderr)
+        return False
     if not meta or meta.get("status") != "active" or meta.get("state") == "retired":
         return False
     if self_id and meta.get("session_id") == self_id:
         return False
     age = gen_sessions.age_hours(str(meta.get("heartbeat", "")))
-    return age is not None and age <= gen_sessions.STALE_HOURS
+    return age is not None and 0 <= age <= gen_sessions.STALE_HOURS
 
 
 def read_claims(sess_dir: str, org: str, self_id: str = "") -> dict:
@@ -78,7 +87,8 @@ def read_claims(sess_dir: str, org: str, self_id: str = "") -> dict:
         return {}
     for name in names:
         tsv = os.path.join(sess_dir, name, "prs.tsv")
-        if name.startswith(("_", ".")) or name == "archive" or not os.path.isfile(tsv):
+        if (name.startswith(("_", ".")) or name == "archive" or os.path.islink(os.path.join(sess_dir, name))
+                or not os.path.isfile(tsv)):
             continue
         try:
             with open(tsv, encoding="utf-8", errors="replace") as fh:
@@ -104,7 +114,7 @@ def main(argv=None) -> int:
     sess_dir = os.path.join(str(profile.context_root()), "sessions")
     org = str(profile.get("github.org") or "").strip()
     if a.cmd == "who":
-        m = KEY_RE.match(a.key)
+        m = KEY_RE.fullmatch(a.key)
         if not m:
             print(f"session_claims: not an owner/repo#n key: {a.key!r}", file=sys.stderr)
             return 2

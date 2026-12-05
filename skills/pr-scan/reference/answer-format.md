@@ -56,7 +56,7 @@ Same meaning in every section.
   requested team when that key is unset; else `team request`); prio 4/5 → `upd MM-DD`; prio 6 →
   `your review`. `MM-DD` is the PR's `updatedAt`, the only date the queue holds. A row another live session claims
   (`.claimed_by`, read from `prs.tsv` by `session_claims.py`) adds `; lane: <session>` (the first claimant; the name is cut
-  to 14 characters, then to 8, 4 and 2 while the row is over 95 columns), and the row is never `C`: its `.auto_comment.reason` is `claimed by <session>`.
+  to 14 characters, then to 8 while the row is over 95 columns, never shorter; then the `lane: ` word goes), and the row is never `C` (`.auto_comment.reason` `claimed by <session>` where it held or awaited a slot).
 - `Size` — `lines/files` (no spaces).
 - `Humans · Thr · Bot` — last state per human reviewer (`APP`/`CHA`/`COM`, comma-joined, `–` if none, `?` when the
   reviews could not be read) · unresolved thread count (`?` when the threads could not be read) · review-bot

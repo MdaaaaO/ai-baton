@@ -81,7 +81,7 @@ entries before touching a shared epic, PR or worktree.
    ```sh
    make -C $BATON/context-db session-rename FROM=<old-name> TO=<new-name>
    ```
-4. **Re-arm the PR watches.** `Monitor`s die with the session that armed them. For **every open PR you now own**
+4. **Re-arm the PR watches.** `Monitor`s die with the session that armed them. For **every open PR you now own** (re-arm `author` rows only; the `review/watch claims` block is not yours)
    (the predecessor's `sessions/<name>/prs.tsv` (`sessions/archive/<name>/prs.tsv` once swept; the prose
    `## Open PRs` of `sessions/<name>.md` only where no tsv exists) - the context doc's *What was built* / *Remaining work*, or `gh pr list --author @me`;
    a predecessor with neither a `prs.tsv` nor an `## Open PRs` heading means unknown, not "none" — check `gh`), verify the
@@ -146,7 +146,7 @@ finish the current step, run `session-handoff`, and continue in a successor sess
 
 ## 3. On end (part of `session-handoff`)
 
-First refresh `sessions/<name>/prs.tsv` (repo, pr, current head, state, ticket; an orchestrator also leaves its
+First refresh `sessions/<name>/prs.tsv` (repo, pr, current head, state, ticket, role; keep the `CLAIM=` rows, release a posted review with `:none`; an orchestrator also leaves its
 ledger current) - your `Monitor`s stop with you, and that list is what the successor's step 4 re-arms from. Then:
 
 ```sh

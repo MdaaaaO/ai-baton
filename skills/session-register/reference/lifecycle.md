@@ -163,14 +163,20 @@ supersession prints the same line. Rename and archive carry `sessions/<name>/` (
 
 ## Review claims
 
-`session-register … CLAIM=<repo#n:role>[,…]` (role `author`, `review` or `watch`; a bare repo takes `github.org`) upserts one
-six-column row per PR into `sessions/<name>/prs.tsv`: `repo\tpr\thead7\tstate\tticket\trole`, the `role` column last and
-optional (a five-column row, as `swarm.py render` writes it, reads as `author`). `session_claims.py who <owner/repo#n>` prints
+`session-register … CLAIM=<repo#n:role>[,…]` (role `author`, `review` or `watch`; a bare repo takes `github.org`; written
+lower-case) upserts one six-column row per PR into `sessions/<name>/prs.tsv`: `repo\tpr\thead7\tstate\tticket\trole`, the
+`role` column last and optional (a five-column row, as `swarm.py render` writes it, reads as `author`; a five-column header
+gains the column). A claim never replaces a row without a role (the session's own PR). Role `none` releases the claim
+row: do it once the review is posted, since a moved PR head does not void a claim. `session_claims.py who <owner/repo#n>` prints
 the live claimant: a session whose doc is `active`, not `retired`, with a heartbeat at most 12 hours old, holding an `author` or
-`review` row (`watch` claims nothing); its own claim, an ended or stale session and a file it cannot read count as no claim, so a
-claim only ever makes a caller act less (`pr-scan.sh` leaves such a row out of its auto-COMMENT cap and the brief shows
-`lane: <session>`; `pr-review` step 0 asks the one question). A claim ends with its session: `session-end` or 12 hours without a
-heartbeat voids it, and the next `swarm.py render` rewrites the file without it.
+`review` row (`watch` claims nothing); its own claim, an ended or stale session (or a heartbeat in the future), a symlinked
+session directory and a file it cannot read count as no claim (an unreadable session doc adds one stderr note; any exit
+other than 0 and 2 means unknown). A claim takes only the claimed row off `pr-scan.sh`'s auto-COMMENT path: the shown rows,
+their order and the auto-approve list stay what they are without the claim file, and the freed slot goes to the next shown
+row; the brief shows `lane: <session>`; `pr-review` step 0 asks the one question. A claim ends with its session:
+`session-end` or 12 hours without a heartbeat voids it, and the next `swarm.py render` rewrites the file without it. A
+successor sees the predecessor's `review`/`watch` rows in a block of their own, never as open PRs to watch, and
+`owns:` counts `author` rows only; a swept lane restored from `archive/` loses its `review`/`watch` rows.
 
 ## Liveness and failover
 

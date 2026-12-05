@@ -77,6 +77,29 @@ class Claims(unittest.TestCase):
         self.assertEqual(self.who("acme/widgets#5"), ["lane-a", "lane-me", "lane-b"])
         self.assertEqual(self.who("acme/widgets#5", "sid-me"), ["lane-a", "lane-b"])
 
+    def test_the_12_hour_boundary_and_a_heartbeat_in_the_future(self):
+        stale = session_claims_stale()
+        self.session("lane-in", ["acme/widgets\t7\t\tclaimed\t\treview"], hours=stale - 0.1)
+        self.session("lane-out", ["acme/widgets\t8\t\tclaimed\t\treview"], hours=stale + 0.1)
+        self.session("lane-future", ["acme/widgets\t9\t\tclaimed\t\treview"], hours=-24 * 365)
+        self.assertEqual(session_claims.read_claims(self.sess, ORG), {"acme/widgets#7": ["lane-in"]})
+
+    def test_an_unreadable_session_doc_holds_nothing_with_one_note_and_a_symlinked_dir_is_skipped(self):
+        import contextlib
+        import io
+        self.session("lane-bad", ["acme/widgets\t7\t\tclaimed\t\treview"])
+        Path(self.sess, "lane-bad.md").write_bytes(b"---\nsession: lane-bad\nstatus: active\n\xff\xfe\x80---\n")
+        self.session("lane-ok", ["acme/widgets\t8\t\tclaimed\t\treview"])
+        outside = Path(self.tmp.name, "outside"); outside.mkdir()
+        outside.joinpath("prs.tsv").write_text("acme/widgets\t9\t\tclaimed\t\treview\n")
+        Path(self.sess, "lane-ln").symlink_to(outside, target_is_directory=True)
+        Path(self.sess, "lane-ln.md").write_text(Path(self.sess, "lane-ok.md").read_text().replace("lane-ok", "lane-ln"))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            got = session_claims.read_claims(self.sess, ORG)
+        self.assertEqual(got, {"acme/widgets#8": ["lane-ok"]})
+        self.assertEqual(err.getvalue().count("lane-bad"), 1, err.getvalue())
+
 
 def session_claims_stale() -> float:
     import gen_sessions

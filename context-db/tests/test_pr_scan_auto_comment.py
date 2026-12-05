@@ -868,6 +868,58 @@ class ClaimedRows(ScanHarness, unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(self.row(202)["auto_comment"]["eligible"], self.row(202)["auto_comment"])
 
+    def _three_a_and_c(self, max_rows: int = 2):
+        """Three direct rows, all A-eligible (auto_approve live, trivial-check shimmed), one C slot, `max_rows` shown."""
+        self.write_config(prios=[1], max_per_tick=1)
+        cfg = json.loads(self.state_dir.joinpath("config.json").read_text())
+        cfg["max_rows"] = max_rows
+        cfg["auto_approve"] = {"mode": "live", "bot_authors": [], "max_files": 10, "max_lines": 200}
+        self.state_dir.joinpath("config.json").write_text(json.dumps(cfg))
+        stub = {"STUB_DIRECT_JSON": json.dumps([direct_entry(301, "alice", "2026-01-04T00:00:00Z"),
+                                                 direct_entry(302, "bob", "2026-01-03T00:00:00Z"),
+                                                 direct_entry(303, "carol", "2026-01-02T00:00:00Z")])}
+        for n, a in ((301, "alice"), (302, "bob"), (303, "carol")):
+            stub.update({f"STUB_PR_{n}_JSON": json.dumps(pr_json(n, a, str(n % 10) * 40)), f"STUB_REVIEWS_{n}_JSON": "[]"})
+        return self.env(use_py_shim=True, **stub)
+
+    def _cut(self, env, m: int = 2):
+        r = self.run_scan(env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        q = self.queue()
+        return q, [x["pr"] for x in q[:m]], [x["pr"] for x in q[:m] if (x.get("auto") or {}).get("eligible")]
+
+    def test_a_claim_never_moves_the_shown_cut_or_the_auto_approve_list_and_its_slot_stays_shown(self):
+        # BLOCK-1 of the pre-ready review: 303 holds the one C slot; claimed, it must not fall out of the cut (and pull 301
+        # in, A-eligible), and its slot goes to 302, the next SHOWN row, never to 301, which the cut hides
+        env = self._three_a_and_c()
+        _, shown0, auto0 = self._cut(env)
+        self.assertEqual((shown0, auto0), ([303, 302], [303, 302]))
+        self.claim(303)
+        q, shown1, auto1 = self._cut(env)
+        self.assertEqual((shown1, auto1), (shown0, auto0))
+        by = {x["pr"]: x for x in q}
+        self.assertEqual(by[303]["auto_comment"], {"eligible": False, "reason": "claimed by lane-x"})
+        self.assertEqual(by[302]["auto_comment"], {"eligible": True, "reason": ""})
+        self.assertEqual(by[301]["auto_comment"]["reason"], "max_per_tick reached")
+        self.assertNotIn("ac_pre", by[302])
+
+    def test_an_empty_claim_file_and_the_callers_own_claim_give_the_queue_of_no_claim(self):
+        env = self._three_a_and_c()
+        base, _, _ = self._cut(env)
+        strip = lambda q: [{k: v for k, v in x.items() if k != "claimed_by"} for x in q]  # noqa: E731
+        sess = self.tmp / "ws" / ".context" / "sessions"
+        self.claim(303, row="")
+        sess.joinpath("lane-x", "prs.tsv").write_text("repo\tpr\thead7\tstate\tticket\trole\n")
+        with self.subTest("header-only prs.tsv"):
+            self.assertEqual(strip(self._cut(env)[0]), strip(base))
+        self.claim(303)
+        doc = sess / "lane-x.md"
+        doc.write_text(doc.read_text().replace("status: active", "status: active\nsession_id: sid-own"))
+        with self.subTest("the caller's own claim"):
+            q = self._cut({**env, "CLAUDE_CODE_SESSION_ID": "sid-own"})[0]
+            self.assertEqual(strip(q), strip(base))
+            self.assertEqual({x["claimed_by"] for x in q}, {""})
+
     def test_pending_auto_does_not_count_a_claimed_row(self):
         self.write_config(prios=[1], max_per_tick=3)
         self.claim(202)

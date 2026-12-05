@@ -214,8 +214,9 @@ class BriefRendersTheDocumentedTemplate(unittest.TestCase):
         rows[1]["claimed_by"] = "a-very-long-session-name-of-32-chars, lane-y"
         r = self.render(rows, FIXTURE_SUMMARY)
         data = [ln for ln in r.stdout.splitlines() if re.match(r"\| \d \|", ln)]
-        self.assertIn("; lane: l", next(ln for ln in data if ln.startswith("| 1 |")))
-        self.assertIn("; lane: a", next(ln for ln in data if ln.startswith("| 2 |")))
+        # a crowded row drops the `lane: ` word rather than cut the name under 8 characters (NIT-1 of the pre-ready review)
+        self.assertIn("; lane-x |", next(ln for ln in data if ln.startswith("| 1 |")))
+        self.assertRegex(next(ln for ln in data if ln.startswith("| 2 |")), r"; (lane: )?a-very-…")
         for ln in data:
             self.assertLessEqual(columns(ln), 95, ln)
         self.assertNotIn("lane:", "".join(ln for ln in data if ln.startswith(("| 3 |", "| 4 |"))))
