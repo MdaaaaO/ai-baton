@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_pr_review_scripts as base_tests  # noqa: E402  (the module, so its own cases are not collected here)
 import test_pr_review_preview as preview_tests  # noqa: E402
+import test_pr_review_post as post_tests  # noqa: E402
 
 FILE = {"filename": "a.txt", "status": "added", "changes": 1, "additions": 1, "deletions": 0}
 
@@ -131,6 +132,20 @@ class SentenceWarning(unittest.TestCase):
             self.assertEqual(r.returncode, 0, (bad, r.stderr))
             self.assertEqual(len(self.voice_lines(r)), 1, (bad, r.stderr))
             self.assertIn("digest:", r.stdout)
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
+class PostRemovesVoice(unittest.TestCase):
+    def test_post_sh_removes_voice_md_with_the_bundle_and_keeps_a_persons_file(self):
+        h = post_tests.Unattended("test_dw1_posts_a_fixture_comment_appends_the_ledger_and_removes_the_bundle")
+        h.setUp()
+        self.addCleanup(shutil.rmtree, h.tmp, True)
+        h.bundle(findings=h.WARN, comments=h.COMMENT)
+        (h.ctx / "voice.md").write_text("plain words\n")
+        (h.ctx / "my-notes.md").write_text("mine")
+        r = h.post()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(sorted(p.name for p in h.ctx.iterdir()), ["my-notes.md"])
 
 
 if __name__ == "__main__":
