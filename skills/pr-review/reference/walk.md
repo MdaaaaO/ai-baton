@@ -1,7 +1,28 @@
-# walk.md — the main session's walk, post and thread replies (steps 5–7)
+# walk.md — the preflight answer (0b), the main session's walk, post and thread replies (steps 5–7)
 
-Loaded from `SKILL.md` § 5 when the runner's sheet comes back. Everything here runs in the main session: the
+§ 0b is loaded from `SKILL.md` step 0b; the rest from `SKILL.md` § 5 when the runner's sheet comes back. Everything here runs in the main session: the
 user decides, the post carries their login. Read `$CTX/triage.json`, never the diff.
+
+## 0b. Preflight — what each answer does
+
+`preflight.sh` prints one `preflight:` line for a person to read (header: the facts, the reads it shares with `trivial-check.py`
+and `pr-scan.sh`, and where they differ); it writes nothing and decides nothing. After the claim check of step 0 and before the
+runner spawns, the main session prints the line and acts on the exit status:
+
+| Exit / flag | Meaning | What the main session does |
+|---|---|---|
+| 0, `flags=none` | read complete, nothing to ask | go on to the spawn |
+| 0, `merged` · `closed` | no review is possible or useful | ask: **Skip (Recommended)** · Review anyway |
+| 0, `draft` | not ready | ask: **Skip (Recommended)** · Review anyway; a draft kept goes on the 5a `RECOMMEND` line |
+| 0, `own-pr` | the user's own PR; the submit refuses it (exit 8) unless the user asked for it | ask: **Skip (Recommended)** · Review anyway (only on the explicit ask of SKILL.md "The user's own PRs") |
+| 0, `already-reviewed` | the user has a review here and is not requested by name | ask: **Review anyway (follow-up)** · Skip |
+| 0, `team-only` · `not-requested` | not requested by name | ask: **Skip (Recommended)** · Review anyway |
+| 0, `human-approved` · `human-approved-stale` | a human approved (stale: on an older head) | ask: **Review anyway** · Skip; the sheet takes the lighter touch of 5a |
+| 4, `unknown: <fact>` lines | a read failed or a field was missing | name the fact, ask: Retry · Review anyway · Skip; never read it as "no flags" |
+| 2, 3, or any other status | usage, no GitHub login, script not found | stop and show the stderr; never go on as if there were no flag |
+
+Several flags make one question that names them all. A Skip records nothing (the preflight writes no ledger row) and releases
+the claim taken at step 0 (`session-register … CLAIM=<owner/repo>#<n>:none`). "Review anyway" goes on to the spawn with the claim held.
 
 ## 5. Triage — overview, then walk every finding with the user (in the terminal, not on GitHub)
 
@@ -17,13 +38,13 @@ bot: <assessment> · humans: <…> · checks: <…> · traps checked: <n> (<hits
 [<System> enrichment: n/a in this environment]   ← one per skipped gate
 | # | sev | class | file:line | finding (one line) |
 …
-RECOMMEND: COMMENT | REQUEST_CHANGES | APPROVE-if-user-agrees
+RECOMMEND: COMMENT | REQUEST_CHANGES | APPROVE-if-user-agrees[ · draft]   ← the main session appends ` · draft` to the runner's RECOMMEND line when the user kept a draft flagged at 0b
 ```
 The `bot:` field is the `github.review_bot` verdict (omit it when that key is empty). An environment gate whose
 `systems.<x>` flag is false gets its one `<System> enrichment: n/a in this environment` line — never an improvised
 substitute. Order: STOP → WARN → NIT, file order within a severity. PR and tracker keys as clickable links
 (`tracker.url_template`); numbers in the table, not prose. On first display print the block the runner returned,
-verbatim (`runner.md` § What comes back). The runner has already written the sheet to
+verbatim (`runner.md` § What comes back; the one addition is the ` · draft` of the RECOMMEND line, § 0b). The runner has already written the sheet to
 `$CTX/triage.json` (`[{n, sev, class, path, line, side, finding, evidence, comment, decision:null}]`), never read the diff.
 After a compaction the returned block is gone: rebuild the header from `manifest.json` (repo, pr, head, mode, author,
 title, sizes; the PR linked through `pr_meta.html_url`) and `sheet.json` (`lenses`, `wbd`, `note`, `recommend`), the
