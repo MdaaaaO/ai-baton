@@ -31,15 +31,19 @@ TESTS = ENGINE / "tests"
 NO_TESTS_RAN = 5  # unittest's exit code (3.12+) for a module that collected no tests: not a failure
 
 
+def longest_first(names):
+    """`names` in the order a full run starts them: file size, largest first (it stands in for run time)."""
+    return sorted(names, key=lambda n: ((TESTS / f"{n}.py").stat().st_size, n), reverse=True)
+
+
 def modules(names):
     if names:
         return [n.removeprefix("tests.").removesuffix(".py") for n in names]
-    found = sorted(TESTS.glob("test_*.py"), key=lambda p: p.stat().st_size, reverse=True)
-    return [p.stem for p in found]
+    return longest_first(p.stem for p in TESTS.glob("test_*.py"))
 
 
 def read_list(path):
-    """The module names of a list file; ValueError (the line and why) on a padded, repeated or missing one."""
+    """The module names of a list file, in the order a full run starts them; ValueError (the line and why) on a padded, repeated or missing one."""
     names, seen = [], set()
     try:
         lines = Path(path).read_text(encoding="utf-8").splitlines()
@@ -61,7 +65,7 @@ def read_list(path):
         names.append(raw)
     if not names:
         raise ValueError(f"{path}: the list names no module")
-    return names
+    return longest_first(names)
 
 
 def run_one(module):
@@ -82,6 +86,8 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.jobs < 1:
         ap.error("--jobs must be 1 or more")
+    if args.list_file is not None and not args.list_file.strip():
+        ap.error("--list needs a file name")
     if args.list_file and args.module:
         ap.error("--list and module names are exclusive")
     if args.list_file:

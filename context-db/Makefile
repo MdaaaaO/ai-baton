@@ -186,6 +186,9 @@ verify:
 # full suite, which `make ci` and the kit-verify job run.
 test:
 ifdef T
+ifdef TEST_LIST
+	@echo "make test: T= runs one module and TEST_LIST= a list; give one of them" >&2; exit 2
+endif
 	@tmp="$$(mktemp -d)"; trap 'rm -rf "$$tmp"' EXIT; ctx="$$tmp/.context"; \
 	  CONTEXT_ROOT="$$ctx" $(PY) $(BIN)/kb.py init --blank >/dev/null && CONTEXT_ROOT="$$ctx" $(PY) $(BIN)/kb.py config-set environment ci >/dev/null && \
 	  cd $(BIN)/.. && CONTEXT_ROOT="$$ctx" env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_JOB_DIR -u KIT_SCRATCH $(PY) -m unittest tests.$(T) -v

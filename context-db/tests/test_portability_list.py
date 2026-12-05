@@ -49,8 +49,14 @@ class ListFile(unittest.TestCase):
         self.assertGreater(len(names), 0)
         self.assertLess(len(names), len(list(TESTS.glob("test_*.py"))), "the list must be a subset, not the full suite")
 
-    def test_the_reader_parses_the_committed_list(self):
-        self.assertEqual(run_parallel.read_list(LIST), [raw for _, raw in entries()])
+    def test_the_reader_returns_the_committed_list_in_full_run_order(self):
+        """a --list run starts its modules longest first, as a full run does, not in file order."""
+        got = run_parallel.read_list(LIST)
+        self.assertEqual(sorted(got), sorted(raw for _, raw in entries()))
+        full = [m for m in run_parallel.modules([]) if m in set(got)]
+        self.assertEqual(got, full)
+        sizes = [(TESTS / f"{m}.py").stat().st_size for m in got]
+        self.assertEqual(sizes, sorted(sizes, reverse=True))
 
 
 class EveryModuleIsReachable(unittest.TestCase):
@@ -82,6 +88,18 @@ class RunnerRefusesABadList(unittest.TestCase):
     def test_a_duplicate_or_padded_name_exits_2(self):
         self.assertEqual(self.run_list("test_kb\ntest_kb\n").returncode, 2)
         self.assertEqual(self.run_list(" test_kb\n").returncode, 2)
+
+    def test_an_empty_list_argument_exits_2_instead_of_running_the_full_suite(self):
+        r = subprocess.run([sys.executable, str(TESTS / "run_parallel.py"), "--list", ""],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn("== tests.", r.stdout)
+
+    def test_make_refuses_one_module_and_a_list_together(self):
+        r = subprocess.run(["make", "-C", str(TESTS.parent), "test", "T=test_kb", "TEST_LIST=tests/portability.txt"],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("give one of them", r.stderr)
 
     def test_a_missing_list_file_exits_2(self):
         r = subprocess.run([sys.executable, str(TESTS / "run_parallel.py"), "--list", str(TESTS / "no-such-list.txt")],

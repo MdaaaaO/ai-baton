@@ -7,8 +7,8 @@ name: ci
 # compiles, every shell script parses. The kit runtime is stdlib only; every job that runs the unittest
 # suite installs one pinned test-only dependency (PyYAML, for the frontmatter cross-check — .github/versions.env).
 # The full suite runs in two parallel jobs: `kit-verify` (the gates and one run) and `test-isolation` (a second run
-# on a throw-away store beside decoy values). The portability legs (macos, forced-signing, python-floor) run only the
-# modules of context-db/tests/portability.txt.
+# on a throw-away store beside decoy values). The portability legs macos and forced-signing run only the modules of
+# context-db/tests/portability.txt; python-floor runs the full suite under 3.9.
 # `make -C .claude/context-db ci` reproduces it locally.
 #
 # Runs on GitHub-hosted runners like every workflow (docs/contributing.md § Where CI runs): a job triggered by a pull
@@ -125,8 +125,8 @@ jobs:
 
       # The pinned ctx-store (ctx_adapter.py's CTX_VERSION, its wheel sha256-checked) for the end-to-end adapter
       # tests: `@unittest.skipUnless(REAL_CTX, …)` in test_ctx_adapter.py, test_log_rotate.py and test_miss_check.py
-      # skip wherever the pin is absent, so until #670 CI ran only their scaffold asserts. The macos and forced-signing
-      # jobs install it the same way; python-floor does not (the pinned release needs a newer Python than 3.9) and
+      # skip wherever the pin is absent, so until #670 CI ran only their scaffold asserts. The test-isolation, macos and
+      # forced-signing jobs install it the same way; python-floor does not (the pinned release needs a newer Python than 3.9) and
       # keeps skipping them. A fetch from PyPI on every run; nothing is cached between runs.
       - name: Install the pinned ctx-store (end-to-end adapter tests)
         run: python3 .claude/context-db/bin/ctx_adapter.py install
@@ -341,15 +341,15 @@ jobs:
         run: |
           . .github/versions.env
           python3 -m pip install --quiet "PyYAML==$PYYAML_VERSION"
-      # The portability list (context-db/tests/portability.txt); the full suite runs in kit-verify.
-      - name: Engine tests on the floor (portability list)
-        run: make -C context-db test TEST_LIST=tests/portability.txt
-      # Every script and test module under the floor interpreter, not only the listed ones: a syntax the floor does
-      # not know (a `match`, a parenthesised `with`, `X | Y` in a runtime annotation) fails here whichever module
-      # imports it. `-q` prints only errors; the exit status is non-zero on any syntax error. Not part of the engine
-      # run, so a module outside the list cannot hide a floor break.
+      # Every script and test module under the floor interpreter first (compileall only compiles, it never imports):
+      # a syntax the floor does not know (a `match`, a parenthesised `with`, `X | Y` in a runtime annotation) fails
+      # here even in a script no test imports. `-q` prints only errors; the exit status is non-zero on any syntax error.
       - name: Byte-compile every script and test module on the floor
         run: python -m compileall -q context-db skills
+      # The FULL suite, as on main: a runtime-only break of the floor (a 3.10+ call) in code only an off-list test
+      # reaches must still fail here. Only macos and forced-signing run the portability list.
+      - name: Engine tests on the floor
+        run: make -C context-db test
 
   # The README's own install blocks, replayed on a runner that has never seen the kit (#98): the clone path and the
   # plugin path (a real `claude plugin marketplace add` + `install` from this checkout), each ending in kit-health. The
