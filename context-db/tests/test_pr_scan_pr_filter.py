@@ -1,4 +1,4 @@
-"""pr-scan.sh `--pr owner/name#n` (#862): a sweep narrowed to the named PRs, for the re-review watch that
+"""pr-scan.sh `--pr owner/name#n`: a sweep narrowed to the named PRs, for the re-review watch that
 `pr-review/SKILL.md` offers (`pr-scan-monitor.sh --every 1800 --pr …`).
 
 One stub `gh` (the one `test_pr_scan_auto_comment.py` uses, no network). Checked here: only the named PRs come back, also a PR no

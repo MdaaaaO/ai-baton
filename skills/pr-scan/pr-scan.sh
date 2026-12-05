@@ -25,7 +25,7 @@
 # --mark` then marks exactly those printed rows itself and drops the MARK trailer: the default `/pr-scan` call,
 # where the brief goes straight to the session that shows it. `--mark-only --run` marks a run's `printed.json`
 # when the run has one, else the shown rows of its `queue.json` (`pr-scan-monitor.sh` runs it after its wake line).
-# `--pr owner/name#n` (repeatable; #862, the re-review watch) narrows the sweep to the named PRs: after the union step only those keys stay,
+# `--pr owner/name#n` (repeatable; the re-review watch) narrows the sweep to the named PRs: after the union step only those keys stay,
 # and a named key the union lacks is added as a `sweep` row (the stale freshness check is skipped for it; the bot rule, the open, own and
 # draft checks and the ledger's terminal-head drop still apply). A `--pr` run is a read of those PRs only: both unattended paths (A and C)
 # are closed (`single-PR run`, a slot count over rows it did not read is unreadable), it keeps every other entry of the enrichment cache
