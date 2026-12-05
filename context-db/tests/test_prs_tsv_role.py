@@ -145,15 +145,21 @@ class Readers(unittest.TestCase):
         self.assertIn(SIX, claims)
         rows = mission.session_open_prs(self.sess / "lane-p.md", "## Open PRs\n\n- acme/widgets#40 draft\n")
         self.assertEqual([(r["number"], r.get("claim")) for r in rows], [(40, None), (12, "review")])
-        # a file with an authored row, and a header-only file, are unchanged: the table speaks, the prose is not read
+        # a file with an authored row is unchanged: the table speaks, the prose is not read
         (self.sess / "lane-p" / "prs.tsv").write_text("repo\tpr\thead7\tstate\tticket\trole\n" + SIX + "\n" + FIVE + "\n")
         with unittest.mock.patch.object(session, "SESS_DIR", str(self.sess)):
             self.assertIn("(prs.tsv)\n" + FIVE, session._predecessor_open_prs("lane-p"))
         self.assertEqual([r["number"] for r in mission.session_open_prs(self.sess / "lane-p.md", "## Open PRs\n\n- #40\n")], [12, 5])
-        (self.sess / "lane-p" / "prs.tsv").write_text("repo\tpr\thead7\tstate\tticket\n")
-        with unittest.mock.patch.object(session, "SESS_DIR", str(self.sess)):
-            self.assertIn("(prs.tsv)\nnone", session._predecessor_open_prs("lane-p"))
-        self.assertEqual(mission.session_open_prs(self.sess / "lane-p.md", "## Open PRs\n\n- #40\n"), [])
+        # claimed then released: the writer leaves the header-only file, and both readers read the prose list
+        prose = "## Open PRs\n\n- acme/widgets#40 draft\n"
+        (self.sess / "lane-p" / "prs.tsv").write_text(session.PRS_TSV_HEADER + "\n" + SIX + "\n")
+        with unittest.mock.patch.object(session.profile, "get", return_value="acme"), unittest.mock.patch.object(session, "SESS_DIR", str(self.sess)):
+            session.write_claims("lane-p", session.parse_claims("acme/widgets#12:none"))
+            self.assertEqual((self.sess / "lane-p" / "prs.tsv").read_text(), session.PRS_TSV_HEADER + "\n")
+            out = session._predecessor_open_prs("lane-p")
+        self.assertIn("acme/widgets#40", out)
+        self.assertNotIn("(prs.tsv)", out)
+        self.assertEqual([r["number"] for r in mission.session_open_prs(self.sess / "lane-p.md", prose)], [40])
         (self.sess / "lane-p" / "prs.tsv").write_text("repo\tpr\thead7\tstate\tticket\n" + FIVE + "\n")   # old five-column file
         with unittest.mock.patch.object(session, "SESS_DIR", str(self.sess)):
             self.assertIn("(prs.tsv)\n" + FIVE, session._predecessor_open_prs("lane-p"))

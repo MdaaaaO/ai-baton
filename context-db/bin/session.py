@@ -502,9 +502,9 @@ def _predecessor_open_prs(name: str) -> str:
     if other:  # `review`/`watch` claims (#784) are never watched: pr-watch would act unattended (update-branch) on a PR this lane does not own
         note = (f"\npredecessor {name} review/watch claims (not yours to watch or re-arm; re-claim with "
                 f"CLAIM=<owner/repo#n>:review if you take the review over):\n" + "\n".join(other))
-    # the machine-readable table `swarm.py render` keeps; the prose list is the fallback, also when the file holds only claim
-    # rows (a `CLAIM=` made the file of a prose-only lane: it says nothing of the PRs that lane authored)
-    if tsv is not None and (own or not other):
+    # the machine-readable table `swarm.py render` keeps; the prose list is the fallback, also when the file holds no authored
+    # row (claim rows only, or the header alone after a release: a `CLAIM=` made the file of a prose-only lane)
+    if own:
         return head + " (prs.tsv)\n" + ("\n".join(own) or "none") + note
     if not path:
         return f"{head}\nunknown (no session file for {name} — check `gh pr list --author @me`)" + note
