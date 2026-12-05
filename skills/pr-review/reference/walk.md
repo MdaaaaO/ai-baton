@@ -17,7 +17,7 @@ bot: <assessment> · humans: <…> · checks: <…> · traps checked: <n> (<hits
 [<System> enrichment: n/a in this environment]   ← one per skipped gate
 | # | sev | class | file:line | finding (one line) |
 …
-RECOMMEND: COMMENT | REQUEST_CHANGES | APPROVE-if-user-agrees
+RECOMMEND: COMMENT | REQUEST_CHANGES | APPROVE-if-user-agrees[ · draft]   ← `draft` when step 0b flagged a draft the user kept
 ```
 The `bot:` field is the `github.review_bot` verdict (omit it when that key is empty). An environment gate whose
 `systems.<x>` flag is false gets its one `<System> enrichment: n/a in this environment` line — never an improvised
