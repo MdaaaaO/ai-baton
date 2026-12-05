@@ -173,11 +173,13 @@ class Unattended(PostBase):
         self.assertEqual(self.one_line(r), "posted COMMENT 1 inline - https://example.test/review/501 - KB +1")
         self.assertEqual(self.posted()["event"], "COMMENT")
         self.assertEqual(self.posted()["comments"][0]["line"], 2)
-        self.assertEqual([(x["status"], x["head"]) for x in self.ledger()], [("auto_commented", HEAD)])
+        self.assertEqual([(x["status"], x["head"]) for x in self.ledger()], [("auto_commented", HEAD), ("kb_flush", HEAD)])
+        flushed = self.ledger()[1]  # #788: the review's counts live in the ledger, not in the KB file
+        self.assertEqual((flushed["traps_hit"], flushed["kb_added"], flushed["event"], flushed["comments"]), (1, 1, "COMMENT", 1))
         self.assertFalse(self.ctx.exists(), "the bundle is removed after a post")
         writes = (self.tmp / "ctx.log").read_text()
         self.assertIn("**tz trap**", writes)                       # the KB bullet
-        self.assertIn("COMMENT, 1 inline, 1 traps hit, KB +1", writes)  # the session-log line
+        self.assertNotIn("traps hit, KB +", writes)                # no session-log line is written any more
         self.assertIn("self-assessment/inbox/", writes)            # the self-assessment line
         self.assertEqual([p.name for p in (self.tmp / "t").glob("tmp.*")], [], "no mktemp file is left behind")
 
@@ -300,7 +302,7 @@ class Unattended(PostBase):
         self.assertEqual(sum("-X POST" in c for c in calls), 1, calls)
         # the PR read: once at the start, once right before the POST (W6 of the pre-ready review)
         self.assertEqual(sum(c == f"api repos/{REPO}/pulls/{PR}" for c in calls), 2, calls)
-        self.assertEqual([x["status"] for x in self.ledger()], ["auto_approved_clean"])
+        self.assertEqual([x["status"] for x in self.ledger()], ["auto_approved_clean", "kb_flush"])
 
     def test_an_unsettled_unreadable_file_turns_the_approve_into_the_one_line_comment(self):
         self.config(approve_on_clean="live")
@@ -381,7 +383,7 @@ class Interactive(PostBase):
         r = self.post("--interactive", "--confirm", digest)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(r.stdout.strip().splitlines()[-1].startswith("posted COMMENT 1 inline - "), r.stdout)
-        self.assertEqual([x["status"] for x in self.ledger()], ["reviewed"])
+        self.assertEqual([x["status"] for x in self.ledger()], ["reviewed", "kb_flush"])
         self.assertFalse(self.ctx.exists())
 
     def test_a_walked_range_keeps_its_start_line(self):
@@ -584,7 +586,7 @@ class RealCtx(PostBase):
         self.assertIn(f"[{REPO}#{PR}](https://example.test/review/501) by alice: COMMENT, 1 inline, 1 WARN", text)
         kb = (self.root / "pr-reviews" / "widgets.md").read_text()
         self.assertIn("## Repo-specific traps\n\n- **tz trap**", kb)
-        self.assertIn("## Session log\n\n- ", kb)
+        self.assertNotIn("Session log", kb)
 
 
 if __name__ == "__main__":

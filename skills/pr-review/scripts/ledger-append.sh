@@ -8,7 +8,7 @@
 #
 # Rows come from stdin: one or more lines, each a single-line, compact JSON object (JSONL) — exactly the
 # shape every row in the ledger already has (`{"repo","pr","head","status","ts",...}`; this script
-# checks only the three keys a reader places a row by (`repo`, `pr`, `head`) and that each line is one JSON object, not the
+# checks only the three keys a reader places a row by (`repo`, `pr`, `head`), the two optional counts `traps_hit` and `kb_added` when a row has them, and that each line is one JSON object, not the
 # shape of a status, so it stays usable for whatever shape a future status needs). Blank trailing lines are ignored; a genuinely empty stdin (no rows to
 # append) is a no-op, exit 0 — a caller with nothing new to mark should not need to skip calling this.
 #
@@ -27,7 +27,9 @@
 #   1  bad input; NOTHING is written (all rows in the same call succeed or none do), the first bad line's number and content
 #      (truncated) on stderr. A line is bad when it is not exactly one JSON object (two on a line, `7 {...}`), starts with a BOM,
 #      holds bytes that are not UTF-8 or a `nan`/`Infinity` number, or is an object without a non-empty `repo`, a numeric `pr`
-#      and a non-empty `head`
+#      and a non-empty `head`, or whose optional `traps_hit` or `kb_added` is present and not a whole number of 0 or more
+#      (#788: post.sh appends one `kb_flush` row per review with both counts, after the KB write; every reader keys off the
+#      statuses it knows, so that row is read as no decision on its head and a row without the counts reads as before)
 #   2  usage error: missing <ledger-path>, unknown flag, or --lock with no value
 #   3  could not acquire the lock within LEDGER_APPEND_TIMEOUT — a live writer held it throughout;
 #      safe to retry the whole call, nothing was written
@@ -75,6 +77,12 @@ while IFS= read -r line; do
     # a row a reader cannot place (row-state.py fails the whole sweep on it) is refused here, at the writer
     jq -e '(.repo|type=="string" and length>0) and (.pr|type=="number") and (.head|type=="string" and length>0)' >/dev/null 2>&1 <<<"$canon" \
       || why="lacks a non-empty repo, a numeric pr or a non-empty head"
+  fi
+  if [ -z "$why" ]; then
+    # the two review counts a `kb_flush` row carries (post.sh's flush): when present each is a whole number, 0 or more; an old
+    # row without them is read as before (a reader takes a missing count as unknown, never as 0)
+    jq -e '[.traps_hit, .kb_added] | all(.[]; . == null or (type == "number" and . >= 0 and . == floor))' >/dev/null 2>&1 <<<"$canon" \
+      || why="has a traps_hit or kb_added that is not a whole number of 0 or more"
   fi
   if [ -n "$why" ]; then
     echo "ledger-append: stdin line $n $why: $(printf '%s' "$line" | head -c 160)" >&2

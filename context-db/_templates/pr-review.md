@@ -14,4 +14,4 @@ updated: {{DATE}}
 
 ## Repo-specific traps
 
-## Machinery facts (checks, bots, gates)
+## Traps & machinery facts (checks, bots, gates)

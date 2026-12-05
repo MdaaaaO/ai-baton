@@ -2,8 +2,8 @@
 name: pr-review
 description: "Reviews another's PR as the user: snapshot, trap KB, Opus pass, walks findings, posts one review, replies in threads, writes notes back to the KB and self-assessment; a trivial PR auto-approves via Sonnet. Use when reviewing a PR pr-scan surfaces or the user names; the user's own only on their explicit ask."
 metadata:
-  version: "73"
-  updated: "2026-12-04"
+  version: "74"
+  updated: "2026-12-05"
   reviewed: "2026-11-04"
   facts: "systems.jira,systems.datalake,systems.slack,tracker.mcp_tools.search,datalake.mcp_tools.probe"
 argument-hint: "<owner/repo> <pr> [--deep] [--post] [--dive-all] [--local]"
@@ -67,17 +67,18 @@ Same loop as 5 over `$CTX/replies.draft.json` (the runner's thread drafts), deci
 
 ## 8. Flush — the review is not done until the KB grew *(main session)*
 
-`post.sh` writes items 1–3 after a post, through `ctx_adapter.py ctx` (KB lines from `$CTX/kb.json`, the session-log
-line, the self-assessment line); it prints what it could not write (exit 12), and those lines are written by hand as below.
+`post.sh` writes items 1–3 after a post, through `ctx_adapter.py ctx` (KB lines from `$CTX/kb.json`, the ledger row with
+the review's counts, the self-assessment line); it prints what it could not write (exit 12), and those lines are written by hand as below.
 
 1. **KB write-back** via `ctx_str_replace` / `ctx_insert` to `.context/pr-reviews/<repo>.md` (create with
    `make -C $BATON/context-db new TYPE=pr-review DOMAIN=pr-reviews SLUG=<repo> TITLE="<org>/<repo> — PR review
-   knowledge"`), from `triage.json` `evidence` + the walk decisions. Bullet format, dedupe, 30KB archive move:
-   `reference/kb-writeback.md`.
-2. `## Session log` line in the same file: `- <date> — #<pr> <author> <title> — <event>, <n> inline, <hits>
-   traps hit, KB +<n>` (newest first).
+   knowledge"`), from `triage.json` `evidence` + the walk decisions. For each trap in `$CTX/traps.json` whose result is
+   `hit`, set its last hit mark (`[last hit: #<pr>, <date>]`) to this PR and date. Bullet format, `[paths:]` and `[keep]`
+   tags, dedupe, the 30KB archive move: `reference/kb-writeback.md`.
+2. The review's record is one ledger row, `status: kb_flush`, with `traps_hit` and `kb_added` (`post.sh` appends it
+   through `ledger-append.sh`); the KB file gets no per-PR line.
 3. One evidence-linked bullet in `.context/self-assessment/inbox/YYYY-Wnn--pr-reviews.md` (PR link, author,
-   notable findings, outcome). Items 1–3 write through the ctx tools (`ctx_str_replace` / `ctx_insert` /
+   notable findings, outcome). Items 1 and 3 write through the ctx tools (`ctx_str_replace` / `ctx_insert` /
    `ctx_create`); a direct `Write`/`Edit` of a `.context/` doc is denied.
 4. A fast follow that needs a ticket → offer `ticket-open` (the backlog convention `environment.md` § Rules
    names, if any); never assign it.

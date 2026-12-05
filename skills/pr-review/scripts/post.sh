@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # post.sh CTX [--interactive [--confirm DIGEST]] [--list-waits "S1 S2 S3"]
-# Turns one runner bundle (CTX, the dir fetch-context.sh printed) into one posted review, then writes the KB, the session
-# log and the self-assessment line, and removes the bundle. The policy of the unattended path lives here, not in prose:
+# Turns one runner bundle (CTX, the dir fetch-context.sh printed) into one posted review, then writes the KB bullets, the ledger's
+# kb_flush row (traps_hit, kb_added) and the self-assessment line, and removes the bundle. The policy of the unattended path lives here, not in prose:
 # reference/runner.md § `--unattended` points at this header. Every post goes through submit-review.sh (its header is the
 # one home of the clean-sheet definition, the lint, the anchor and shape checks and its exit codes); nothing here loosens
 # what it refuses, and every decision below rests on a file this script read itself. A case it cannot read refuses.
@@ -162,7 +162,7 @@ fi
 aout=$(bash "$SUBMIT" anchors --request "$draft" --diffs "$ctx/diffs" 2>&1); arc=$?
 [ $arc -eq 0 ] || refuse 2 "$(grep -m1 '^error:' <<<"$aout" || printf '%s' "$aout" | head -1)"
 
-# --- the flush: KB bullets, the session-log line, the self-assessment line (SKILL.md step 8), through the ctx tools ---
+# --- the flush: KB bullets, the ledger's kb_flush row, the self-assessment line (SKILL.md step 8), through the ctx tools ---
 CONTEXT=$(python3 "$KIT/context-db/bin/kit_profile.py" context)
 ctxw(){ python3 "$KIT/context-db/bin/ctx_adapter.py" ctx "$@" >>"$ctx/post.log" 2>&1; }
 ins_under(){ # ins_under FILE HEADING-LINE TEXT: TEXT goes under the heading, a blank line between them and before a next heading
@@ -175,7 +175,7 @@ ins_under(){ # ins_under FILE HEADING-LINE TEXT: TEXT goes under the heading, a 
 }
 unwritten=()
 flush(){ # flush EVENT N-INLINE LINK -> sets kb_added; unwritten[] holds what did not land
-  local ev=$1 n=$2 link=$3 name doc f ln b rule hits title author week sdoc sf line
+  local ev=$1 n=$2 link=$3 name doc f ln b rule hits author week sdoc sf line row
   name=${repo#*/}; doc="pr-reviews/$name"; f="$CONTEXT/$doc.md"; kb_added=0
   if [ ! -f "$f" ]; then
     make -s -C "$KIT/context-db" new TYPE=pr-review DOMAIN=pr-reviews SLUG="$name" TITLE="$repo — PR review knowledge" >>"$ctx/post.log" 2>&1 \
@@ -188,13 +188,13 @@ flush(){ # flush EVENT N-INLINE LINK -> sets kb_added; unwritten[] holds what di
     ln=$( [ -f "$f" ] && grep -niE '^#{2,3} .*traps' "$f" | head -1 | cut -d: -f1)
     if [ -n "$ln" ] && ins_under "$f" "$ln" "$b"; then kb_added=$((kb_added + 1)); else unwritten+=("KB $doc.md under its traps heading: $b"); fi
   done < <(jq -r '.[]' <<<"$kb_bullets")
-  hits=$(jq '[.[]? | select(.result == "hit")] | length' "$ctx/traps.json" 2>/dev/null || echo 0)
-  title=$(jq -r '.pr_meta.title // ""' "$ctx/manifest.json" | tr -d '\000-\037'); author=$(jq -r '.pr_meta.author // "?"' "$ctx/manifest.json")
-  line="$(date -u +%F) — #$pr $author $title — $ev, $n inline, $hits traps hit, KB +$kb_added"
-  ln=$( [ -f "$f" ] && grep -n '^## Session log' "$f" | head -1 | cut -d: -f1)
-  if [ -n "$ln" ]; then ins_under "$f" "$ln" "- $line" || unwritten+=("session log of $doc.md: - $line")
-  elif [ -f "$f" ]; then ctxw insert "$f" $'\n## Session log\n\n'"- $line" --line "$(wc -l < "$f" | tr -d ' ')" || unwritten+=("session log of $doc.md: - $line")
-  else unwritten+=("session log of $doc.md: - $line"); fi
+  # the review's own record goes to the ledger, never into the KB file (#788): one `kb_flush` row with the two counts. A traps.json
+  # that cannot be read leaves traps_hit out (unknown), never 0
+  hits=$(jq -e '[.[]? | select(.result == "hit")] | length' "$ctx/traps.json" 2>/dev/null) || hits=""
+  author=$(jq -r '.pr_meta.author // "?"' "$ctx/manifest.json")
+  row=$(jq -nc --arg r "$repo" --argjson p "$pr" --arg h "$head" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg ev "$ev" --argjson n "$n" --arg hits "$hits" --argjson kb "$kb_added" \
+    '{repo:$r, pr:$p, head:$h, status:"kb_flush", ts:$ts, event:$ev, comments:$n, kb_added:$kb} + (if $hits == "" then {} else {traps_hit: ($hits|tonumber)} end)')
+  printf '%s\n' "$row" | bash "$APPEND" "${PR_REVIEW_HOME:-$CONTEXT/state/pr-review}/ledger.jsonl" >>"$ctx/post.log" 2>&1 || unwritten+=("ledger row (ledger-append.sh refused it; append it once the ledger is writable): $row")
   week=$(date -u +%G-W%V); sdoc="self-assessment/inbox/$week--pr-reviews"; sf="$CONTEXT/$sdoc.md"
   line="- $(date -u +%F) — [$repo#$pr]($link) by $author: $ev, $n inline, $(jq -r '[group_by(.sev)[] | "\(length) \(.[0].sev)"] | join(", ") | if . == "" then "no findings" else . end' "$ctx/triage.json")"
   if [ ! -f "$sf" ]; then

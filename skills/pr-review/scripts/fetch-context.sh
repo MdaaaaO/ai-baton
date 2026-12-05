@@ -429,12 +429,89 @@ if [ "$bundle" = 1 ]; then
     if [ "$awk_rc" -ne 0 ] && [ "$awk_rc" -ne 3 ]; then
       echo "kb-traps awk rc=$awk_rc" >> "$ERR"
     fi
+    # path-scoped traps (#788): a bullet tagged `[paths: a/**, *.sql]` stays only when one of its globs matches a touched path
+    # (the file's name or, for a rename, its previous name). Every other case keeps the bullet: no tag, a tag that cannot be read
+    # (no closing bracket, an empty list or item, a glob character outside A-Za-z0-9_.*?+@~/-, a leading slash, a `..` segment, two tags),
+    # a file list that is not complete (coverage.files_complete is not true), an unreadable files.json, a filter that failed. A KB with
+    # no `[paths:` text at all is never touched, so its kb-traps.md is byte-identical to what it was before the tag existed.
+    paths_dropped=0
+    if [ "$awk_rc" -eq 0 ] && grep -qi '\[paths:' "$out/kb-traps.md"; then
+      files_complete=$(jq -r '.coverage.files_complete' "$out/manifest.json" 2>/dev/null)
+      if pd=$(python3 -I -c '
+import json, re, sys
+kbp, fp, complete = sys.argv[1], sys.argv[2], sys.argv[3]
+SAFE = re.compile(r"[A-Za-z0-9_.*?+@~/-]+")
+TAG = re.compile(r"\[paths:([^\]]*)\]", re.I)
+def rx(g):
+    if g.startswith("./"):
+        g = g[2:]
+    if g.endswith("/"):
+        g += "**"
+    pre = "" if "/" in g else "(?:.*/)?"
+    out, i = "", 0
+    while i < len(g):
+        if g.startswith("**/", i):
+            out += "(?:.*/)?"; i += 3
+        elif g.startswith("**", i):
+            out += ".*"; i += 2
+        elif g[i] == "*":
+            out += "[^/]*"; i += 1
+        elif g[i] == "?":
+            out += "[^/]"; i += 1
+        else:
+            out += re.escape(g[i]); i += 1
+    return re.compile(pre + out)
+def globs(line):
+    """The compiled globs of a well-formed tag on this bullet line; None when there is no tag or it cannot be read (keep the bullet)."""
+    tags = TAG.findall(line)
+    if len(tags) != 1 or len(re.findall(r"\[paths:", line, re.I)) != 1:
+        return None
+    items = [x.strip() for x in tags[0].split(",")]
+    if not items or any(not x or not SAFE.fullmatch(x) or x.startswith("/") or ".." in x.split("/") or "***" in x for x in items):
+        return None
+    return [rx(x) for x in items]
+files = set()
+try:
+    for e in json.load(open(fp, encoding="utf-8")):
+        for k in ("filename", "previous_filename"):
+            v = e.get(k)
+            if isinstance(v, str) and v:
+                files.add(v)
+    judge = complete == "true" and bool(files)
+except Exception:
+    judge = False
+with open(kbp, encoding="utf-8", errors="surrogateescape", newline="") as f:
+    lines = f.read().splitlines(True)
+out, i, dropped, n = [], 0, 0, len(lines)
+while i < n:
+    ln = lines[i]
+    if ln.startswith("- "):
+        j = i + 1
+        while j < n and lines[j].strip() and not lines[j].startswith(("- ", "#")):
+            j += 1
+        g = globs(ln) if judge else None
+        if g is not None and not any(r.fullmatch(x) for r in g for x in files):
+            dropped += 1
+        else:
+            out.extend(lines[i:j])
+        i = j
+    else:
+        out.append(ln); i += 1
+if dropped:
+    with open(kbp + ".tmp", "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+        f.write("".join(out))
+print(dropped)
+' "$out/kb-traps.md" "$out/files.json" "$files_complete" 2>>"$ERR") && [ "${pd:-0}" -ge 0 ] 2>/dev/null; then
+        if [ "${pd:-0}" -gt 0 ] && mv "$out/kb-traps.md.tmp" "$out/kb-traps.md"; then paths_dropped=$pd; fi
+      else rm -f "$out/kb-traps.md.tmp"; echo "kb-traps path filter failed: every tagged trap kept" >> "$ERR"; fi
+    fi
     if [ "$awk_rc" -eq 3 ]; then
       traps_note="TRAPS: no traps section, whole KB passed"
       { echo "$traps_note"; echo ""; cat "$kb"; } > "$out/kb-traps.md"
       echo "<!-- source: .context/pr-reviews/$r.md — no traps heading found, whole KB -->" >> "$out/kb-traps.md"
     else
-      echo "" >> "$out/kb-traps.md"; echo "<!-- source: .context/pr-reviews/$r.md — sections: traps headings + headings matching touched paths -->" >> "$out/kb-traps.md"
+      pd_note=""; [ "$paths_dropped" -gt 0 ] && pd_note="; $paths_dropped trap(s) left out: their [paths:] globs match none of the touched files"
+      echo "" >> "$out/kb-traps.md"; echo "<!-- source: .context/pr-reviews/$r.md — sections: traps headings + headings matching touched paths$pd_note -->" >> "$out/kb-traps.md"
     fi
   fi
   jq -n --slurpfile m "$out/manifest.json" --slurpfile f "$out/files.json" --slurpfile t "$out/threads.json" --slurpfile c "$out/checks.json" --slurpfile s "$out/status.json" \
