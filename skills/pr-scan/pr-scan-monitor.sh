@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pr-scan-monitor.sh [--every SECONDS] [--once | --ticks N] [pr-scan args…]
+# pr-scan-monitor.sh [--every SECONDS] [--once | --ticks N] [pr-scan args…: --days, --limit, --repo, --pr owner/name#n …]
 # The Monitor loop for the review queue (`SKILL.md` § `--monitor`: for a session that is awake anyway). Every
 # SECONDS (default 7200, at least 60) it runs `pr-scan.sh --brief` and prints ONE stdout line only when the session has work:
 #   PR QUEUE: <n> new · pending_auto=<k> · errors=<e> — read the brief: cat '<run>/brief.md'
@@ -17,8 +17,9 @@
 # 3. `.scan-monitor.stamp` there holds the epoch of the last tick: a loop re-armed after a Monitor expiry (the
 # harness caps a Monitor at 30 minutes) sleeps out the rest of SECONDS instead of sweeping again at once; a stamp
 # from the future (clock skew, a clock jump) is clamped, so the wait is never longer than SECONDS.
-# `--once` runs one tick (after that wait) and exits 0, `--ticks N` N ticks (tests); the pr-scan args (`--days`, `--limit`, `--repo`) pass
-# through. TERM/INT kill the running child and remove its temp files.
+# `--once` runs one tick (after that wait) and exits 0, `--ticks N` N ticks (tests); the pr-scan args (`--days`, `--limit`, `--repo`, `--pr`) pass
+# through (`--pr`: the re-review watch of pr-review step 8). A watch (any `--pr`) keeps its own stamp and last-line files, named by its sorted `--pr` keys
+# (`.scan-monitor.pr-<cksum>.stamp` / `.last`), so its tick never moves the full queue loop's; the lock stays one per workspace. TERM/INT kill the running child and remove its temp files.
 # Exits: 0 the --once/--ticks run ended; 2 a usage error, or the state dir is missing or not writable (one
 # `PR SCAN FAILED rc=2` line); 3 another loop holds `.scan-monitor.lock`; 130 INT; 143 TERM.
 set -uo pipefail
@@ -46,7 +47,14 @@ fi
 [ -d "$PR_REVIEW_HOME" ] || { echo "PR SCAN FAILED rc=2: no pr-review state dir ($PR_REVIEW_HOME)"; exit 2; }
 # checked before the lock: an unwritable dir would otherwise read as "another loop holds the lock"
 [ -w "$PR_REVIEW_HOME" ] || { echo "PR SCAN FAILED rc=2: the pr-review state dir is not writable ($PR_REVIEW_HOME)"; exit 2; }
-STAMP=$PR_REVIEW_HOME/.scan-monitor.stamp; LASTF=$PR_REVIEW_HOME/.scan-monitor.last
+# a watch (--pr) and the full queue loop keep separate tick times and error lines; the lock is shared
+PRKEYS=""; _i=0
+while [ "$_i" -lt "${#ARGS[@]}" ]; do
+  [ "${ARGS[$_i]}" = --pr ] && [ $((_i+1)) -lt "${#ARGS[@]}" ] && PRKEYS+="$(tr '[:upper:]' '[:lower:]' <<<"${ARGS[$((_i+1))]}")"$'\n'
+  _i=$((_i+1))
+done
+SFX=""; [ -z "$PRKEYS" ] || SFX=".pr-$(printf '%s' "$PRKEYS" | sort -u | cksum | cut -d' ' -f1)"
+STAMP=$PR_REVIEW_HOME/.scan-monitor$SFX.stamp; LASTF=$PR_REVIEW_HOME/.scan-monitor$SFX.last
 with_lock "$PR_REVIEW_HOME/.scan-monitor.lock" \
   || { echo "PR SCAN MONITOR: another pr-scan-monitor.sh already watches this queue — not starting a second"; exit 3; }
 

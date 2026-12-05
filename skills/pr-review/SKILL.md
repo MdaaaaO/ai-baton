@@ -85,7 +85,7 @@ never an archive move; what it could not write it prints (exit 12), and those ar
    outcome). Items 1 and 3 write through the ctx tools (`ctx_str_replace` / `ctx_insert` / `ctx_create`); a direct
    `Write`/`Edit` of a `.context/` doc is denied.
 4. A fast follow that needs a ticket → offer `ticket-open` (the backlog convention `environment.md` § Rules names, if any);
-   never assign it.
+   never assign it. **Re-review watch** (`pr-scan-monitor.sh --pr`): after a COMMENT or REQUEST_CHANGES with a posted finding, offer it once; `reference/walk.md` § 5c holds the rest.
 
 ## Auto-approve path for trivial PRs *(`auto-runner` + main session)*
 Docs-only PRs and dependency patch bumps that pass `scripts/trivial-check.py` skip steps 3–5 (`pr-scan` flags them `A`). The
