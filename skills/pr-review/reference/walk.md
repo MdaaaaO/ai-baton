@@ -97,7 +97,7 @@ bash $BATON/skills/pr-review/scripts/post.sh $CTX --interactive
 Show the preview (event, anchored comments, body, digest) — every item in it was approved in 5b/5c, so this is a
 last look, not a second triage. An exit 2 for an anchor or a shape names the comment: fix that finding's `line` or
 `comment` in `triage.json` (a changed text is a rewrite, re-presented as `vN` in a one-card 5b batch), then preview
-again; never submit around it. One `AskUserQuestion`: **Submit (Recommended)** · **Abort**. On Submit:
+again; never submit around it. A `warning:` line on stderr (a comment over 350 characters, a sentence over `max_sentence_words`) is advice, not a refusal: rewrite as `vN` or post as is. One `AskUserQuestion`: **Submit (Recommended)** · **Abort**. On Submit:
 ```sh
 bash $BATON/skills/pr-review/scripts/post.sh $CTX --interactive --confirm <digest>
 ```

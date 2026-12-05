@@ -46,7 +46,7 @@ class VoiceFile(unittest.TestCase):
         out = self.fetch()
         lines = (out / "voice.md").read_text().splitlines()
         self.assertEqual((len(lines), lines[0], lines[-1]), (30, "rule line 1", "rule line 30"))
-        self.assertNotIn("voice", (out / "errors.txt").read_text())
+        self.assertIn("truncated to 30 lines / 8192 bytes", (out / "errors.txt").read_text())
         self.cfg(voice_file=None)  # unset again: the file of the earlier fetch is removed
         out = self.fetch()
         self.assertFalse((out / "voice.md").exists())
@@ -62,25 +62,68 @@ class VoiceFile(unittest.TestCase):
         outside.write_text("not the workspace\n")
         (self.ws / "rules" / "link.md").symlink_to(outside)
         (self.ws / "rules" / "dir").mkdir()
-        for value in ("rules/missing.md", str(outside), "rules/link.md", 7):
+        for value in ("rules/missing.md", str(outside), "rules/link.md", 7, False, "", "rules/a\nb.md"):
             self.cfg(voice_file=value)
             out = self.fetch()
             self.assertFalse((out / "voice.md").exists(), value)
             err = [ln for ln in (out / "errors.txt").read_text().splitlines() if "voice_file" in ln]
             self.assertEqual(len(err), 1, (value, err))
+            self.assertNotIn(str(self.h.state_dir), err[0])  # no absolute home path in the line; the value is shown as JSON
 
-    def test_a_head_move_removes_what_was_written_for_the_old_head(self):
+    def test_a_head_move_removes_what_was_written_for_the_old_head_and_keeps_post_log(self):
         mine = ("triage.json", "sheet.json", "traps.json", "ff.json", "impact.json",
-                "request.draft.json", "walk.json", "kb.json", "request.json", "post.log")
+                "request.draft.json", "walk.json", "kb.json", "request.json", "request.json.tmp")
         out = self.fetch()
-        for n in mine:
+        for n in mine + ("post.log",):
             (out / n).write_text("[]")
+        (out / "post.log").write_text("exit 15 record\n")
         out = self.fetch()  # the same head keeps them
-        self.assertTrue(all((out / n).exists() for n in mine))
+        self.assertTrue(all((out / n).exists() for n in mine + ("post.log",)))
         moved = json.loads(base_tests.PR_JSON)
         moved["head"]["sha"] = "c" * 40
         out = self.fetch({"STUB_PR_JSON": json.dumps(moved)})
         self.assertEqual([n for n in mine if (out / n).exists()], [])
+        log = (out / "post.log").read_text().splitlines()  # post.sh's exit 15 sends a person here: kept, one separator appended
+        self.assertEqual(log[0], "exit 15 record")
+        self.assertEqual(len(log), 2)
+        self.assertRegex(log[1], r"^-- head \w{7} -> ccccccc, fetch \d{4}-\d\d-\d\d$")
+
+    def test_a_voice_file_inside_a_repo_checkout_or_under_worktrees_is_refused(self):
+        import subprocess
+        (self.ws / "co").mkdir()
+        subprocess.run(["git", "init", "-q", str(self.ws / "co")], check=True)
+        (self.ws / "co" / "style.md").write_text("PR branch text\n")
+        (self.ws / ".worktrees" / "pr1").mkdir(parents=True)
+        (self.ws / ".worktrees" / "pr1" / "style.md").write_text("PR branch text\n")
+        for value in ("co/style.md", ".worktrees/pr1/style.md"):
+            self.cfg(voice_file=value)
+            out = self.fetch()
+            self.assertFalse((out / "voice.md").exists(), value)
+            err = [ln for ln in (out / "errors.txt").read_text().splitlines() if "voice_file" in ln]
+            self.assertEqual((len(err), "outside any repo checkout" in err[0]), (1, True), (value, err))
+        self.cfg(voice_file="rules/voice.md")  # a plain file in the workspace is still read
+        self.assertTrue((self.fetch() / "voice.md").exists())
+
+    def test_the_byte_cap_cuts_at_a_line_and_at_a_character_and_a_big_first_line_is_cut_not_unreadable(self):
+        self.cfg(voice_file="rules/voice.md")
+        cases = {"lines": "".join(("x" * 399) + "\n" for _ in range(40)),  # 40 lines of 400 bytes: 20 whole lines fit
+                 "utf8": "\u00e4" * 5000,  # 10000 bytes on one line: cut inside the cap, not inside a character
+                 "huge": "y" * (300 * 1024)}  # first line far over the pipe buffer
+        for name, text in cases.items():
+            (self.ws / "rules" / "voice.md").write_text(text, encoding="utf-8")
+            out = self.fetch()
+            data = (out / "voice.md").read_bytes()
+            errs = (out / "errors.txt").read_text()
+            self.assertLessEqual(len(data), 8192, name)
+            data.decode("utf-8")  # a partial character would raise
+            self.assertIn("truncated to 30 lines / 8192 bytes", errs, name)
+            self.assertNotIn("could not be read", errs, name)
+            if name == "lines":
+                self.assertTrue(data.endswith(b"\n") and len(data.splitlines()) == 20, len(data.splitlines()))
+            else:
+                self.assertGreater(len(data), 8000, name)
+        (self.ws / "rules" / "voice.md").write_text("short\n")
+        self.assertNotIn("truncated", (self.fetch() / "errors.txt").read_text())
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
@@ -127,11 +170,19 @@ class SentenceWarning(unittest.TestCase):
         r = self.run_preview([{"path": "a.txt", "line": 1, "body": "- " + words(30) + "\n- ok"}], body=words(30), max_sentence_words=25)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.voice_lines(r), ["warning: voice: 2 sentence(s) over 25 words (body, comment 1 (a.txt:1))"])
-        for bad in (0, -3, 2.5, "25", True):
+        for bad in (0, -3, 2.5, "25", True, False, ""):
             r = self.run_preview([{"path": "a.txt", "line": 1, "body": words(60)}], max_sentence_words=bad)
             self.assertEqual(r.returncode, 0, (bad, r.stderr))
             self.assertEqual(len(self.voice_lines(r)), 1, (bad, r.stderr))
             self.assertIn("digest:", r.stdout)
+
+    def test_a_table_is_no_prose_and_words_of_any_script_count(self):
+        table = "| a | b |\n|---|---|\n" + "\n".join(f"| {words(8)} | {words(8)} |" for _ in range(6))
+        r = self.run_preview([{"path": "a.txt", "line": 1, "body": "Intro line.\n\n" + table}], max_sentence_words=25)
+        self.assertEqual((r.returncode, self.voice_lines(r)), (0, []), r.stderr)
+        cyr = " ".join("\u0441\u043b\u043e\u0432\u043e" for _ in range(30)) + "."
+        r = self.run_preview([{"path": "a.txt", "line": 1, "body": cyr}], max_sentence_words=25)
+        self.assertEqual(len(self.voice_lines(r)), 1, r.stderr)
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
