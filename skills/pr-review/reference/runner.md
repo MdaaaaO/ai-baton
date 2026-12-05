@@ -117,8 +117,8 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
    submit (COMMENT only — `SKILL.md` § Unattended auto-COMMENT path).
 2. **Post: one script call.** `bash $BATON/skills/pr-review/scripts/post.sh $CTX` decides the event from
    `triage.json`, `sheet.json` and the config, checks every anchor against `diffs/`, previews and submits in one
-   `submit-review.sh post` run (the clean gate runs once), appends the ledger, writes the KB, the session log and the
-   self-assessment line, removes the bundle and prints one line (`posted COMMENT 2 inline - <url> - KB +1`); relay that
+   `submit-review.sh post` run (the clean gate runs once), appends the ledger, writes the KB bullets and last-hit marks, the ledger's `kb_flush` row
+   and the self-assessment line, removes the bundle and prints one line (`posted COMMENT 2 inline - <url> - KB +1`); relay that
    line. The decision table, the inputs it reads (`request.draft.json` is the runner's draft) and its exits are the
    `post.sh` header, the one home; this file keeps no copy. No `AskUserQuestion`: that is the "no hand-off" this path
    exists for. The event is `COMMENT` (an empty one is refused), or on a clean sheet under `auto_comment.approve_on_clean`
@@ -171,6 +171,8 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
    200 characters of the error; when the rows block the head, row-state.py 5d, pr-scan shows `needs you (post failed)` and starts
    neither unattended path on it), every row after the POST through
    `ledger-append.sh`; by `post.sh` via `ledger-append.sh` for `shadow_comment` and `held`, by the main session for a `held` row with a `reason`).
+   After every post or shadow decision `post.sh` also appends one `kb_flush` row (`event`, `comments`, `traps_hit`, `kb_added`;
+   `event` starts with `shadow` when nothing was sent): the review's counts, never a decision on the head.
 5. Step 8 KB write-back still runs for every row this path posts or shadow-decides: `post.sh` writes it.
 6. Kill switch: `auto_comment.mode: off` (stops the whole path); `approve_on_clean: off` (back to `COMMENT`
    only). Never REQUEST_CHANGES on this path, and never APPROVE outside the clean-sheet gate (2a), whatever

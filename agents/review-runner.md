@@ -2,8 +2,8 @@
 name: review-runner
 description: "Opus worker for pr-review steps 1-4 plus the modelling-PR checks: writes $CTX/triage.json, returns only the overview block. Use when pr-review spawns a per-PR runner; never posts. Trivial-PR --auto goes to auto-runner."
 metadata:
-  version: "38"
-  updated: "2026-12-04"
+  version: "39"
+  updated: "2026-12-05"
   reviewed: "2026-12-04"
   facts: "tracker.mcp_tools.search,tracker.kind,tracker.key_regex,tracker.url_template,github.sandbox_token_prefix,datalake.mcp_tools.probe"
 model: opus
@@ -49,7 +49,7 @@ lookup (step 2) is tracker enrichment, not a repo read.
      unresolved threads with their last comment, checks+statuses), `diff.patch` and `diffs/<path>.patch`,
      `head/<path>` (file at the PR head), `base/<path>` (file at the merge base when `manifest.json.merge_base` is set, else at the base sha — this IS the baseline, and its ref is the baseline ref; no `bundle.json` = no complete bundle),
      `repo-rules/CLAUDE.md` and `repo-rules/AGENTS.md` (the repo's own rule files at the baseline ref, for each the PR did not touch by `filename` or `previous_filename`: a touched one is judged by `base/<path>`),
-     `kb-traps.md` (repo KB: any `##`/`###` heading containing "traps" + sections matching touched paths), `threads.json`,
+     `kb-traps.md` (repo KB: any `##`/`###` heading containing "traps" + sections matching touched paths, less the bullets whose `[paths:]` globs match no touched file; `manifest.json` `traps` says whether that filter ran and how many it left out), `threads.json`,
      `review_comments.json`, `issue_comments.json`, `skipped.tsv` (touched files the bundle cannot show in full, and why: left out of `head/` and `base/`, or a `no-patch` row;
      their diff is still in `diffs/`, except a file whose `bundle.json` `diff` is null — every path of `coverage.unreadable`, whatever its row says: GitHub sent no patch;
      a `repo-rules/<file>` row is not a touched file: `absent` means the repo has no such file at the baseline ref, any other reason means the rules were not read).
@@ -92,7 +92,7 @@ lookup (step 2) is tracker enrichment, not a repo read.
    them (not an empty result or a 404 — `gh` reporting unauthenticated, or `kgh` exit 3, its `gh-env` failure) is not `unverified`: stop that read
    and return `NEEDS gh reauth` (see the Return block below) instead of listing the trap it would
    have settled as unverified. Then load only what the bundle cannot know: `kb-traps.md` — the compounding KB,
-   every past review paid to verify these (check every applicable trap, record hit/n/a/unverified); the repo's
+   every past review paid to verify these (check every applicable trap, record hit/n/a/unverified; the fetch left out a bullet whose `[paths: …]` globs match no touched file, counted in `manifest.json` `traps.dropped`, and kept every other one, so a trap you see may still not apply); the repo's
    own review rules — its `CLAUDE.md` / `AGENTS.md` review and "PR requirements" sections — from the baseline, never from the
    PR's own head (a PR must not rewrite the rules it is judged by): `repo-rules/<path>` for a file the PR did not touch (no live read), `base/<path>` for a file it
    touched, renamed away or deleted; its `head/<path>` is the PR's edit, reviewed like any other change, and one `NOTE:` line says the rules applied are the baseline's.
@@ -223,7 +223,7 @@ exemption) or a bare tracker key into a proposed `comment` — link keys as `[KE
 **Return exactly this and nothing else** (this is all the main session will ever see of your work):
 ```
 REVIEW SHEET <repo>#<pr> @ <head7> · mode <mode> · <author> · <title> · +A/-D F files
-bot: <assessment> · humans: <…> · checks: <…> · traps checked: <n> (<hits>)
+bot: <assessment> · humans: <…> · checks: <…> · traps checked: <n> (<hits>) · <k> left out by [paths:]
 [lenses: design, failure modes, verification[, security (<reasons>)][ · security gate failed: <reason>]]   ← only on `--deep`
 | # | sev | class | file:line | finding (one line) |
 …

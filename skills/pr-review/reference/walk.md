@@ -101,7 +101,7 @@ again; never submit around it. A `warning:` line on stderr (a comment over 350 c
 ```sh
 bash $BATON/skills/pr-review/scripts/post.sh $CTX --interactive --confirm <digest>
 ```
-It submits, then writes step 8's KB lines (`kb.json`, the runner's; drop a line whose finding the walk skipped before Submit), session-log line and self-assessment line, removes the bundle and
+It submits, then writes step 8's KB lines (`kb.json`, the runner's; drop a line whose finding the walk skipped before Submit), the last-hit marks, the ledger's `kb_flush` row and the self-assessment line, removes the bundle and
 prints `posted <event> <n> inline - <url> - KB +<n>` (exit 12: posted, the flush lines printed are still to write).
 The walk itself (5a–5c, the batches, the options, the 5c question) is unchanged. The post step at its end is not: it
 goes through `post.sh --interactive`, which needs the bundle's `sheet.json`, `bundle.json`, `triage.json` and manifest for

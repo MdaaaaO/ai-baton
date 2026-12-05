@@ -599,7 +599,9 @@ def read_pr_review(seen: list[str]) -> dict:
     for r in rows:
         key = str(r.get("status") or "?")
         by_status[key] = by_status.get(key, 0) + 1
-    for r in rows[-PR_LAST:]:
+    # a `kb_flush` row (post.sh, #788) is the review's counts written after its posted row, not a review of its own: it is
+    # counted under by_status by name, and left out of the last-rows list, which would otherwise show each review twice
+    for r in [r for r in rows if r.get("status") != "kb_flush"][-PR_LAST:]:
         num = int(str(r["pr"])) if str(r.get("pr", "")).isdigit() else None
         repo = str(r.get("repo") or "")
         last.append({"repo": repo, "pr": num, "url": pr_url(full_repo(repo) if repo else None, num),
