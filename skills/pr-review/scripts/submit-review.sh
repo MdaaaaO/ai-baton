@@ -604,7 +604,7 @@ if [ "$cmd" = preview ] || [ "$cmd" = post ]; then
   # one warning and no check. Unset: nothing printed.
   if [ "$MAXW" != unset ]; then
     case $MAXW in
-      bad) echo "warning: voice: max_sentence_words in $ROOT/config.json must be a whole number, 1 or more (a JSON number): sentence length not checked" >&2;;
+      bad) echo "warning: voice: max_sentence_words in $ROOT/config.json is a bad value and ignored (a whole number, 1 or more, a JSON number): sentence length not checked" >&2;;
       *) jq -r --argjson max "$MAXW" 'def prose: gsub("(?s)```.*?```"; " ") | gsub("(?s)```.*$"; " ") | gsub("`[^`]*`"; " ") | gsub("(^|\\n)[ \\t]*\\|[^\\n]*"; "\n");
           def longs: prose | [split("(?<=[.!?])\\s+|\\n[ \\t]*\\n|\\n[ \\t]*([-*]|[0-9]+\\.)[ \\t]+"; null)[] | [splits("\\s+") | select(test("[[:alnum:]]"))] | select(length > $max)] | length;
           [(.body | longs) as $n | select($n > 0) | {w: "body", n: $n}] + [.comments | to_entries[] | (.value.body | longs) as $n | select($n > 0) | {w: "comment \(.key + 1) (\(.value.path):\(.value.line))", n: $n}]

@@ -178,7 +178,7 @@
   "bundle_blob_max_kb": 256,
   "bundle_skip_globs": ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "*.lock", "go.sum", "*.min.*", "*.snap", "*/__snapshots__/*", "*.generated.*", "*_pb2.py", "*.pb.go"],
   "voice_file": null,
-  "_voice_file_note": "null (default) | a path from the workspace root (no leading /, no ..): fetch-context.sh copies its first 30 lines (and at most 8192 bytes, cut at a whole line; a cut is one line in errors.txt) to $CTX/voice.md and the review-runner reads it before it writes a comment. Keep it outside any repo checkout: a path inside a git work tree other than the workspace root's own, or under .worktrees/, is refused. Unreadable or bad (false and an empty string too): one line in errors.txt, the review goes on.",
+  "_voice_file_note": "null (default) | a path from the workspace root (no leading /, no ..): fetch-context.sh copies its first 30 lines (and at most 8192 bytes, cut at a whole line; a cut is one line in errors.txt) to $CTX/voice.md and the review-runner reads it before it writes a comment. Keep it outside any repo checkout, or inside the context store: a path inside a git work tree other than the workspace root's or the context store's own, or under .worktrees/, is refused. Unreadable or bad (false and an empty string too): one line in errors.txt, the review goes on.",
   "max_sentence_words": null,
   "_max_sentence_words_note": "null (default) | a whole number, 1 or more: submit-review.sh preview prints one 'warning: voice: ...' line on stderr when a sentence of the body or an inline comment is longer (code skipped). A warning only: the preview, the digest and every exit code are unchanged.",
   "submitted_retention_days": 14,

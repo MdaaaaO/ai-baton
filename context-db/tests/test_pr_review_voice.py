@@ -105,6 +105,43 @@ class VoiceFile(unittest.TestCase):
         self.cfg(voice_file="rules/voice.md")  # a plain file in the workspace is still read
         self.assertTrue((self.fetch() / "voice.md").exists())
 
+    def git_init(self, d):
+        import subprocess
+        subprocess.run(["git", "init", "-q", str(d)], check=True, env=hermetic_env(self.h.tmp))
+
+    def voice_err(self, out):
+        return [ln for ln in (out / "errors.txt").read_text().splitlines() if "voice_file" in ln]
+
+    def test_the_context_stores_own_repo_may_hold_the_file_but_a_nested_checkout_in_it_may_not(self):
+        store = self.ws / ".context"
+        (store / "style.md").write_text("store text\n")
+        self.cfg(voice_file=".context/style.md")  # the store is a plain directory: read
+        self.assertEqual((self.fetch() / "voice.md").read_text(), "store text\n")
+        self.git_init(store)  # the store is its own repository: still read
+        self.assertEqual((self.fetch() / "voice.md").read_text(), "store text\n")
+        (store / "co").mkdir()
+        self.git_init(store / "co")  # a checkout someone put under the store: refused
+        (store / "co" / "style.md").write_text("PR branch text\n")
+        self.cfg(voice_file=".context/co/style.md")
+        out = self.fetch()
+        self.assertEqual((out / "voice.md").exists(), False)
+        self.assertEqual(len(self.voice_err(out)), 1)
+        self.git_init(self.ws / "elsewhere")  # a repository elsewhere in the workspace: refused
+        (self.ws / "elsewhere" / "style.md").write_text("x\n")
+        self.cfg(voice_file="elsewhere/style.md")
+        out = self.fetch()
+        self.assertEqual((out / "voice.md").exists(), False)
+        self.assertIn("inside the context store", self.voice_err(out)[0])
+
+    def test_a_symlinked_store_root_is_resolved_before_the_compare(self):
+        real = self.ws / "ctxreal"
+        (self.ws / ".context").rename(real)
+        (self.ws / ".context").symlink_to(real)
+        self.git_init(real)
+        (real / "style.md").write_text("store text\n")
+        self.cfg(voice_file=".context/style.md")
+        self.assertEqual((self.fetch() / "voice.md").read_text(), "store text\n")
+
     def test_the_byte_cap_cuts_at_a_line_and_at_a_character_and_a_big_first_line_is_cut_not_unreadable(self):
         self.cfg(voice_file="rules/voice.md")
         cases = {"lines": "".join(("x" * 399) + "\n" for _ in range(40)),  # 40 lines of 400 bytes: 20 whole lines fit

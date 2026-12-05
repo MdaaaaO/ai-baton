@@ -145,9 +145,9 @@ case $VF in
       case "$vreal" in "$wreal"/.worktrees/*) vf_why="is under .worktrees/ (keep it outside any repo checkout)";; esac
     fi
     if [ -z "$vf_why" ]; then
-      # a checkout can sit on a PR's branch and the wording file is text the runner follows: only the workspace root's own repo (if any) may hold it
+      # a checkout can sit on a PR's branch and the wording file is text the runner follows: only the workspace root's own repo (if any) or the context store's own repo (its top level is the real path of $CTX) may hold it
       gtop=$(git -C "$(dirname "$vreal")" rev-parse --show-toplevel 2>/dev/null) && [ -n "$gtop" ] && gtop=$(rp "$gtop")
-      if [ -n "${gtop:-}" ] && [ "$gtop" != "$wreal" ]; then vf_why="is inside a repo checkout (keep it outside any repo checkout)"; fi
+      if [ -n "${gtop:-}" ] && [ "$gtop" != "$wreal" ] && [ "$gtop" != "$(rp "$CTX")" ]; then vf_why="is inside a repo checkout (keep it outside any repo checkout, or inside the context store)"; fi
     fi
     if [ -z "$vf_why" ] && ! { [ -f "$vreal" ] && [ -r "$vreal" ]; }; then vf_why="is not a readable file"; fi
     if [ -n "$vf_why" ]; then vlog "config.json voice_file ($vj) $vf_why: no voice.md"
