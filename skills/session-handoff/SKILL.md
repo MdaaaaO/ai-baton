@@ -2,8 +2,8 @@
 name: session-handoff
 description: "Flushes durable knowledge before a session ends or a ticket/PR/epic step lands: context doc, priorities, indexes, stats, the next-session prompt; then stops monitors, closes the registry row, ends with the close line. Invoke when finishing work, before ending a session, or on \"wrap up / hand off / update context\"."
 metadata:
-  version: "47"
-  updated: "2026-12-03"
+  version: "48"
+  updated: "2026-12-04"
   reviewed: "2026-11-05"
 user-invocable: true
 ---
@@ -103,7 +103,7 @@ end"** rules in `$BATON/WORKSPACE.md` (the shared body of the root `CLAUDE.md`).
    the block shows the main/subagent split — and say "estimate" when you quote it. If the transcript isn't discoverable (no
    `CLAUDE_CODE_SESSION_ID`, e.g. a subagent), say so and skip; never invent the figures.
 9. **Session registry + PR watches** — first refresh `.context/sessions/<name>/prs.tsv` in place of the prose `## Open PRs`
-   (every open PR you own: `repo`, `pr`, `head7`, `state` — read from `gh pr view <n> --json state`, never typed from memory — `ticket`; an orchestrator also leaves the swarm ledger current):
+   (every open PR you own: `repo`, `pr`, `head7`, `state` — read from `gh pr view <n> --json state`, never typed from memory — `ticket`; an orchestrator also leaves the swarm ledger current; a refresh keeps the review-claim rows of `CLAIM=`):
    your `pr-watch` `Monitor`s died with step 7, and the successor's `session-register` startup step
    re-arms exactly that list. Then mark the session ended:
    `make -C $BATON/context-db session-end NAME=<name> NEXT=<prompt file>` (step 10 writes the file; or

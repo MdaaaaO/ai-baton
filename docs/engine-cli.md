@@ -31,7 +31,8 @@ These targets create, index, verify, and find docs.
 Live session registry (who is working on what, right now — see SESSION_INDEX.md):
   make -C $BATON/context-db session-register NAME=<name> EPIC=KEY-123 REPOS=<repo> \
                         WORKING="KEY-456 go-live" RESP="<what this session owns>" REF=<ref>
-      (a successor adds SUCCESSOR_OF=<predecessor>: prints that session's PR list (prs.tsv, else ## Open PRs), and ends it as superseded when it is active, 12h+ stale and its owner is gone)
+      (CLAIM=<repo#n:role>[,...] — role author|review|watch, `none` releases — records the PRs this session holds as six-column rows of sessions/<name>/prs.tsv; session_claims.py who <owner/repo#n> reads them)
+      (a successor adds SUCCESSOR_OF=<predecessor>: prints that session's PR list (prs.tsv author rows, its review/watch claims in a block apart; else ## Open PRs), and ends it as superseded when it is active, 12h+ stale and its owner is gone)
   make -C $BATON/context-db session-touch NAME=<name>  # <=12h keep-alive heartbeat; WORKING= records a new focus
   make -C $BATON/context-db session-end NAME=<name>    # mark ended; writes ## Session stats + ## What this session did + sessions/_ledger.md row
   make -C $BATON/context-db session-rename FROM=<old> TO=<new>  # move+re-frontmatter the entry; a running heartbeat restarts under TO

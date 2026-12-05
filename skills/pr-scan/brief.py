@@ -40,6 +40,8 @@ DASH = "–"
 TITLE_MAX = 45
 TITLE_MIN = 8
 NAME_MIN = 8
+LANE_MAX = 14   # a claimant's session name in the `Why now` cell is cut to this, and to LANE_MIN when the row is still too wide
+LANE_STEPS = (8,)   # never shorter, so the name still points at one session; then the `lane: ` word goes (`; <name>`)
 NAME_MAX = 12   # the author name is cut to this only when the title at TITLE_MIN still leaves the row too wide
 WIDTH_MAX = 95   # a rendered table row stays within this many characters, link targets left out
 TABLE_HEAD = ("| # | PR | Prio | Why now | Size | Humans · Thr · Bot | Author · Title | State |\n"
@@ -142,6 +144,17 @@ def why_now(row: dict, owner_teams: list) -> str:
     return f"upd {mmdd(row.get('updated'))}"
 
 
+def lane_note(row: dict, lane_max: int = LANE_MAX, word: bool = True) -> str:
+    """`lane: <session>` for a row another live session claims (`.claimed_by`, from session_claims.py), else ``. A name over
+    `lane_max` characters is cut; several claimants read as the first (`pr-review` step 0 names the rest). `word=False`
+    drops the `lane: ` word (the last step for a crowded row)."""
+    names = [x.strip() for x in str(row.get("claimed_by") or "").split(",") if x.strip()]
+    if not names:
+        return ""
+    first = names[0] if len(names[0]) <= lane_max else names[0][:lane_max - 1] + "…"
+    return f"lane: {first}" if word else first
+
+
 def humans_cell(row: dict) -> str:
     if "reviews" in (row.get("degraded") or []):
         h = "?"
@@ -166,15 +179,22 @@ def author_cell(row: dict, names: dict, limit: int = TITLE_MAX, name_max=None) -
 def row_line(i: int, row: dict, names: dict, owner_teams: list, bare: bool = False) -> str:
     """One table row. The title is cut as far as it takes to stay within WIDTH_MAX (never under TITLE_MIN)."""
     line = ""
-    # the title shrinks first (to TITLE_MIN); a name over NAME_MAX is cut next, then the title goes on to 1, then the name to NAME_MIN
-    for name_max, floor in ((None, TITLE_MIN), (NAME_MAX, 1), (NAME_MIN, 1)):
-        for limit in range(TITLE_MAX, floor - 1, -1):
-            cells = [str(i), link(row, bare), prio_cell(row), why_now(row, owner_teams),
-                     f"{row.get('lines')}/{row.get('files')}", humans_cell(row),
-                     author_cell(row, names, limit, name_max), state_cell(row)]
-            line = "| " + " | ".join(cell(c) for c in cells) + " |"
-            if width(line) <= WIDTH_MAX:
-                return line
+    # the title shrinks first (to TITLE_MIN); a name over NAME_MAX is cut next, then the title goes on to 1, then the name to NAME_MIN;
+    # a claimed row's `lane:` name is cut last of all (LANE_MAX, then 8 characters, never less: a shorter cut names no one),
+    # and then the `lane: ` word goes; a row still over WIDTH_MAX after that is printed as it is
+    steps = [(n, True) for n in (LANE_MAX,) + LANE_STEPS] + [(LANE_STEPS[-1], False)]
+    for lane_max, word in steps if lane_note(row) else [(LANE_MAX, True)]:
+        for name_max, floor in ((None, TITLE_MIN), (NAME_MAX, 1), (NAME_MIN, 1)):
+            for limit in range(TITLE_MAX, floor - 1, -1):
+                why = why_now(row, owner_teams)
+                if lane_note(row):
+                    why += f"; {lane_note(row, lane_max, word)}"
+                cells = [str(i), link(row, bare), prio_cell(row), why,
+                         f"{row.get('lines')}/{row.get('files')}", humans_cell(row),
+                         author_cell(row, names, limit, name_max), state_cell(row)]
+                line = "| " + " | ".join(cell(c) for c in cells) + " |"
+                if width(line) <= WIDTH_MAX:
+                    return line
     return line
 
 

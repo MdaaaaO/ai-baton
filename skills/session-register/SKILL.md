@@ -2,8 +2,8 @@
 name: session-register
 description: "Register this session in the live registry (`.context/SESSION_INDEX.md`), narrate back when paste-started as a successor, re-arm PR-watch, rename, keep heartbeat/stats fresh. Use when starting a session on an epic/feature, when responsibilities change, on every flush, and before ending."
 metadata:
-  version: "47"
-  updated: "2026-12-03"
+  version: "48"
+  updated: "2026-12-04"
   reviewed: "2026-11-05"
 user-invocable: true
 ---
@@ -50,13 +50,13 @@ entries before touching a shared epic, PR or worktree.
    *lane* = the repo or area, *topic* = what you own (a successor on the same lane adds `-2`, `-3`). The name is
    public (it ends every PR body and comment on your own PRs), so no person, org or private project in it — a new
    name embedding one of `tracker.repos`, a domain name or the `tracker.key_regex` shape is refused, and so is a
-   placeholder topic (`<lane>-lane-<n>`). Rules in full: `reference/lifecycle.md` § Naming. Get your `ref` from
+   placeholder topic (`<lane>-lane-<n>`). Rules in full: `reference/lifecycle.md` § Naming. `CLAIM` = the PRs you hold, role `author`/`review`/`watch`: § Review claims. Get your `ref` from
    `ListAgents` (your own row):
 
    ```sh
    make -C $BATON/context-db session-register NAME=<name> REF=<ref> EPIC=<tracker-key> \
         REPOS=<repo[,repo]> WORKING="<current ticket/PR in one line>" \
-        RESP="<what you own; what others should coordinate with you on>"
+        RESP="<what you own; what others should coordinate with you on>" [CLAIM=<owner/repo#n:role>[,…]]
    ```
    A successor adds `SUCCESSOR_OF=<predecessor>`: registration then prints `predecessor <name> open PRs:` from that
    session's `sessions/<name>/prs.tsv` (the prose `## Open PRs` only as a fallback; `none` when empty) - the list
@@ -81,9 +81,9 @@ entries before touching a shared epic, PR or worktree.
    ```sh
    make -C $BATON/context-db session-rename FROM=<old-name> TO=<new-name>
    ```
-4. **Re-arm the PR watches.** `Monitor`s die with the session that armed them. For **every open PR you now own**
+4. **Re-arm the PR watches.** `Monitor`s die with the session that armed them. For **every open PR you now own** (re-arm `author` rows only; the `review/watch claims` block is not yours)
    (the predecessor's `sessions/<name>/prs.tsv` (`sessions/archive/<name>/prs.tsv` once swept; the prose
-   `## Open PRs` of `sessions/<name>.md` only where no tsv exists) - the context doc's *What was built* / *Remaining work*, or `gh pr list --author @me`;
+   `## Open PRs` of `sessions/<name>.md` where no tsv exists or it holds no row of its own) - the context doc's *What was built* / *Remaining work*, or `gh pr list --author @me`;
    a predecessor with neither a `prs.tsv` nor an `## Open PRs` heading means unknown, not "none" — check `gh`), verify the
    head with `gh api repos/<o>/<r>/pulls/<n> --jq .head.sha` and arm **one** multi-PR `pr-watch` Monitor per repo
    covering all of them (`PR_WATCH_WORKTREE=<checkout> bash …/pr-watch.sh <o>/<r> <n> <head> [<n> <head> …]`,
@@ -96,8 +96,8 @@ entries before touching a shared epic, PR or worktree.
    the user signed off, or the only pending event is a human approval / host-only gate: then park
    (`session-handoff` and end the session; `pr-watch` § Park when the gates are not yours).
    Skip a PR only if `SESSION_INDEX.md` shows another *active* session already watching it. Then list the armed
-   PRs in `sessions/<name>/prs.tsv` (`repo\tpr\thead7\tstate\tticket`; a swarm orchestrator's `swarm.py` writes it,
-   anyone else appends the row). Registration is not complete until the watches are up.
+   PRs in `sessions/<name>/prs.tsv` (`repo\tpr\thead7\tstate\tticket[\trole]`; a swarm orchestrator's `swarm.py` writes it,
+   anyone else appends the row; a row without `role` reads as `author`). Registration is not complete until the watches are up.
 
 Registering records the name: `python3 $BATON/context-db/bin/kit_profile.py session-name` prints it, and the
 session self-identifier — `session \`<name>\`` — is the `footer:` line of the resolved-profile block the
@@ -146,7 +146,7 @@ finish the current step, run `session-handoff`, and continue in a successor sess
 
 ## 3. On end (part of `session-handoff`)
 
-First refresh `sessions/<name>/prs.tsv` (repo, pr, current head, state, ticket; an orchestrator also leaves its
+First refresh `sessions/<name>/prs.tsv` (repo, pr, current head, state, ticket, role; keep the `CLAIM=` rows, release a posted review with `:none`; an orchestrator also leaves its
 ledger current) - your `Monitor`s stop with you, and that list is what the successor's step 4 re-arms from. Then:
 
 ```sh

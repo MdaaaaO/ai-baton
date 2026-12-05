@@ -241,6 +241,16 @@ cat "$OUT/direct.jsonl" "$OUT/team.jsonl" "$OUT/sweep.jsonl" | jq -sc --slurpfil
   || { FAILS=$((FAILS+1)); echo "FAIL union: jq could not order the requests; the queue is incomplete, not empty" >> "$ERR"; : > "$OUT/union.jsonl"; }
 total=$(wc -l < "$OUT/union.jsonl")
 
+# review claims (#784): `session_claims.py list` reads the live `sessions/*/prs.tsv` claims (an `author` or `review` row of an
+# active session with a heartbeat 0 to 12 h old; the caller's own claim never counts). A claim takes the claimed row off the
+# unattended C path and hands its slot to the next shown row (step 4); it never changes the shown rows, their order or the A
+# path. A claim file that cannot be read, a stale claim and an ended session read as no claim, so the row is treated exactly
+# as it was before claims existed. The claimant is shown as `lane: <session>` in the brief (`.claimed_by`). When the reader
+# fails or names a session it could not read, one note line goes to stderr (never errors.txt: the sweep is not failed by it).
+claims_ok=1
+CLAIMS=$(python3 "$KIT/context-db/bin/session_claims.py" list 2>"$OUT/claims.err") && jq -e 'type=="object"' >/dev/null 2>&1 <<<"$CLAIMS" || { CLAIMS='{}'; claims_ok=0; }
+{ [ "$claims_ok" = 0 ] || [ -s "$OUT/claims.err" ]; } && echo "pr-scan: note: review claims were read in part or not at all (see $OUT/claims.err); an unread claim reads as no claim" >&2
+
 # 3. enrich (3 calls per candidate: pull, reviews, threads) — the cap counts surviving candidates only
 : > "$OUT/candidates.jsonl"; n=0; dropped_bot=$pre_bot; dropped_stale=$pre_stale; dropped_draft=0; dropped_done=$pre_done; dropped_skip=0; dropped_approved=0; dropped_cap=0; dropped_fail=0; degraded=0; ac_count=0
 threads_q1='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100){pageInfo{hasNextPage endCursor} nodes{isResolved opener:comments(first:1){nodes{author{login}}} last:comments(last:1){nodes{author{login}}}}}}}}'
@@ -457,6 +467,7 @@ while IFS= read -r row; do
   # reviewed (unless `auto_comment.include_re_review`), never a bot author, never a head already `held` (a
   # STOP finding sent it back to the interactive walk — it stays an ordinary row but never re-counts toward
   # the cap), `uncertain` (a submit that ended in exit 7 with no review id) or blocked by `post_failed` rows (row-state.py 5d), capped at `max_per_tick` runners this tick.
+  claimed_by=$(jq -r --arg k "$(tr '[:upper:]' '[:lower:]' <<<"$key")" '(.[$k] // []) | join(", ")' <<<"$CLAIMS" 2>/dev/null) || claimed_by=""
   ac_eligible=false; ac_reason="mode off"
   if [ "$AUTOC_MODE" != off ]; then
     if [ "$kind" = follow_up ]; then ac_reason="follow-up"
@@ -472,17 +483,24 @@ while IFS= read -r row; do
     else ac_eligible=true; ac_reason=""; ac_count=$((ac_count+1))
     fi
   fi
+  # a claim (#784) is applied AFTER the claim-free gate above, so the slots, the shown cut and the rank below are exactly
+  # what they are with no claim file (`ac_pre`). A claimed row whose claim-free answer was a slot, the cap or the prio list
+  # reads `claimed by <session>` and is never C; the slot it held is handed over after the cut (step 4), to a shown row only.
+  ac_pre=$ac_eligible
+  if [ -n "$claimed_by" ] && { [ "$ac_eligible" = true ] || [ "$ac_reason" = "max_per_tick reached" ] || [ "${ac_reason#prio }" != "$ac_reason" ]; }; then
+    ac_eligible=false; ac_reason="claimed by $claimed_by"
+  fi
   jq -nc --arg repo "$repo" --argjson pr "$num" --arg head "$head" --arg src "$src" --arg kind "$kind" --arg author "$author" \
     --arg title "$(jq -r .title <<<"$pr")" --arg upd "$upd" --arg base "$(jq -r .base.ref <<<"$pr")" \
     --argjson add "$(jq .additions <<<"$pr")" --argjson del "$(jq .deletions <<<"$pr")" --argjson files "$(jq .changed_files <<<"$pr")" \
     --argjson humans "$humans" --argjson approved "$approved" --argjson changes "$changes" --argjson threads "$threads" \
     --arg bot "$bot" --arg lstatus "$lstatus" --argjson surfaced "$surfaced" --argjson announced "$announced" --argjson deg "$deg" --argjson deep "$DEEP" --arg url "$(jq -r .html_url <<<"$pr")" --argjson auto "$auto" \
     --argjson req "$(jq -c '[.requested_reviewers[].login] + [.requested_teams[].slug | "@"+.]' <<<"$pr")" \
-    --argjson prio "$prio_val" --argjson mine "$mine_cur" --argjson ac_eligible "$ac_eligible" --arg ac_reason "$ac_reason" \
+    --argjson prio "$prio_val" --argjson mine "$mine_cur" --argjson ac_eligible "$ac_eligible" --arg ac_reason "$ac_reason" --arg claimed_by "$claimed_by" --argjson ac_pre "$ac_pre" \
     '{repo:$repo, pr:$pr, head:$head, src:$src, kind:$kind, author:$author, title:$title, updated:$upd, base:$base,
       lines:($add+$del), files:$files, humans:$humans, approved:$approved, changes_requested:$changes, threads:$threads,
       bot:$bot, ledger:$lstatus, surfaced:$surfaced, announced:$announced, degraded:$deg, deep:(($add+$del)>$deep), url:$url, requested:$req, auto:$auto,
-      auto_comment: {eligible:$ac_eligible, reason:$ac_reason},
+      auto_comment: {eligible:$ac_eligible, reason:$ac_reason}, claimed_by:$claimed_by, ac_pre:$ac_pre,
       mine:$mine, prio:$prio}' >> "$OUT/candidates.jsonl"
 done < "$OUT/union.jsonl"
 # the cache for the next sweep: this sweep's clean entries over the old ones still in the union (a cap-deferred row keeps its entry)
@@ -508,14 +526,24 @@ fi
 # uncertain or rejected (post_failed) by a post, a direct or team request or a re-review (prio 1 to 3); a `done` row never does. Both the cut
 # below and `hidden_needs` read it.
 NEED_DEF='def need: .kind != "done" and (.prio <= 3 or .kind == "follow_up" or ((.ledger // "") | IN("held","uncertain","post_failed")));'
-jq -s --argjson m "$MAXROWS" "$NEED_DEF"' def rk: sort_by([.prio, (if (.auto_comment.eligible // false) then 0 else 1 end), (.updated|explode|map(-.))]);
+# Claims (#784) never move this cut: it and `rk` read `ac_pre`, the claim-free C answer, so `.[:$m]` (and with it the A
+# trailer, `new`, `hidden_*`) is the same with or without a claim file. Afterwards each slot a claimed row held (`ac_pre`
+# true) goes to the next SHOWN row, in slot order, that is unclaimed and was deferred only by `max_per_tick reached`; a row
+# outside the shown set never gains C from a claim. `ac_pre` is dropped from queue.json.
+jq -s --argjson m "$MAXROWS" "$NEED_DEF"' def pre: (.ac_pre // .auto_comment.eligible // false);
+  def rk: sort_by([.prio, (if pre then 0 else 1 end), (.updated|explode|map(-.))]);
+  def id: "\(.repo)#\(.pr)";
   . as $in | rk as $all
-  | ([$in[] | select(.auto_comment.eligible // false)][:$m]) as $e
-  | ([$all[] | select((.auto_comment.eligible // false) | not)]) as $r
+  | ([$in[] | select(pre)][:$m]) as $e
+  | ([$all[] | select(pre | not)]) as $r
   | ($r | sort_by(if (need and ((.surfaced|not))) then 0 elif need then 1 elif ((.surfaced|not) and .kind!="done") then 2 else 3 end)) as $ordered
   | ($ordered[:($m - ($e|length))]) as $rs
   | (($e + $rs) | rk) as $shown
-  | $shown + [$all[] | select(. as $x | ($shown | index([$x]) | not))]' "$OUT/candidates.jsonl" > "$OUT/queue.json"
+  | ([$in[] | select(pre and ((.claimed_by // "") != ""))] | length) as $freed
+  | ($shown | map(id)) as $sid
+  | ([$in[] | select((.claimed_by // "") == "" and .auto_comment.reason == "max_per_tick reached" and (id as $k | $sid | index([$k]) != null)) | id][:$freed]) as $gain
+  | ($shown + [$all[] | select(. as $x | ($shown | index([$x]) | not))])
+  | map((if (id as $k | $gain | index([$k]) != null) then .auto_comment = {eligible: true, reason: ""} else . end) | del(.ac_pre))' "$OUT/candidates.jsonl" > "$OUT/queue.json"
 # one `state` (+ `section`, `state_label`) per row from the row's own kind / review and the ledger's entries
 # for that PR — no extra gh call, the brief renders by `.section` instead of inventing the grouping itself.
 # A failure counts as a sweep error: the rows then carry no section, and that must not read as a clean tick.

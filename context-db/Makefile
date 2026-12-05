@@ -18,7 +18,8 @@
 # Live session registry (who is working on what, right now — see SESSION_INDEX.md):
 #   make -C $BATON/context-db session-register NAME=<name> EPIC=KEY-123 REPOS=<repo> \
 #                         WORKING="KEY-456 go-live" RESP="<what this session owns>" REF=<ref>
-#       (a successor adds SUCCESSOR_OF=<predecessor>: prints that session's PR list (prs.tsv, else ## Open PRs), and ends it as superseded when it is active, 12h+ stale and its owner is gone)
+#       (CLAIM=<repo#n:role>[,...] — role author|review|watch, `none` releases — records the PRs this session holds as six-column rows of sessions/<name>/prs.tsv; session_claims.py who <owner/repo#n> reads them)
+#       (a successor adds SUCCESSOR_OF=<predecessor>: prints that session's PR list (prs.tsv author rows, its review/watch claims in a block apart; else ## Open PRs), and ends it as superseded when it is active, 12h+ stale and its owner is gone)
 #   make -C $BATON/context-db session-touch NAME=<name>  # <=12h keep-alive heartbeat; WORKING= records a new focus
 #   make -C $BATON/context-db session-end NAME=<name>    # mark ended; writes ## Session stats + ## What this session did + sessions/_ledger.md row
 #   make -C $BATON/context-db session-rename FROM=<old> TO=<new>  # move+re-frontmatter the entry; a running heartbeat restarts under TO
@@ -338,8 +339,8 @@ override sq = '$(subst ','\'',$(value $(1)))'
 SESSION_ARGS = --ref $(call sq,REF) --status $(call sq,STATUS) --epic $(call sq,EPIC) --repos $(call sq,REPOS) \
                --resp $(call sq,RESP) --note $(call sq,NOTE)
 session-register:
-	@test -n $(call sq,NAME) || { echo "usage: make session-register NAME=<session> [EPIC=] [REPOS=] [WORKING=] [RESP=] [REF=] [STATUS=] [ROLE=] [STATE=] [LANE=] [SUCCESSOR_OF=<predecessor>] [REF_GONE=1]"; exit 2; }
-	@CONTEXT_ROOT="$(CONTEXT)" $(PY) $(BIN)/session.py register --name $(call sq,NAME) $(SESSION_ARGS) --working $(call sq,WORKING) $(if $(filter command line,$(origin ROLE)),--role $(call sq,ROLE)) $(if $(filter command line,$(origin STATE)),--state $(call sq,STATE)) $(if $(filter command line,$(origin LANE)),--lane $(call sq,LANE)) --successor-of $(call sq,SUCCESSOR_OF) $(if $(filter command line environment,$(origin REF_GONE)),$(if $(strip $(REF_GONE)),--ref-gone)) $(STATSFLAGS)
+	@test -n $(call sq,NAME) || { echo "usage: make session-register NAME=<session> [EPIC=] [REPOS=] [WORKING=] [RESP=] [REF=] [STATUS=] [ROLE=] [STATE=] [LANE=] [CLAIM=<repo#n:role>[,...]] [SUCCESSOR_OF=<predecessor>] [REF_GONE=1]"; exit 2; }
+	@CONTEXT_ROOT="$(CONTEXT)" $(PY) $(BIN)/session.py register --name $(call sq,NAME) $(SESSION_ARGS) --working $(call sq,WORKING) $(if $(filter command line,$(origin ROLE)),--role $(call sq,ROLE)) $(if $(filter command line,$(origin STATE)),--state $(call sq,STATE)) $(if $(filter command line,$(origin LANE)),--lane $(call sq,LANE)) $(if $(filter command line,$(origin CLAIM)),$(if $(strip $(CLAIM)),--claim $(call sq,CLAIM))) --successor-of $(call sq,SUCCESSOR_OF) $(if $(filter command line environment,$(origin REF_GONE)),$(if $(strip $(REF_GONE)),--ref-gone)) $(STATSFLAGS)
 	@sh $(ENGINE)../sync-check.sh || true
 
 session-touch:
