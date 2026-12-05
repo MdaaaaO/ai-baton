@@ -150,6 +150,21 @@ OWN = {
     "a renamed variable on its line": (0, [hk(8, " a", " b", "-c = 1", "+cc = 1", " d", " e")]),
     "an added argument on its line": (0, [hk(9, " b", "-c = f(x)", "+c = f(x, y)", " d")]),
     "a removed call on its line": (0, [hk(9, " b", "-c = f(x)", "+c = x", " d")]),
+    # fix round 5: the verifier's read 4 (exit 0 at 87412cf, where only the code part of a line was tokenised and the comment
+    # table's idea of code moved with the line breaks): pure re-wraps, now refused by view F (the full text, no comment cut)
+    "L1 a js join whose second line starts with '*' (finding at 10-11)": (
+        3, [hk(9, " b", "-const y = a", "-  * b;", "+const y = a * b;", " d")], "app.js", 11),
+    "L1b a js split whose new line starts with '*'": (3, [hk(9, " b", "-const y = a * b;", "+const y = a", "+  * b;", " d")], "app.js", 10),
+    "L2 a sql join of SELECT / * / FROM (finding at 10-12)": (3, [hk(9, " b", "-SELECT", "-  *", "-FROM t", "+SELECT * FROM t", " d")], "q.sql", 12),
+    "L3 a js split after a leading block comment": (3, [hk(9, " b", "-/* note */ x = 1;", "+/* note */", "+x = 1;", " d")], "app.js", 10),
+    "L4 a py join across a '#' inside a string (finding at 10-11)": (3, [hk(9, " b", '-g("#",', "-  y)", '+g("#", y)', " d")], "app.py", 11),
+    "L5 a c join whose second line starts with '*' (finding at 10-11)": (3, [hk(9, " b", "-if (ok)", "-    *p = 3;", "+if (ok) *p = 3;", " d")], "m.c", 11),
+    "seed 115: a py split after a '#' inside a string": (3, [hk(9, " b", '-g10("#", y10)', '+g10("#",', "+    y10)", " d")]),
+    "seed 230: a js join across '//' inside a string (finding at 10-11)": (
+        3, [hk(9, " b", '-g11("http://h",', "-  y11);", '+g11("http://h", y11);', " d")], "app.js", 11),
+    "a js split after '/*' inside a string": (3, [hk(9, " b", '-s = "a /* b"; t = 1;', '+s = "a /* b";', "+t = 1;", " d")], "app.js", 10),
+    "a re-wrap across a '#' in a string plus a comment-only edit": (3, [hk(9, " b", '-g("#", y)  # old', '+g("#",', "+  y)  # new", " d")]),
+    "strict: a real change on a js line that starts with '*' (its code part reads as a comment)": (3, [hk(9, " b", "-  * b;", "+  * c;", " d")], "app.js", 10),
 }
 
 
@@ -442,9 +457,10 @@ class DeltaFetch(unittest.TestCase):
     def test_the_code_change_must_be_on_the_findings_own_lines(self):
         """The verifier's G1 and G2 (both exit 0 at 48e5fc6, whose rewrite test ran over the whole hunk), G3a/G3c (exit 0 at
         f49c4e3, whose `edits` paired a run's '-' and '+' lines in order) and G4a-c (exit 0 at dbe1e7e, whose rule read whole
-        lines): the code-change rule reads only the finding's own lines, drops a trailing comment, whitespace and format
-        characters, and counts a TOKEN only when the finding's removed lines hold it more often than the file's added lines, or
-        its added lines more often than the file's removed lines: a moved or re-wrapped line never counts. A real replacement,
+        lines) and L1-L5 (exit 0 at 87412cf, whose tokens came from each line's code part alone): the code-change rule reads
+        only the finding's own lines and counts a TOKEN only when, both in its code part (no trailing comment) and in its full
+        text, the finding's removed lines hold it more often than the file's added lines, or its added lines more often than
+        the file's removed lines: a moved or re-wrapped line never counts, wherever a comment marker falls. A real replacement,
         insertion or deletion at its lines counts, unless its tokens also occur elsewhere in the file's patch (strict). The gate
         runs in-process."""
         ns = delta_py()
@@ -628,7 +644,10 @@ class DeltaFetch(unittest.TestCase):
         def toks(t):
             return re.findall(r"[A-Za-z0-9_]+|[^A-Za-z0-9_ \t]", t.split("#", 1)[0])
 
-        def placed(h):
+        def ftoks(t):
+            return re.findall(r"[A-Za-z0-9_]+|[^A-Za-z0-9_ \t]", t)
+
+        def placed(h, toks=toks):
             g = re.match(r"@@ -(\d+)(?:,(\d+))? ", h)
             o = int(g[1]) if g[2] != "0" else int(g[1]) + 1
             out, run = [], None
@@ -741,6 +760,10 @@ class DeltaFetch(unittest.TestCase):
             every = {k: [x for h in v for x in placed(h)] for k, v in secs.items()}
             rem = {k: bag(ts for _, sg, ts in v if sg == "-") for k, v in every.items()}
             add = {k: bag(ts for _, sg, ts in v if sg == "+") for k, v in every.items()}
+            full = {k: [x for h in v for x in placed(h, ftoks)] for k, v in secs.items()}
+            if any(bag(ts for _, sg, ts in full[path] if sg == "-") == bag(ts for _, sg, ts in full[path] if sg == "+")
+                   for path, _, _ in finds if path in secs):
+                self.assertNotEqual(rc, 0, "case %d: a finding's file only rearranges characters, yet exit 0\n%s" % (case, text))
             if any(rem[path] == add[path] for path, _, _ in finds if path in secs):
                 same += 1
                 self.assertNotEqual(rc, 0, "case %d: a finding's file only rearranges text, yet exit 0\n%s" % (case, text))
@@ -756,6 +779,138 @@ class DeltaFetch(unittest.TestCase):
         self.assertGreater(passed, 20, (passed, refused))
         self.assertGreater(refused, 20, (passed, refused))
         self.assertGreater(same, 10, same)
+
+    def test_exit_0_never_for_a_patch_that_only_rearranges_characters_in_any_language(self):
+        """Property (fix round 5, the verifier's read 4: re-wraps that move what the comment table calls code), over 200
+        generated deltas (seeded, 50 each in py, js, c and sql, in-process, hand-made sealed bundles, no fetch): a file whose
+        patch removes and adds the same FULL-text tokens (no comment cut) never passes, and whenever the gate passes each
+        finding's own lines hold a full-text token its removed lines hold more often than all added lines of the file, or its
+        added lines more often than all removed lines. The files hold strings with '#', '//', '/*' and '--' in them, lines
+        that start with '*', leading block comments and pre-wrapped statements; the ops are splits at a space, joins,
+        re-indents, moves, swaps and trailing comments, mixed with real replacements, insertions and deletions."""
+        import difflib
+        import re
+        ns, rng, m = delta_py(), random.Random(7855), 10
+        root = self.tmp / "prop5-root"
+        (root / "delta-seal").mkdir(parents=True, exist_ok=True)
+        langs = {
+            "app.py": (["v{i} = f(x, {i})", 'g{i}("#", y{i})', 's{i} = "a // b /* c"', ("h{i}(a,", "    * b)")], "  # note"),
+            "app.js": (["const v{i} = f(x, {i});", 'g{i}("http://h", y{i});', ("const y{i} = a", "  * b;"),
+                        "/* n{i} */ x{i} = 1;", 'u{i} = "#/*";'], "  // note"),
+            "m.c": (["v{i} = f(x, {i});", ("if (ok{i})", "    *p{i} = 3;"), 's{i} = "//x";', "/* c{i} */ w{i} = 2;"], "  /* note */"),
+            "q.sql": (["SELECT a{i} FROM t{i};", ("SELECT", "  *", "FROM t{i};"), "WHERE c{i} = '--x' AND d = '/*';",
+                       ", b{i} * 2"], "  -- note"),
+        }
+
+        def ftoks(t):
+            return re.findall(r"[A-Za-z0-9_]+|[^A-Za-z0-9_ \t]", t)
+
+        def placed(h):
+            g = re.match(r"@@ -(\d+)(?:,(\d+))? ", h)
+            o = int(g[1]) if g[2] != "0" else int(g[1]) + 1
+            out, run = [], None
+            for x in h.split("\n")[1:] + [" "]:
+                if x[:1] in ("-", "+"):
+                    run = run or [o, []]
+                    if x[:1] == "-":
+                        out.append(([o], "-", ftoks(x[1:]))); o += 1
+                    else:
+                        run[1].append(ftoks(x[1:]))
+                    continue
+                if run is not None:
+                    out += [(list(range(run[0], o)) or [run[0] - 1], "+", c) for c in run[1]]; run = None
+                o += x[:1] in (" ", "")
+            return out
+
+        def bag(lines):
+            out = {}
+            for ts in lines:
+                for t in ts:
+                    out[t] = out.get(t, 0) + 1
+            return out
+
+        passed = refused = same = 0
+        rear = ["split", "split", "join", "join", "reindent", "move", "swap", "tcomment"]
+        for case in range(200):
+            path = sorted(langs)[case % 4]
+            forms, note = langs[path]
+            old, i = [], 1
+            while len(old) < 44:
+                f = forms[i % len(forms)]
+                old += [x.format(i=i) for x in (f if isinstance(f, tuple) else (f,))]
+                i += 1
+            a = list(old)
+            spots = sorted(rng.sample(range(8, 37, 5), rng.randint(1, 2)))
+            real = rng.random() < 0.4
+            for q in reversed(spots):
+                for kind in rng.sample(rear, rng.choice([1, 2])) + ([rng.choice(["replace", "insert", "delete"])] if real else []):
+                    t = a[q - 1]
+                    if kind == "split" and " " in t.strip():
+                        cut = rng.choice([k for k, ch in enumerate(t) if ch == " " and t[:k].strip()])
+                        a[q - 1:q] = [t[:cut], "  " + t[cut + 1:]]
+                    elif kind == "join" and q < len(a):
+                        a[q - 1:q + 1] = [t + " " + a[q].strip()]
+                    elif kind == "reindent":
+                        a[q - 1] = "  " + t
+                    elif kind == "move":
+                        a.insert(min(len(a), q + rng.randint(1, 12)), a.pop(q - 1))
+                    elif kind == "swap" and q < len(a):
+                        a[q - 1], a[q] = a[q], a[q - 1]
+                    elif kind == "tcomment":
+                        a[q - 1] = t + note
+                    elif kind == "replace":
+                        a[q - 1] = "z%d = 9;" % q
+                    elif kind == "insert":
+                        a.insert(q, "n%d = 1;" % q)
+                    elif kind == "delete":
+                        del a[q - 1]
+            diff = list(difflib.unified_diff(old, a, lineterm="", n=3))[2:]
+            if not diff:
+                continue
+            hunks, cur = [], []
+            for x in diff:
+                if x.startswith("@@") and cur:
+                    hunks.append("\n".join(cur)); cur = []
+                cur.append(x)
+            hunks.append("\n".join(cur))
+            text = "--- a/%s\n+++ b/%s\n%s\n" % (path, path, "\n".join(hunks))
+            finds = [(q, q + (rng.random() < 0.3)) for q in spots]
+            ctx = self.tmp / "prop5" / str(case)
+            ctx.mkdir(parents=True, exist_ok=True)
+            (ctx / "delta.patch").write_text(text)
+            (ctx / "manifest.json").write_text(json.dumps({"repo": REPO, "pr": case, "head": HEAD, "mode": "follow_up", "me": ME,
+                                                           "humans": [], "coverage": {"files_complete": True, "unreadable": []}}))
+            (ctx / "bundle.json").write_text("{}")
+            cites = {"T%d" % n: (lo, hi, [h for h in hunks if any(lo - m <= q <= hi + m for at, _, _ in placed(h) for q in at)])
+                     for n, (lo, hi) in enumerate(finds, 1)}
+            (ctx / "prior.json").write_text(json.dumps({
+                "head": HEAD, "pr_author": AUTHOR, "eligible": True, "reasons": [],
+                "delta": {"sha256": hashlib.sha256(text.encode()).hexdigest()},
+                "findings": [{"n": n, "thread_id": "T%d" % n, "path": path, "original_line": hi, "original_start_line": lo,
+                              "line": hi, "fix_signal": True, "is_resolved": True, "last_author": AUTHOR}
+                             for n, (lo, hi) in enumerate(finds, 1)]}))
+            (ctx / "delta.json").write_text(json.dumps({"head": HEAD, "new_findings": [], "findings": [
+                {"thread_id": t, "verdict": "addressed", "why": "x", "hunks": [{"path": path, "hunk": h.split("\n")[0]} for h in hs]}
+                for t, (lo, hi, hs) in cites.items()]}))
+            Path(ns["seal_path"](str(root), REPO, case)).write_text(json.dumps(ns["sealed"](str(ctx), REPO, case, HEAD)))
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = ns["check"](str(ctx), 1000, m, str(root))
+            every = [x for h in hunks for x in placed(h)]
+            rem, add = bag(ts for _, sg, ts in every if sg == "-"), bag(ts for _, sg, ts in every if sg == "+")
+            if rem == add:
+                same += 1
+                self.assertNotEqual(rc, 0, "case %d: the patch only rearranges characters, yet exit 0\n%s" % (case, text))
+            if rc != 0:
+                refused += 1
+                continue
+            passed += 1
+            for t, (lo, hi, hs) in cites.items():
+                on = [(sg, ts) for h in hs for at, sg, ts in placed(h) if all(lo <= q <= hi for q in at)]
+                gone, new_ = bag(ts for sg, ts in on if sg == "-"), bag(ts for sg, ts in on if sg == "+")
+                ok = [k for k, n in gone.items() if n > add.get(k, 0)] + [k for k, n in new_.items() if n > rem.get(k, 0)]
+                self.assertTrue(ok, "case %d: %s at %s:%d-%d passed with no full-text token change\n%s" % (case, t, path, lo, hi, text))
+        self.assertGreater(passed, 10, (passed, refused, same))
+        self.assertGreater(same, 40, (passed, refused, same))
 
 if __name__ == "__main__":
     unittest.main()

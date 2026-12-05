@@ -62,11 +62,13 @@ A re-review where the author pushed after our kit review. Never under `--unatten
 3. **The gate, in the main session:** `bash $BATON/skills/pr-review/scripts/fetch-context.sh --delta-check $CTX`. It passes
    only when every changed line of the delta sits at the lines of an earlier finding that cites its hunk, each finding's own
    lines get a code change, and the inputs match the fetch's seal (the rule: the `fetch-context.sh` header). A code change
-   is a token of the code part (the text before the comment marker; a run of letters, digits and `_`, or one other
-   character; whitespace and format characters dropped) that the finding's removed lines hold more often than all added lines
-   of its file, or its added lines more often than all removed lines of its file. So a moved, re-indented, re-commented or
-   re-wrapped line never counts; the gate judges text, not meaning, and a real fix whose tokens also occur elsewhere in the
-   file's patch goes to the full runner. The gate reads no GitHub: a head that moved after the fetch is caught by the post
+   is one token (a run of letters, digits and `_`, or one other character; whitespace and format characters dropped) that
+   the finding's removed lines hold more often than all added lines of its file, or its added lines more often than all
+   removed lines, both in the lines' code part (the text before a comment marker) and in their full text. So text that is
+   only rearranged never counts, wherever a comment marker or string falls, and a comment-only edit never counts. The gate
+   judges text, not meaning: a block-comment body line with no marker reads as code, so its edit counts as a text change,
+   and the runner's verdict and your walk judge whether it fixes the finding. It is strict on purpose: a commented-out line
+   or a fix whose tokens also occur elsewhere in the file's patch goes to the full runner. The gate reads no GitHub: a head that moved after the fetch is caught by the post
    step's own head check (`post.sh` exit 3). Its exit decides, never the runner's
    lines: `0` → the close-out below; `3` → spawn the `review-runner` for the same PR (it fetches
    again, and reads `delta.patch` and `prior.json` for its ledger); `2` → a usage or config error: fix it, then run the

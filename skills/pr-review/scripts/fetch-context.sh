@@ -62,18 +62,20 @@ FILES_CAP=3000   # the files API lists at most this many files: a list this long
 # with a '+': a '-' line at its old line; a '+' line at the old lines its run of changed lines removes, or, in a run that removes
 # none, at the old line it follows; it is ON s..e when all of those lie in s..e. anchored_lines_changed = a changed line on
 # s..e. fix_signal = that, and the hunks with a change within s..e widened by delta_fix_margin have no changed line beyond it,
-# their `+` lines are at most the widened span, and s..e ITSELF gets a CODE change (`own`), judged by TOKENS: the code part of a line is its text up to its first comment
-# marker; its tokens are each run of letters, digits and '_' and each other character, whitespace and format (Cf) characters
-# dropped; per FILE, R and A are the multisets of tokens its patch removes and adds; a token counts when the removed lines on
-# s..e hold it more often than A does, or the added lines on s..e hold it more often than R does. So when R equals A (a
-# re-wrap, re-indent, move, swap, join or split) nothing counts, wherever the text lands in that file (a line moved in
+# their `+` lines are at most the widened span, and s..e ITSELF gets a CODE change (`own`), judged by TOKENS in two views: C,
+# the code part of a line (its text up to its first comment marker) and F, its full text (no comment cut); a token is each
+# run of letters, digits and '_' and each other character, whitespace and format (Cf) characters dropped; per FILE and view,
+# R and A are the multisets of tokens its patch removes and adds; a token counts when, in BOTH views, the removed lines on
+# s..e hold it more often than A does, or, in both, the added lines on s..e hold it more often than R does. So a patch that
+# only rearranges text (a re-wrap, re-indent, move, swap, join or split) has R equal to A in view F and nothing counts,
+# wherever a comment marker or a string falls; a comment-only edit counts in no view C (a line moved in
 # from ANOTHER file counts here; that file's hunk then needs its own finding, or it is uncited: exit 3). A file type whose
 # prefix the kit does not know cannot tell: a reason. Also: the file was not deleted or renamed, and the comment sits on our
 # reviewed head's RIGHT side. A delta hunk whose changed lines do not all sit within ONE finding's widened lines is a reason
-# too (new code: the full runner). Limits, all on the safe side (exit 3): at delta_fix_margin 0 a replacement fails (its '+'
-# line sits one line after the finding); a CRLF delta.patch never matches its sha; a comment marker inside a string literal
-# cuts the code part there; a code line inserted just BEFORE line s is not on the finding's lines; a real fix whose tokens
-# also occur elsewhere in the file's patch does not count. The gate judges text, not meaning.
+# too (new code: the full runner). Limits: at delta_fix_margin 0 a replacement fails (its '+' line sits one line after the
+# finding); a CRLF delta.patch never matches its sha; a code line inserted just BEFORE line s is not on the finding's lines;
+# a real fix whose tokens also occur elsewhere in the file's patch does not count (all exit 3). The gate judges text, not
+# meaning: a body line of a block comment with no marker reads as code, so its edit is a text change at the finding.
 DELTA_PY=$(cat <<'PY'
 import hashlib, json, os, re, sys, unicodedata
 HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -174,20 +176,26 @@ def code_of(t, pre):
     """the CODE TOKENS of a line: [] for a blank line or one that starts with a comment prefix; else the text up to the first
     trailing comment marker of the table (every prefix but '*'), cut into tokens: a maximal run of letters, digits and '_' is
     one token, every other non-whitespace character is one; all whitespace and every format character (Unicode Cf, e.g. a
-    zero-width space) are dropped first. A marker inside a string literal also cuts there, so a change after it never counts
-    (the kit cannot tell: the safe side, exit 3)."""
+    zero-width space) are dropped first. A marker inside a string literal also cuts there, which moves with the line breaks:
+    so `own` counts a token only when view F (full_of) agrees."""
     x = "".join(ch for ch in t if unicodedata.category(ch) != "Cf").strip()
     if not x or (pre and x.startswith(pre)):
         return []
     cut = min([i for i in (x.find(k) for k in (pre or ()) if k != "*") if i >= 0] + [len(x)])
     return TOKEN.findall(x[:cut])
 
+def full_of(t):
+    """the FULL-TEXT TOKENS of a line (view F): the same tokens as code_of over the whole line, NO comment cut. They do not
+    depend on where the lines break or on the comment table, so a patch that only rearranges characters has equal view-F
+    multisets per file in any language."""
+    return TOKEN.findall("".join(ch for ch in t if unicodedata.category(ch) != "Cf"))
+
 def edits(h, pre):
     """THE placement (#785), the one behind anchored_lines_changed and the code-change rule: [(at, sign, tokens)] for each
     changed line of a hunk, context never counted, no '-' paired with any '+'. A '-' line sits at (its old line,). A '+' line
     sits at the old lines its run of changed lines (no context line between) removes, the ones it may replace; in a run that
     removes none, at (the old line it follows,), 0 before line 1. A changed line is ON lines s..e when ALL of its `at` lie in
-    s..e (a '+' line that may replace a line outside them is not). tokens = code_of(text): [] for a blank or comment line."""
+    s..e (a '+' line that may replace a line outside them is not). tokens = (code_of(text), full_of(text)): views C and F."""
     o, out, i, body = (h[0] if h[1] else h[0] + 1), [], 0, h[6]
     while i < len(body):
         if body[i][:1] not in ("-", "+"):
@@ -197,9 +205,9 @@ def edits(h, pre):
         start, add = o, []
         while i < len(body) and body[i][:1] in ("-", "+", "\\"):
             if body[i][:1] == "-":
-                out.append(((o,), "-", code_of(body[i][1:], pre))); o += 1
+                out.append(((o,), "-", (code_of(body[i][1:], pre), full_of(body[i][1:])))); o += 1
             elif body[i][:1] == "+":
-                add.append(code_of(body[i][1:], pre))
+                add.append((code_of(body[i][1:], pre), full_of(body[i][1:])))
             i += 1
         at = tuple(range(start, o)) or (start - 1,)
         out += [(at, "+", c) for c in add]
@@ -207,24 +215,29 @@ def edits(h, pre):
 
 def own(fh, hs, s, e, pre):
     """(touched, code) for a finding's lines s..e: `touched` a changed line placed ON s..e (`edits`) in the hunks hs read for it;
-    `code` a real code change there, judged by TOKENS, not lines. R and A are the multisets of code tokens on the lines the
-    whole FILE's patch (fh, every hunk of the file) removes and adds. A token t counts when the removed lines on s..e hold it
-    more often than A does (it is really gone from the finding), or the added lines placed on s..e hold it more often than R
-    does (it is really new there). So when R equals A the patch only rearranges text (a re-wrap, re-indent, move, swap, join or
-    split) and no finding of that file gets a code change; and when copies elsewhere in the file make it unclear, it does not
-    count. A file whose comment prefixes are unknown (pre None) has no code change."""
+    `code` a real code change there, judged by TOKENS in TWO views: C, the code part of each line (code_of), and F, its full
+    text (full_of). Per view, R and A are the multisets of tokens on the lines the whole FILE's patch (fh, every hunk of the
+    file) removes and adds. A token t counts when, in view C AND in view F, the removed lines on s..e hold it more often than A
+    does (it is really gone from the finding), or, in both views, the added lines placed on s..e hold it more often than R does
+    (it is really new there). View F alone: when the patch only rearranges characters (a re-wrap, re-indent, move, swap, join
+    or split, wherever a comment marker falls) R equals A and nothing counts. View C alone: a comment-only edit never counts.
+    One token in both: a rearrangement plus a comment edit does not count either, and when copies elsewhere in the file make
+    it unclear, it does not count. A file whose comment prefixes are unknown (pre None) has no code change."""
     lo, hi = min(s, e), max(s, e)
-    R, A, kr, ka = {}, {}, {}, {}
+    R, A, kr, ka = ({}, {}), ({}, {}), ({}, {}), ({}, {})
     for h in fh:
-        for _, sg, ts in edits(h, pre):
+        for _, sg, views in edits(h, pre):
+            for v, ts in enumerate(views):
+                for t in ts:
+                    (R if sg == "-" else A)[v][t] = (R if sg == "-" else A)[v].get(t, 0) + 1
+    mine = [(sg, views) for h in hs for at, sg, views in edits(h, pre) if all(lo <= p <= hi for p in at)]
+    for sg, views in mine:
+        for v, ts in enumerate(views):
             for t in ts:
-                (R if sg == "-" else A)[t] = (R if sg == "-" else A).get(t, 0) + 1
-    mine = [(sg, ts) for h in hs for at, sg, ts in edits(h, pre) if all(lo <= p <= hi for p in at)]
-    for sg, ts in mine:
-        for t in ts:
-            (kr if sg == "-" else ka)[t] = (kr if sg == "-" else ka).get(t, 0) + 1
-    code = pre is not None and (any(n > A.get(t, 0) for t, n in kr.items()) or any(n > R.get(t, 0) for t, n in ka.items()))
-    return bool(mine), code
+                (kr if sg == "-" else ka)[v][t] = (kr if sg == "-" else ka)[v].get(t, 0) + 1
+    gone = any(n > A[0].get(t, 0) and kr[1].get(t, 0) > A[1].get(t, 0) for t, n in kr[0].items())
+    new = any(n > R[0].get(t, 0) and ka[1].get(t, 0) > R[1].get(t, 0) for t, n in ka[0].items())
+    return bool(mine), pre is not None and (gone or new)
 
 def place(h, s, e, m):
     """the margin half of the location rule: (outside, adds) of a hunk's changed lines against the finding's lines s..e widened
