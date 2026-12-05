@@ -18,6 +18,11 @@ import test_pr_review_post as post_tests  # noqa: E402
 from tests import hermetic_env  # noqa: E402
 
 FILE = {"filename": "a.txt", "status": "added", "changes": 1, "additions": 1, "deletions": 0}
+# The shared stub gh answers neither the compare call nor the diff read, so each fetch retried both after fetch-context.sh's
+# `sleep 2` (4 of its 4.5 seconds). A no-op `sleep` first on the test's PATH keeps every call and its retry, without the wait.
+def no_wait(bin_dir: Path) -> None:
+    (bin_dir / "sleep").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "sleep").chmod(0o755)
 
 
 def words(n: int) -> str:
@@ -30,6 +35,7 @@ class VoiceFile(unittest.TestCase):
         self.h = base_tests.FetchContextStub("run_fetch")
         self.h.setUp()
         self.addCleanup(shutil.rmtree, self.h.tmp, True)
+        no_wait(self.h.tmp / "bin")
         self.ws = self.h.tmp / "ws"
         (self.ws / "rules").mkdir()
         (self.ws / "rules" / "voice.md").write_text("".join(f"rule line {i}\n" for i in range(1, 41)))
@@ -166,11 +172,13 @@ class VoiceFile(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
 class SentenceWarning(unittest.TestCase):
-    def setUp(self):
-        self.p = preview_tests.PreviewShowsWhatPosts("preview")
-        self.p.setUp()
-        self.addCleanup(shutil.rmtree, self.p.tmp, True)
-        self.cfgfile = self.p.tmp / "ws" / ".context" / "state" / "pr-review" / "config.json"
+    # one stub workspace for the class: each preview writes its own config.json and request first, and nothing else changes
+    @classmethod
+    def setUpClass(cls):
+        cls.p = preview_tests.PreviewShowsWhatPosts("preview")
+        cls.p.setUp()
+        cls.addClassCleanup(shutil.rmtree, cls.p.tmp, True)
+        cls.cfgfile = cls.p.tmp / "ws" / ".context" / "state" / "pr-review" / "config.json"
 
     def run_preview(self, comments, body="", **cfg):
         self.cfgfile.write_text(json.dumps({"footer": "", "auto_approve": {"mode": "off"}, **cfg}))

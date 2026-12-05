@@ -43,7 +43,7 @@ files (any environment).
 The per-repo KB files hold traps, not a log of reviews. For a review's counts — how many traps hit, how many KB lines it
 added — read the PR-review ledger, `.context/state/pr-review/ledger.jsonl`: one `kb_flush` row per review (`repo`, `pr`,
 `head`, `event`, `comments`, `traps_hit`, `kb_added`; a row written before this field existed has no counts, which means
-unknown, not 0).
+unknown, not 0). Skip a row whose `event` starts with `shadow`: shadow mode sent nothing to GitHub, so it is no review.
 
 ## Datalake
 

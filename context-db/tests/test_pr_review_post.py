@@ -170,7 +170,8 @@ class Unattended(PostBase):
         self.bundle(findings=self.WARN, comments=self.COMMENT)
         r = self.post(waits=False)  # as production calls it: no --list-waits (an empty array under set -u, bash < 4.4)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.one_line(r), "posted COMMENT 1 inline - https://example.test/review/501 - KB +1")
+        self.assertEqual(self.one_line(r), "posted COMMENT 1 inline - https://example.test/review/501 - KB +1 - last hit +0, "
+                         "1 hit(s) not marked (no single bullet named, or its line left alone)")  # the stub ctx wrote no bullet to mark
         self.assertEqual(self.posted()["event"], "COMMENT")
         self.assertEqual(self.posted()["comments"][0]["line"], 2)
         self.assertEqual([(x["status"], x["head"]) for x in self.ledger()], [("auto_commented", HEAD), ("kb_flush", HEAD)])
@@ -229,7 +230,7 @@ class Unattended(PostBase):
         self.bundle(findings=self.WARN, comments=self.COMMENT, kb=[])
         r = self.post()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertTrue(self.one_line(r).endswith(" - KB +0"), r.stdout)
+        self.assertIn(" - KB +0 - last hit +0,", self.one_line(r))
 
     def test_a_draft_that_is_stale_or_disagrees_with_its_triage_is_refused_before_any_gh_call(self):
         cases = (
@@ -575,9 +576,12 @@ class RealCtx(PostBase):
                            capture_output=True, text=True, timeout=120)
         self.assertEqual(a.returncode, 0, a.stdout + a.stderr)
         self.bundle(findings=Unattended.WARN, comments=Unattended.COMMENT)
+        (self.ctx / "traps.json").write_text(json.dumps([{"trap": "tz trap", "result": "hit"}]))  # names the bullet the flush adds
         r = self.post(KIT_CTX=str(self.real))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertTrue(self.one_line(r).endswith(" - KB +1"), r.stdout)
+        self.assertTrue(self.one_line(r).endswith(" - KB +1 - last hit +1"), r.stdout)
+        row = self.ledger()[-1]  # the review's record: the kb_flush row (N7)
+        self.assertEqual((row["status"], row["traps_hit"], row["kb_added"], row["event"]), ("kb_flush", 1, 1, "COMMENT"))
         self.assertFalse(self.ctx.exists())
         sa = list((self.root / "self-assessment" / "inbox").glob("*--pr-reviews.md"))
         self.assertEqual(len(sa), 1)
@@ -586,6 +590,8 @@ class RealCtx(PostBase):
         self.assertIn(f"[{REPO}#{PR}](https://example.test/review/501) by alice: COMMENT, 1 inline, 1 WARN", text)
         kb = (self.root / "pr-reviews" / "widgets.md").read_text()
         self.assertIn("## Repo-specific traps\n\n- **tz trap**", kb)
+        import datetime
+        self.assertIn(f"(2026-12-04). [last hit: #{PR}, {datetime.datetime.now(datetime.timezone.utc):%Y-%m-%d}]\n", kb)
         self.assertNotIn("Session log", kb)
 
 

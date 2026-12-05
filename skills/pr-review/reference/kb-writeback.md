@@ -6,15 +6,20 @@ not state. Never store the PR narrative here (the ledger row of the review holds
 `kb_added`) and never anything the repo's own docs already say. A KB file has no session log: no step adds one.
 
 Format: `- **<one-line rule>** — <how to check / why>. Verified on #<pr> (<date>). [last hit: #<pr>, <date>]`
-(the last-hit mark is added by the first hit; a new bullet has none). Two optional tags follow on the same line:
+(the last-hit mark is added by the first hit; a new bullet has none). `post.sh` sets it for a `hit` in `traps.json`
+only when the hit's text contains the bold rule of exactly one bullet: it replaces that bullet's one mark or appends one
+to its first line, and leaves alone a first line it could damage (an unpaired backtick, a fence, a table row, two marks).
+Two optional tags follow on the same line:
 
 - `[paths: <glob>,...]` — the trap applies only to a diff that touches one of the globs. `fetch-context.sh` keeps an
   untagged trap always, and a tagged one only when a glob matches a touched file (its name, or its previous name for a
   rename). `*` is any run of characters but `/`, `**` any run including `/`, `?` one character but `/`; a glob without a
-  `/` (`*.sql`) matches the file name at any depth; `docs/` is `docs/**`. A tag that cannot be read keeps the trap (no
-  closing bracket, an empty list or item, a character outside `A-Za-z0-9_.*?+@~/-`, a leading `/`, a `..` segment, two
-  tags), and so does a PR whose file list is not complete (`coverage.files_complete` is not true). Tag a trap on purpose,
-  when it can only fire in one place; when in doubt leave it untagged.
+  `/` (`*.sql`) matches the file name at any depth; `docs/` is `docs/**`. Matching is case-sensitive, as git paths
+  are, and `*` and `**` also match dotfiles (`*.yml` matches `.github/ci.yml`). A tag that cannot be read keeps the trap
+  (no closing bracket, an empty list or item, a character outside `A-Za-z0-9_.*?+@~/-`, a leading `/`, a `.` or `..`
+  segment, two tags), and so does a PR whose file list is not complete (`coverage.files_complete` is not true). The tag
+  stands outside code: a `[paths:` inside a backtick span is text, not a tag. A bullet inside a code fence, or next to
+  one, is always kept. Tag a trap on purpose, when it can only fire in one place; when in doubt leave it untagged.
 - `[keep]` — the archive rule below never moves this bullet.
 
 The runner proposes these lines in `$CTX/kb.json` (`{"bullets": ["- **<rule>** — …"]}`, one line each, at most 500
@@ -32,9 +37,11 @@ is already in the file (its header). A line that needs more than one line, or an
 - Grep for an existing entry first and extend it rather than duplicate; a trap that fired again gets
   its "seen on" list extended, which is the signal it deserves a repo fix, and its last-hit mark set to this PR and date.
 - If the file passes 30KB, move narrative sections to `.context/archive/pr-reviews-<repo>-log.md`, and also each trap
-  whose last hit is older than the last 25 reviewed PRs of that repo (count the repo's `reviewed` rows in the ledger,
-  newest first; a trap hit in none of them, or last hit before the 25th). Nothing is deleted: the bullet moves, whole, to
-  that archive file. A bullet tagged `[keep]` never moves, and a bullet with no last-hit mark is not judged. A person or
-  the interactive skill step (SKILL.md step 8) applies this rule; the unattended `post.sh` never moves a line.
+  whose last hit is older than the last 25 reviewed PRs of that repo. Count distinct PRs, newest first, over the repo's
+  ledger rows that sent a review: `kb_flush` rows whose `event` does not start with `shadow` (one per PR, however many
+  heads it had). A trap moves when its last-hit PR is not among those 25 and its mark's date is older than the 25th.
+  Nothing is deleted: the bullet moves, whole, to that archive file. A bullet tagged `[keep]` never moves. A bullet with
+  no mark is not moved on that pass: the pass stamps it `[last hit: #0, <date of the pass>]`, so it is judged 25 reviews
+  later. This archive move is a step a person runs (SKILL.md step 8, interactive), never `post.sh` or any unattended path.
 - Source every fact from `$CTX/triage.json` (`evidence`) and the walk decisions — the main session
   does not re-read the diff; a fact that needs re-verification goes to a one-question child.

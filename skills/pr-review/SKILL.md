@@ -67,14 +67,16 @@ Same loop as 5 over `$CTX/replies.draft.json` (the runner's thread drafts), deci
 
 ## 8. Flush — the review is not done until the KB grew *(main session)*
 
-`post.sh` writes items 1–3 after a post, through `ctx_adapter.py ctx` (KB lines from `$CTX/kb.json`, the ledger row with
-the review's counts, the self-assessment line); it prints what it could not write (exit 12), and those lines are written by hand as below.
+After a post (or a shadow decision) `post.sh` writes, through `ctx_adapter.py ctx`, the KB bullets of `$CTX/kb.json` and
+the last-hit marks of item 1, item 2's ledger row (through `ledger-append.sh`) and item 3's line; it never archives. It
+prints what it could not write (exit 12), and those lines are written by hand as below.
 
 1. **KB write-back** via `ctx_str_replace` / `ctx_insert` to `.context/pr-reviews/<repo>.md` (create with
    `make -C $BATON/context-db new TYPE=pr-review DOMAIN=pr-reviews SLUG=<repo> TITLE="<org>/<repo> — PR review
    knowledge"`), from `triage.json` `evidence` + the walk decisions. For each trap in `$CTX/traps.json` whose result is
-   `hit`, set its last hit mark (`[last hit: #<pr>, <date>]`) to this PR and date. Bullet format, `[paths:]` and `[keep]`
-   tags, dedupe, the 30KB archive move: `reference/kb-writeback.md`.
+   `hit`, set its last hit mark (`[last hit: #<pr>, <date>]`) to this PR and date: `post.sh` does it when the hit names
+   exactly one bullet by its bold rule, and its line counts the hits it left unmarked. Bullet format, `[paths:]` and
+   `[keep]` tags, dedupe, the 30KB archive move (a step a person runs): `reference/kb-writeback.md`.
 2. The review's record is one ledger row, `status: kb_flush`, with `traps_hit` and `kb_added` (`post.sh` appends it
    through `ledger-append.sh`); the KB file gets no per-PR line.
 3. One evidence-linked bullet in `.context/self-assessment/inbox/YYYY-Wnn--pr-reviews.md` (PR link, author,

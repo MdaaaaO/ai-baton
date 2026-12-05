@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # post.sh CTX [--interactive [--confirm DIGEST]] [--list-waits "S1 S2 S3"]
-# Turns one runner bundle (CTX, the dir fetch-context.sh printed) into one posted review, then writes the KB bullets, the ledger's
-# kb_flush row (traps_hit, kb_added) and the self-assessment line, and removes the bundle. The policy of the unattended path lives here, not in prose:
+# Turns one runner bundle (CTX, the dir fetch-context.sh printed) into one posted review, then writes the KB bullets, the last-hit
+# marks of the traps traps.json names as hit, the ledger's kb_flush row (traps_hit, kb_added: the bullets that landed) and the
+# self-assessment line, and removes the bundle. It never moves or deletes a KB line. The policy of the unattended path lives here, not in prose:
 # reference/runner.md § `--unattended` points at this header. Every post goes through submit-review.sh (its header is the
 # one home of the clean-sheet definition, the lint, the anchor and shape checks and its exit codes); nothing here loosens
 # what it refuses, and every decision below rests on a file this script read itself. A case it cannot read refuses.
@@ -18,7 +19,7 @@
 #   9 submit-review.sh's 9: posted, ledger write failed - stop every unattended post this tick; append the printed row
 #   10 submit-review.sh's 10: a GitHub read failed, or a transient POST refusal - nothing posted; a later tick tries again
 #   11 submit-review.sh's 11: uncertain and its row not written - stop every unattended post; check GitHub first
-#   12 the flush did not complete: the line says "the review is on GitHub" (posted) or "nothing was sent" (shadow) - bundle kept; write the printed lines through the ctx tools, never post again
+#   12 the flush did not complete: the line says "the review is on GitHub" (posted) or "nothing was sent" (shadow) - bundle kept; write the printed KB, mark and self-assessment lines through the ctx tools and append a printed ledger row with ledger-append.sh, never post again (kb_added counts only the bullets that landed: a bullet written by hand afterwards is not in it)
 #   13 nothing posted, and the held or shadow_comment row was not written (ledger-append.sh refused it) - the row is printed; append it once the ledger is writable
 #   14 refused before any post: auto_comment.mode off, an unreadable ledger, a head the ledger already decided, or post_failed rows that block it - nothing posted
 #   15 submit-review.sh ended with a code its table does not list (a crash) - unknown whether it posted; stop, read post.log, check GitHub
@@ -173,9 +174,9 @@ ins_under(){ # ins_under FILE HEADING-LINE TEXT: TEXT goes under the heading, a 
   case $nxt in '#'*) t="$t"$'\n';; esac
   ctxw insert "$f" "$t" --line "$ln"
 }
-unwritten=()
+unwritten=(); marks_note=""
 flush(){ # flush EVENT N-INLINE LINK -> sets kb_added; unwritten[] holds what did not land
-  local ev=$1 n=$2 link=$3 name doc f ln b rule hits author week sdoc sf line row
+  local ev=$1 n=$2 link=$3 name doc f ln b rule hits author week sdoc sf line row marks e old new
   name=${repo#*/}; doc="pr-reviews/$name"; f="$CONTEXT/$doc.md"; kb_added=0
   if [ ! -f "$f" ]; then
     make -s -C "$KIT/context-db" new TYPE=pr-review DOMAIN=pr-reviews SLUG="$name" TITLE="$repo — PR review knowledge" >>"$ctx/post.log" 2>&1 \
@@ -188,13 +189,80 @@ flush(){ # flush EVENT N-INLINE LINK -> sets kb_added; unwritten[] holds what di
     ln=$( [ -f "$f" ] && grep -niE '^#{2,3} .*traps' "$f" | head -1 | cut -d: -f1)
     if [ -n "$ln" ] && ins_under "$f" "$ln" "$b"; then kb_added=$((kb_added + 1)); else unwritten+=("KB $doc.md under its traps heading: $b"); fi
   done < <(jq -r '.[]' <<<"$kb_bullets")
+  # the last-hit mark (archive rule, kb-writeback.md): a `hit` in traps.json marks the KB bullet its text names by its bold rule, only when it names
+  # exactly ONE bullet; no match or several -> no mark, counted as not marked. The edit replaces the one existing
+  # `[last hit: #<pr>, <date>]` of that bullet's first line, or appends one to it; a first line it could damage (an unpaired
+  # backtick, a fence, a table row, a trailing backslash, two marks, a line not unique in the file) is left alone and counted.
+  # A mark already naming this PR and date is not written again (a second flush changes nothing). Nothing is moved or
+  # deleted here: the archive rule is a step a person runs (reference/kb-writeback.md).
+  marked=0; unmarked=0
+  if [ -f "$f" ] && marks=$(python3 -I -c '
+import json, re, sys
+kbp, tp, pr, day = sys.argv[1:5]
+text = open(kbp, encoding="utf-8").read()
+try:
+    traps = json.load(open(tp, encoding="utf-8"))
+    hits = [t.get("trap") for t in traps if isinstance(t, dict) and t.get("result") == "hit"] if isinstance(traps, list) else []
+except Exception:
+    hits = []
+FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+MARK = re.compile(r"\[last hit: #\d+, \d{4}-\d\d-\d\d\]")
+bullets, opened = [], None  # (bold rule, first line) of each top-level bullet outside a fence
+for ln in text.split("\n"):
+    m = FENCE.match(ln)
+    if opened is not None:
+        if m and m.group(1)[0] == opened[0] and len(m.group(1)) >= len(opened):
+            opened = None
+        continue
+    if m:
+        opened = m.group(1); continue
+    b = re.match(r"- \*\*([^*]+)\*\*", ln)
+    if b and b.group(1).strip():
+        bullets.append((b.group(1).strip(), ln))
+targets, unmarked = [], 0
+for h in hits:
+    named = {ln for rule, ln in bullets if isinstance(h, str) and rule in h}
+    if len(named) == 1:
+        ln = named.pop()
+        if ln not in targets:
+            targets.append(ln)
+    else:
+        unmarked += 1
+edits, mark = [], "[last hit: #%s, %s]" % (pr, day)
+for ln in targets:
+    marks = MARK.findall(ln)
+    if (ln.count("`") % 2 or "```" in ln or "~~~" in ln or ln.count("|") >= 2 or ln.rstrip().endswith("\\")
+            or len(marks) > 1 or text.count(ln) != 1):
+        unmarked += 1; continue
+    if marks:
+        new = ln.replace(marks[0], mark)
+    else:
+        body = ln.rstrip()
+        new = body + " " + mark + ln[len(body):]
+    edits.append([ln, new])
+print(json.dumps({"edits": edits, "unmarked": unmarked}))
+' "$f" "$ctx/traps.json" "$pr" "$(date -u +%F)" 2>>"$ctx/post.log"); then
+    unmarked=$(jq '.unmarked' <<<"$marks")
+    while IFS= read -r e; do
+      old=$(jq -r '.[0]' <<<"$e"); new=$(jq -r '.[1]' <<<"$e")
+      if [ "$old" = "$new" ]; then marked=$((marked + 1))
+      elif ctxw str_replace "$f" --old "$old" --new "$new"; then marked=$((marked + 1))
+      else unwritten+=("last-hit mark in $doc.md: the line '$old' becomes '$new'"); fi
+    done < <(jq -c '.edits[]' <<<"$marks")
+  else unmarked=$(jq '[.[]? | select(.result == "hit")] | length' "$ctx/traps.json" 2>/dev/null) || unmarked=0; fi
   # the review's own record goes to the ledger, never into the KB file (#788): one `kb_flush` row with the two counts. A traps.json
-  # that cannot be read leaves traps_hit out (unknown), never 0
+  # that cannot be read leaves traps_hit out (unknown), never 0. The row is written only after this run's posted or shadow row on
+  # the same head: submit-review.sh's ledger_clean_pending reads "the last row on this head", so a new path that flushes without
+  # posting first must keep kb_flush rows out of that read (select(.status != "kb_flush")) before it lands
   hits=$(jq -e '[.[]? | select(.result == "hit")] | length' "$ctx/traps.json" 2>/dev/null) || hits=""
   author=$(jq -r '.pr_meta.author // "?"' "$ctx/manifest.json")
   row=$(jq -nc --arg r "$repo" --argjson p "$pr" --arg h "$head" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg ev "$ev" --argjson n "$n" --arg hits "$hits" --argjson kb "$kb_added" \
     '{repo:$r, pr:$p, head:$h, status:"kb_flush", ts:$ts, event:$ev, comments:$n, kb_added:$kb} + (if $hits == "" then {} else {traps_hit: ($hits|tonumber)} end)')
   printf '%s\n' "$row" | bash "$APPEND" "${PR_REVIEW_HOME:-$CONTEXT/state/pr-review}/ledger.jsonl" >>"$ctx/post.log" 2>&1 || unwritten+=("ledger row (ledger-append.sh refused it; append it once the ledger is writable): $row")
+  marks_note=""
+  if [ "${hits:-0}" != 0 ] || [ "$unmarked" != 0 ]; then
+    marks_note=" - last hit +$marked"; [ "$unmarked" = 0 ] || marks_note+=", $unmarked hit(s) not marked (no single bullet named, or its line left alone)"
+  fi
   week=$(date -u +%G-W%V); sdoc="self-assessment/inbox/$week--pr-reviews"; sf="$CONTEXT/$sdoc.md"
   line="- $(date -u +%F) — [$repo#$pr]($link) by $author: $ev, $n inline, $(jq -r '[group_by(.sev)[] | "\(length) \(.[0].sev)"] | join(", ") | if . == "" then "no findings" else . end' "$ctx/triage.json")"
   if [ ! -f "$sf" ]; then
@@ -220,9 +288,9 @@ remove_bundle(){ # the bundle's own members, then the directory when nothing els
 finish(){ # finish SUMMARY-LINE POSTED(1|0): the flush result, then the bundle goes (only when everything landed)
   if [ ${#unwritten[@]} -gt 0 ]; then
     local what="the review is on GitHub, never post it again"; [ "$2" = 1 ] || what="nothing was sent to GitHub"
-    say "$1 - KB +$kb_added - flush incomplete ($what), bundle kept, still to write: $(printf '%s | ' ${unwritten[@]+"${unwritten[@]}"} | sed 's/ | $//')"; leave 12
+    say "$1 - KB +$kb_added$marks_note - flush incomplete ($what), bundle kept, still to write: $(printf '%s | ' ${unwritten[@]+"${unwritten[@]}"} | sed 's/ | $//')"; leave 12
   fi
-  say "$1 - KB +$kb_added$(remove_bundle)"
+  say "$1 - KB +$kb_added$marks_note$(remove_bundle)"
   leave 0
 }
 posted_link(){ # the review URL submit printed, else the PR's

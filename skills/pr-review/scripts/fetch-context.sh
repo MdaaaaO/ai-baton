@@ -114,7 +114,8 @@ head=$(jq -r .head.sha "$out/pr.json"); base=$(jq -r .base.sha "$out/pr.json"); 
 # approve_on_clean gate (submit-review.sh) can never read an old clean sheet as this head's
 if [ "$prev_head" != "$head" ]; then
   # post.log is NOT in the list: it is the record post.sh's exit 15 sends a person to read (post.sh header); a head move appends one separator line to it
-  HEADFILES="request.draft.json walk.json kb.json request.json request.json.tmp"
+  # trivial.json and auto.json are the auto-runner's (agents/auto-runner.md), written again after every fetch: no reader needs them across a head move
+  HEADFILES="request.draft.json walk.json kb.json request.json request.json.tmp trivial.json auto.json"
   stale=$(cd "$out" && ls triage.json sheet.json traps.json ff.json impact.json $HEADFILES 2>/dev/null | tr '\n' ' ')
   # the bundle belongs to a head too: a bundle.json is the mark of a COMPLETE bundle, so it goes first
   rm -f "$out/bundle.json" "$out/bundle.json.tmp"; rm -rf "$out/head" "$out/base" "$out/diffs" "$out/repo-rules"
@@ -407,7 +408,7 @@ if [ "$bundle" = 1 ]; then
   # substring (index(), never a regex): a word taken from a filename may carry parentheses,
   # brackets or other regex metacharacters, and building a live pattern from it used to break the match (or the
   # whole awk program) silently — a fixed-string search cannot mis-parse.
-  kb="$CTX/pr-reviews/$r.md"; : > "$out/kb-traps.md"; traps_note=""
+  kb="$CTX/pr-reviews/$r.md"; : > "$out/kb-traps.md"; traps_note=""; paths_dropped=0; traps_filter="skipped (no KB for this repo)"
   if [ -f "$kb" ]; then
     words=$(jq -r '[.[] | .filename | split("/")[] | split(".")[0] | select(length>3)] | unique | .[]' "$out/files.json" | tr '\n' '|' | sed 's/|$//')
     awk -v words="$words" 'BEGIN{n = split(words, arr, "|"); keep = 0; lvl = 0; found = 0}
@@ -431,10 +432,15 @@ if [ "$bundle" = 1 ]; then
     fi
     # path-scoped traps (#788): a bullet tagged `[paths: a/**, *.sql]` stays only when one of its globs matches a touched path
     # (the file's name or, for a rename, its previous name). Every other case keeps the bullet: no tag, a tag that cannot be read
-    # (no closing bracket, an empty list or item, a glob character outside A-Za-z0-9_.*?+@~/-, a leading slash, a `..` segment, two tags),
-    # a file list that is not complete (coverage.files_complete is not true), an unreadable files.json, a filter that failed. A KB with
-    # no `[paths:` text at all is never touched, so its kb-traps.md is byte-identical to what it was before the tag existed.
-    paths_dropped=0
+    # (no closing bracket, an empty list or item, a glob character outside A-Za-z0-9_.*?+@~/-, a leading slash, a `.` or `..`
+    # segment, two tags, a tag inside a backtick span), a bullet inside a code fence or whose block holds or is followed by a fence
+    # line (dropping it could unbalance the fence), a file list that is not complete (coverage.files_complete is not true), an
+    # unreadable files.json, a filter that failed. Fence lines are never dropped, so the output's fences stay as balanced as the
+    # input's. A KB with no `[paths:` text at all is never touched: its kb-traps.md is byte-identical to what it was before the tag.
+    # The outcome goes to manifest.json `traps` ({filter: "applied" | "skipped (<why>)", dropped: n}) and one summary line.
+    paths_dropped=0; traps_filter="skipped (no traps heading: the whole KB is passed)"
+    [ "$awk_rc" -eq 0 ] || [ "$awk_rc" -eq 3 ] || traps_filter="skipped (the traps sections could not be read)"
+    if [ "$awk_rc" -eq 0 ]; then traps_filter="skipped (no [paths:] tag in the KB)"; fi
     if [ "$awk_rc" -eq 0 ] && grep -qi '\[paths:' "$out/kb-traps.md"; then
       files_complete=$(jq -r '.coverage.files_complete' "$out/manifest.json" 2>/dev/null)
       if pd=$(python3 -I -c '
@@ -442,9 +448,8 @@ import json, re, sys
 kbp, fp, complete = sys.argv[1], sys.argv[2], sys.argv[3]
 SAFE = re.compile(r"[A-Za-z0-9_.*?+@~/-]+")
 TAG = re.compile(r"\[paths:([^\]]*)\]", re.I)
+FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 def rx(g):
-    if g.startswith("./"):
-        g = g[2:]
     if g.endswith("/"):
         g += "**"
     pre = "" if "/" in g else "(?:.*/)?"
@@ -461,35 +466,70 @@ def rx(g):
         else:
             out += re.escape(g[i]); i += 1
     return re.compile(pre + out)
-def globs(line):
-    """The compiled globs of a well-formed tag on this bullet line; None when there is no tag or it cannot be read (keep the bullet)."""
-    tags = TAG.findall(line)
-    if len(tags) != 1 or len(re.findall(r"\[paths:", line, re.I)) != 1:
+def readable(x):
+    if x.startswith("./"):
+        x = x[2:]
+    segs = x.split("/")
+    if x.endswith("/"):
+        segs = segs[:-1]
+    if not x or not SAFE.fullmatch(x) or x.startswith("/") or "***" in x or any(s in ("", ".", "..") for s in segs):
         return None
-    items = [x.strip() for x in tags[0].split(",")]
-    if not items or any(not x or not SAFE.fullmatch(x) or x.startswith("/") or ".." in x.split("/") or "***" in x for x in items):
+    return x
+def globs(line):
+    """The compiled globs of a well-formed tag on this bullet line; None when there is no tag or it cannot be read (keep the bullet).
+    A `[paths:` inside a backtick span is text about the tag, not a tag; a line whose backticks do not pair is not judged."""
+    if line.count("`") % 2:
+        return None
+    bare = re.sub(r"`+[^`]*`+", "", line)
+    tags = TAG.findall(bare)
+    if len(tags) != 1 or len(re.findall(r"\[paths:", bare, re.I)) != 1:
+        return None
+    items = [readable(x.strip()) for x in tags[0].split(",")]
+    if not items or any(x is None for x in items):
         return None
     return [rx(x) for x in items]
-files = set()
+files, why = set(), ""
 try:
-    for e in json.load(open(fp, encoding="utf-8")):
+    with open(fp, encoding="utf-8") as fh:
+        listed = json.load(fh)
+    for e in listed:
         for k in ("filename", "previous_filename"):
             v = e.get(k)
             if isinstance(v, str) and v:
                 files.add(v)
-    judge = complete == "true" and bool(files)
+    if complete != "true":
+        why = "the file list is not complete"
+    elif not files:
+        why = "no touched file is listed"
 except Exception:
-    judge = False
+    why = "files.json cannot be read"
 with open(kbp, encoding="utf-8", errors="surrogateescape", newline="") as f:
     lines = f.read().splitlines(True)
-out, i, dropped, n = [], 0, 0, len(lines)
+def fence(ln):
+    m = FENCE.match(ln)
+    return m.group(1) if m else None
+out, i, dropped, n, opened = [], 0, 0, len(lines), None
 while i < n:
     ln = lines[i]
+    if opened is not None:  # inside a fence: copied as is, and a bullet here is never judged
+        fv = fence(ln)
+        if fv and fv[0] == opened[0] and len(fv) >= len(opened) and not ln.strip()[len(fv):].strip():
+            opened = None
+        out.append(ln); i += 1
+        continue
+    fv = fence(ln)
+    if fv:
+        opened = fv; out.append(ln); i += 1
+        continue
     if ln.startswith("- "):
         j = i + 1
-        while j < n and lines[j].strip() and not lines[j].startswith(("- ", "#")):
+        while j < n and lines[j].strip() and not lines[j].startswith(("- ", "#")) and not fence(lines[j]):
             j += 1
-        g = globs(ln) if judge else None
+        k = j
+        while k < n and not lines[k].strip():
+            k += 1
+        near_fence = k < n and fence(lines[k]) is not None  # a fence right after the bullet may belong to it: keep, unjudged
+        g = globs(ln) if not why and not near_fence else None
         if g is not None and not any(r.fullmatch(x) for r in g for x in files):
             dropped += 1
         else:
@@ -500,10 +540,18 @@ while i < n:
 if dropped:
     with open(kbp + ".tmp", "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
         f.write("".join(out))
-print(dropped)
-' "$out/kb-traps.md" "$out/files.json" "$files_complete" 2>>"$ERR") && [ "${pd:-0}" -ge 0 ] 2>/dev/null; then
-        if [ "${pd:-0}" -gt 0 ] && mv "$out/kb-traps.md.tmp" "$out/kb-traps.md"; then paths_dropped=$pd; fi
-      else rm -f "$out/kb-traps.md.tmp"; echo "kb-traps path filter failed: every tagged trap kept" >> "$ERR"; fi
+print("skipped (%s)" % why if why else "applied %d" % dropped)
+' "$out/kb-traps.md" "$out/files.json" "$files_complete" 2>>"$ERR"); then
+        case $pd in
+          "applied "[0-9]*) n_pd=${pd#applied }
+            if [ "$n_pd" -gt 0 ] 2>/dev/null; then
+              if mv "$out/kb-traps.md.tmp" "$out/kb-traps.md"; then paths_dropped=$n_pd; traps_filter=applied
+              else rm -f "$out/kb-traps.md.tmp"; traps_filter="skipped (the filtered file could not be written: every trap kept)"; fi
+            else traps_filter=applied; fi ;;
+          "skipped ("*) traps_filter=$pd ;;
+          *) rm -f "$out/kb-traps.md.tmp"; traps_filter="skipped (the filter failed: every trap kept)"; echo "kb-traps path filter printed '$pd': every tagged trap kept" >> "$ERR" ;;
+        esac
+      else rm -f "$out/kb-traps.md.tmp"; traps_filter="skipped (the filter failed: every trap kept)"; echo "kb-traps path filter failed: every tagged trap kept" >> "$ERR"; fi
     fi
     if [ "$awk_rc" -eq 3 ]; then
       traps_note="TRAPS: no traps section, whole KB passed"
@@ -514,6 +562,8 @@ print(dropped)
       echo "" >> "$out/kb-traps.md"; echo "<!-- source: .context/pr-reviews/$r.md — sections: traps headings + headings matching touched paths$pd_note -->" >> "$out/kb-traps.md"
     fi
   fi
+  jq -c --arg f "$traps_filter" --argjson d "$paths_dropped" '.traps = {filter: $f, dropped: $d}' "$out/manifest.json" > "$out/manifest.json.tmp" \
+    && mv "$out/manifest.json.tmp" "$out/manifest.json" || { rm -f "$out/manifest.json.tmp"; fail "the traps record could not be written to manifest.json"; }
   jq -n --slurpfile m "$out/manifest.json" --slurpfile f "$out/files.json" --slurpfile t "$out/threads.json" --slurpfile c "$out/checks.json" --slurpfile s "$out/status.json" \
      --slurpfile np <(jq -c '[.[].path]' <<<"$NOPATCH") --argjson bh "$bundled_head" --argjson bb "$bundled_base" --argjson sk "$skipped" --arg kb "$out/kb-traps.md" --arg skd "$out/skipped.tsv" \
      '{manifest: $m[0],
@@ -521,7 +571,7 @@ print(dropped)
        unresolved_threads: [$t[0][] | select(.is_resolved|not) | {id, path, line, root_author, last_author, mine, n_comments, last_comment: (.comments[-1] | {author, body: .body[:600], url})}],
        checks: $c[0], status: $s[0],
        coverage: $m[0].coverage,
-       bundle: {head_files: $bh, base_files: $bb, skipped: $sk, skipped_detail: $skd, kb_traps: $kb, note: "the review reads this dir: for a touched file listed in skipped.tsv (a repo-rules/ row is a rule file, never a touched one), diffs/<path>.patch is the evidence and one bounded live read is allowed (agents/review-runner.md § Contract); a file with diff null or listed in coverage.unreadable has no patch here: it is not reviewed until read, never assumed clean"}}' > "$out/bundle.json.tmp" 2>>"$ERR" && mv "$out/bundle.json.tmp" "$out/bundle.json" || fail "bundle.json build failed (see $ERR)"
+       bundle: {head_files: $bh, base_files: $bb, skipped: $sk, skipped_detail: $skd, kb_traps: $kb, traps: $m[0].traps, note: "the review reads this dir: for a touched file listed in skipped.tsv (a repo-rules/ row is a rule file, never a touched one), diffs/<path>.patch is the evidence and one bounded live read is allowed (agents/review-runner.md § Contract); a file with diff null or listed in coverage.unreadable has no patch here: it is not reviewed until read, never assumed clean"}}' > "$out/bundle.json.tmp" 2>>"$ERR" && mv "$out/bundle.json.tmp" "$out/bundle.json" || fail "bundle.json build failed (see $ERR)"
   BUNDLE_DONE=1
 fi
 
@@ -536,6 +586,8 @@ if [ "$bundle" = 1 ]; then
   echo "bundle: $bundled_head files at head · $bundled_base at base · $skip_summary · diffs/ kb-traps.md bundle.json skipped.tsv"
   jq -r '.coverage | "coverage: \(.files_listed) of \(.changed_files // "?") changed files listed" + (if .files_complete then "" else " — INCOMPLETE: files_complete=false, \(.unlisted) not listed" end) + " · unreadable: \(.unreadable|length)" + (if (.unreadable|length)>0 then " (\([.unreadable[:3][].path]|join(", "))\(if (.unreadable|length)>3 then ", …" else "" end))" else "" end)' "$out/manifest.json"
   [ -n "${traps_note:-}" ] && echo "$traps_note"
+  if [ "$traps_filter" = applied ]; then echo "traps: [paths:] filter applied · $paths_dropped trap(s) left out (kb-traps.md, manifest.json traps)"
+  else echo "traps: [paths:] filter $traps_filter · every trap kept"; fi
 fi
 [ -s "$ERR" ] && echo "errors: $(wc -l < "$ERR") lines in $ERR"
 exit 0
