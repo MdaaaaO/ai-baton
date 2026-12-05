@@ -83,7 +83,7 @@ entries before touching a shared epic, PR or worktree.
    ```
 4. **Re-arm the PR watches.** `Monitor`s die with the session that armed them. For **every open PR you now own** (re-arm `author` rows only; the `review/watch claims` block is not yours)
    (the predecessor's `sessions/<name>/prs.tsv` (`sessions/archive/<name>/prs.tsv` once swept; the prose
-   `## Open PRs` of `sessions/<name>.md` only where no tsv exists) - the context doc's *What was built* / *Remaining work*, or `gh pr list --author @me`;
+   `## Open PRs` of `sessions/<name>.md` where no tsv exists or it holds claim rows only) - the context doc's *What was built* / *Remaining work*, or `gh pr list --author @me`;
    a predecessor with neither a `prs.tsv` nor an `## Open PRs` heading means unknown, not "none" — check `gh`), verify the
    head with `gh api repos/<o>/<r>/pulls/<n> --jq .head.sha` and arm **one** multi-PR `pr-watch` Monitor per repo
    covering all of them (`PR_WATCH_WORKTREE=<checkout> bash …/pr-watch.sh <o>/<r> <n> <head> [<n> <head> …]`,

@@ -51,6 +51,17 @@ class Writer(unittest.TestCase):
             rows = [ln.split("\t") for ln in tsv.read_text().splitlines()[1:]]
             self.assertEqual(sorted((c[0], c[1], c[5]) for c in rows), [("acme/gadgets", "3", "watch"), ("acme/widgets", "12", "author")])
 
+    def test_register_says_when_the_existing_row_was_kept(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / ".context"
+            d = root / "sessions" / "lane-w"; d.mkdir(parents=True)
+            d.joinpath("prs.tsv").write_text("repo\tpr\thead7\tstate\tticket\n" + FIVE + "\n")
+            r = self.register(root, "--claim", "acme/widgets#5:review,acme/widgets#9:review")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("claims acme/widgets#9:review written", r.stdout)
+            self.assertIn("claims acme/widgets#5 not written: the existing row (no role) was kept", r.stdout)
+            self.assertNotIn("#5:review written", r.stdout)
+
     def test_a_bad_claim_exits_non_zero_and_writes_nothing(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t) / ".context"
@@ -89,6 +100,15 @@ class WriterRules(unittest.TestCase):
         session.write_claims("lane-w", session.parse_claims("acme/widgets#7:none,acme/widgets#5:none"))
         self.assertEqual(self.tsv.read_text().splitlines()[1:], [FIVE + "\t"])   # released; the own row stays
 
+    def test_a_bare_repo_row_and_an_owner_repo_claim_are_one_pr(self):
+        self.tsv.write_text("repo\tpr\thead7\tstate\tticket\n" + "widgets\t5\tabc1234\topen\tK-1\n")
+        err = io.StringIO()
+        with unittest.mock.patch.object(session.profile, "get", return_value="acme"), contextlib.redirect_stderr(err):
+            skipped = session.write_claims("lane-w", session.parse_claims("acme/widgets#5:review"))
+        self.assertEqual(skipped, {("acme/widgets", 5)})
+        self.assertNotIn("review", self.tsv.read_text())
+        self.assertIn("claim skipped", err.getvalue())
+
 
 class Readers(unittest.TestCase):
     """DW-5: session.py, mission.py, gen_sessions.py, swarm.py and cost_report.py against a six-column file."""
@@ -111,6 +131,32 @@ class Readers(unittest.TestCase):
         self.assertIn(FIVE, own)
         self.assertNotIn(SIX, own)
         self.assertIn(SIX, claims)
+
+    def test_a_claim_only_file_falls_back_to_the_prose_open_prs(self):
+        (self.sess / "lane-p").mkdir()
+        (self.sess / "lane-p" / "prs.tsv").write_text("repo\tpr\thead7\tstate\tticket\trole\n" + SIX + "\n")
+        self.sess.joinpath("lane-p.md").write_text("---\nsession: lane-p\nstatus: active\n---\n\n# Session\n\n## Open PRs\n\n- acme/widgets#40 draft\n")
+        with unittest.mock.patch.object(session, "SESS_DIR", str(self.sess)):
+            out = session._predecessor_open_prs("lane-p")
+        own, _, claims = out.partition("review/watch claims")
+        self.assertIn("acme/widgets#40", own)
+        self.assertNotIn("(prs.tsv)", own)
+        self.assertNotIn(SIX, own)
+        self.assertIn(SIX, claims)
+        rows = mission.session_open_prs(self.sess / "lane-p.md", "## Open PRs\n\n- acme/widgets#40 draft\n")
+        self.assertEqual([(r["number"], r.get("claim")) for r in rows], [(40, None), (12, "review")])
+        # a file with an authored row, and a header-only file, are unchanged: the table speaks, the prose is not read
+        (self.sess / "lane-p" / "prs.tsv").write_text("repo\tpr\thead7\tstate\tticket\trole\n" + SIX + "\n" + FIVE + "\n")
+        with unittest.mock.patch.object(session, "SESS_DIR", str(self.sess)):
+            self.assertIn("(prs.tsv)\n" + FIVE, session._predecessor_open_prs("lane-p"))
+        self.assertEqual([r["number"] for r in mission.session_open_prs(self.sess / "lane-p.md", "## Open PRs\n\n- #40\n")], [12, 5])
+        (self.sess / "lane-p" / "prs.tsv").write_text("repo\tpr\thead7\tstate\tticket\n")
+        with unittest.mock.patch.object(session, "SESS_DIR", str(self.sess)):
+            self.assertIn("(prs.tsv)\nnone", session._predecessor_open_prs("lane-p"))
+        self.assertEqual(mission.session_open_prs(self.sess / "lane-p.md", "## Open PRs\n\n- #40\n"), [])
+        (self.sess / "lane-p" / "prs.tsv").write_text("repo\tpr\thead7\tstate\tticket\n" + FIVE + "\n")   # old five-column file
+        with unittest.mock.patch.object(session, "SESS_DIR", str(self.sess)):
+            self.assertIn("(prs.tsv)\n" + FIVE, session._predecessor_open_prs("lane-p"))
 
     def test_mission_py_reads_both_widths(self):
         rows = mission.prs_tsv_entries(self.sess / "lane-r.md")

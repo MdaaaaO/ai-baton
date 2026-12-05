@@ -496,18 +496,18 @@ def _predecessor_open_prs(name: str) -> str:
     path = live if os.path.exists(live) else (os.path.join(SESS_DIR, "archive", cands[-1][1]) if cands else "")
     head = f"predecessor {name} open PRs:"
     tsv = _prs_tsv_rows(name)
-    if tsv is not None:  # the machine-readable table `swarm.py render` keeps; the prose list is the fallback
-        # only rows the predecessor authored (no role, or `author`) are PRs to re-arm; `review`/`watch` claims (#784) are
-        # listed apart and never watched: pr-watch would act unattended (update-branch) on a PR this lane does not own
-        own = [ln for ln in tsv if _row_role(ln) == "author"]
-        other = [ln for ln in tsv if _row_role(ln) != "author"]
-        out = head + " (prs.tsv)\n" + ("\n".join(own) or "none")
-        if other:
-            out += (f"\npredecessor {name} review/watch claims (not yours to watch or re-arm; re-claim with "
-                    f"CLAIM=<owner/repo#n>:review if you take the review over):\n" + "\n".join(other))
-        return out
+    own = [ln for ln in tsv or [] if _row_role(ln) == "author"]
+    other = [ln for ln in tsv or [] if _row_role(ln) != "author"]
+    note = ""
+    if other:  # `review`/`watch` claims (#784) are never watched: pr-watch would act unattended (update-branch) on a PR this lane does not own
+        note = (f"\npredecessor {name} review/watch claims (not yours to watch or re-arm; re-claim with "
+                f"CLAIM=<owner/repo#n>:review if you take the review over):\n" + "\n".join(other))
+    # the machine-readable table `swarm.py render` keeps; the prose list is the fallback, also when the file holds only claim
+    # rows (a `CLAIM=` made the file of a prose-only lane: it says nothing of the PRs that lane authored)
+    if tsv is not None and (own or not other):
+        return head + " (prs.tsv)\n" + ("\n".join(own) or "none") + note
     if not path:
-        return f"{head}\nunknown (no session file for {name} — check `gh pr list --author @me`)"
+        return f"{head}\nunknown (no session file for {name} — check `gh pr list --author @me`)" + note
     _, body = read_doc(path)
     lines = (body or "").rstrip("\n").split("\n")
     for i, ln in enumerate(lines):
@@ -517,8 +517,8 @@ def _predecessor_open_prs(name: str) -> str:
                 if nxt.startswith("## "):
                     break
                 sec.append(nxt.rstrip())
-            return head + "\n" + ("\n".join(x for x in sec if x.strip()) or "none")
-    return f"{head}\nunknown (no {OPEN_PRS_HEADING} heading — check `gh pr list --author @me`)"
+            return head + "\n" + ("\n".join(x for x in sec if x.strip()) or "none") + note
+    return f"{head}\nunknown (no {OPEN_PRS_HEADING} heading — check `gh pr list --author @me`)" + note
 
 
 def _row_role(line: str) -> str:
@@ -767,13 +767,14 @@ def parse_claims(spec: str) -> list:
     return out
 
 
-def write_claims(name: str, claims: list) -> None:
+def write_claims(name: str, claims: list) -> set:
     """Upsert one six-column row per claim into `sessions/<name>/prs.tsv` (`repo pr head7 state ticket role`); role `none`
     removes that PR's claim row. Only a claim row (a non-empty `role` column) is ever replaced or removed: a row
     `swarm.py render` or a hand refresh wrote (no role, the session's own PR) is kept as it is and the claim on that PR is
     skipped with a note. A five-column header (and its rows, padded with an empty `role`) gains the sixth column, so the
     header and the rows agree. `swarm.py render` rewrites the whole file from its ledger, so a claim row lives until the
-    next render (a claim lost that way reads as no claim)."""
+    next render (a claim lost that way reads as no claim). Returns the `(repo, n)` of the claims it skipped.
+    Rows match by the reader's normalised name (`owner/repo`, lower-cased; a bare repo takes `github.org`)."""
     f = os.path.join(SESS_DIR, name, "prs.tsv")
     try:
         with open(f, encoding="utf-8") as fh:
@@ -787,22 +788,29 @@ def write_claims(name: str, claims: list) -> None:
     if not lines:
         lines = [PRS_TSV_HEADER]
 
+    import session_claims  # the reader's rule: a bare repo name takes `github.org`, names compare lower-cased
+    org = str(profile.get("github.org") or "").strip()
+
     def key(ln):
         c = ln.split("\t")
-        return (c[0].strip().lower(), int(c[1])) if len(c) >= 2 and c[1].strip().isdigit() else None
+        if len(c) < 2 or not c[1].strip().isdigit():
+            return None
+        return (session_claims.norm_repo(c[0], org) or c[0].strip().lower(), int(c[1]))
 
     fixed = {key(ln) for ln in lines if key(ln) and not ln.startswith("repo\t") and not (len(ln.split("\t")) >= 6 and ln.split("\t")[5].strip())}
-    todo = []
+    todo, skipped = [], set()
     for r, n, role in claims:
         if (r, n) in fixed:
             print(f"session: {r}#{n} is already a row of sessions/{name}/prs.tsv (not a claim row); kept as it is, claim skipped",
                   file=sys.stderr)
+            skipped.add((r, n))
             continue
         todo.append((r, n, role))
     mine = {(r, n) for r, n, _ in todo}
     kept = [ln for ln in lines if key(ln) not in mine or ln.startswith("repo\t")]
     kept += [f"{r}\t{n}\t\tclaimed\t\t{role}" for r, n, role in todo if role != "none"]
     atomic_write(f, "\n".join(kept) + "\n")
+    return skipped
 
 
 def cmd_register(a) -> None:
@@ -883,9 +891,13 @@ def cmd_register(a) -> None:
     record_name(a.name)
     print(f"registered {os.path.relpath(path, CTX)}")
     if claims:
-        write_claims(a.name, claims)
-        print(f"claims {', '.join(f'{r}#{n}:{role}' for r, n, role in claims)} written (sessions/{a.name}/prs.tsv; "
-              f"`none` released)")
+        skipped = write_claims(a.name, claims)
+        done = [f"{r}#{n}:{role}" for r, n, role in claims if (r, n) not in skipped]
+        kept = [f"{r}#{n}" for r, n, _ in claims if (r, n) in skipped]
+        if done:
+            print(f"claims {', '.join(done)} written (sessions/{a.name}/prs.tsv; `none` released)")
+        if kept:
+            print(f"claims {', '.join(kept)} not written: the existing row (no role) was kept")
     if getattr(a, "successor_of", ""):
         pred = check_name(a.successor_of)
         _supersede_predecessor(pred, a.name, a, ref_gone=getattr(a, "ref_gone", False))

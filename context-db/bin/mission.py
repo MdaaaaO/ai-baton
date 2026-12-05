@@ -297,7 +297,8 @@ def prs_tsv_entries(path: Path) -> list[dict] | None:
     `sessions/archive/<stem>/` for an archived lane, whose stem may carry a `-YYYYMMDD` suffix); `None` when there is none.
     Each data row is `repo<TAB>pr<TAB>head7<TAB>state<TAB>ticket[<TAB>role]`; the header line alone means no open PR.
     A row whose `role` is `review` or `watch` (a `session-register CLAIM=` row, #784) is another author's PR this session
-    claimed, not its own: its entry carries `claim: <role>` and its text reads `<role> claim: <repo>#<n>`."""
+    claimed, not its own: its entry carries `claim: <role>` and its text reads `<role> claim: <repo>#<n>`. A file with claim
+    rows and no row of the session's own (no role, or `author`) says nothing of its PRs: `session_open_prs` then reads the prose list."""
     f = path.parent / path.stem / "prs.tsv"
     try:
         lines = f.read_text(encoding="utf-8", errors="replace").split("\n")
@@ -317,6 +318,15 @@ def prs_tsv_entries(path: Path) -> list[dict] | None:
         text = f"{repo}#{num}" + "".join(f" {x}" for x in c[2:] if x.strip())
         out.append({"repo": repo, "number": num, "url": pr_url(repo, num), "text": text})
     return out
+
+
+def session_open_prs(path: Path, body: str) -> list[dict]:
+    """The open PRs of a session: its `prs.tsv`, else the prose `## Open PRs`. A `prs.tsv` holding only claim rows (a
+    `CLAIM=` made the file of a prose-only lane) falls back to the prose list too; the claims stay listed after it."""
+    t = prs_tsv_entries(path)
+    if t is not None and (not t or any("claim" not in e for e in t)):
+        return t
+    return open_prs(gen_sessions.section(body, OPEN_PRS_HEADING)) + (t or [])
 
 
 # ── readers ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -411,7 +421,7 @@ def session_entry(path: Path, seen: list[str], problems: list[str]) -> dict | No
         "cost_usd": number(gen_sessions.cost_split(stats)[0], whole=False),
         "has_prompt": gen_sessions.has_next_prompt(m),
         "prompt": m["_next"],
-        "open_prs": (lambda t: t if t is not None else open_prs(gen_sessions.section(body, OPEN_PRS_HEADING)))(prs_tsv_entries(path)),
+        "open_prs": session_open_prs(path, body),
         "crons": [ln for ln in gen_sessions.section(body, CRONS_HEADING).split("\n") if ln.strip()],
         "path": rel,
     }
