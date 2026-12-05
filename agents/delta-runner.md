@@ -1,6 +1,6 @@
 ---
 name: delta-runner
-description: "Cites a delta hunk per earlier PR finding; Use when prior.json says eligible."
+description: "Cites a hunk per prior.json finding when eligible; never posts."
 metadata:
   version: "1"
   updated: "2026-12-05"
@@ -22,7 +22,7 @@ The prompt gives `<owner/repo>#<pr>`, the head and `CTX: <path>`. Read exactly t
 `git`, no other bundle file):
 
 - `$CTX/prior.json`: our earlier findings (`findings[]`: `thread_id`, `path`, `original_line`, `original_start_line`,
-  `body` is what we asked for, `last_reply` is the author's last word, `hunks` are the delta hunks over its lines).
+  `body` is what we asked for, `last_reply` is the author's last word, `hunks` are the delta hunks with a change near its lines).
 - `$CTX/delta.patch`: the change since our reviewed head, one `--- a/<path>` / `+++ b/<path>` section per file, then its
   hunks. A hunk is named by its header up to the second `@@`, e.g. `@@ -8,5 +8,6 @@`; the old side (`-8,5`) is in the
   coordinates of `original_line`.
@@ -30,16 +30,17 @@ The prompt gives `<owner/repo>#<pr>`, the head and `CTX: <path>`. Read exactly t
 For each finding decide one verdict:
 
 - `addressed`: a hunk of the finding's own file changes the code at its lines so that what the finding asked for now
-  holds. Cite that hunk (and any other hunk of the same file the fix needs). A reply that says "fixed" with no such hunk is
-  not addressed.
+  holds. Cite that hunk. A reply that says "fixed" with no such hunk is not addressed. The gate refuses a cited hunk with
+  any changed line away from the finding's lines (`prior.json` `fix_margin` lines either side), so a fix that needed code
+  elsewhere is not yours to close: write `unsure`.
 - `outstanding`: the lines did not change, or changed without doing what was asked.
 - `superseded`: the code it was about is gone; `reversed`: the finding was wrong.
 - `unsure`: anything else. When in doubt, write `unsure`: the full runner then reviews it, which costs money but never
   posts a wrong "addressed".
 
-Then look at every hunk no `addressed` finding cites. Each one is new code: name it in `new_findings` as
-`{"path", "hunk", "finding": "<one line: what it does, and what could be wrong>"}`. You do not review new code beyond that
-one line; the full runner does.
+Then look at every hunk you cannot tie to a finding. Each one is new code: list it in `new_findings` as
+`{"path", "hunk", "finding": "<one line: what it does, and what could be wrong>"}`; the gate then sends the PR to the full
+runner. You do not review new code beyond that one line; the full runner does.
 
 Write `$CTX/delta.json` (the only file you write) and nothing else:
 

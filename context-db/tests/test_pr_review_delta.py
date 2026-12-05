@@ -1,13 +1,20 @@
 """The delta re-review (#785): `fetch-context.sh` writes `delta.patch` and `prior.json` in `follow_up` mode, and
 `fetch-context.sh --delta-check` is the script-side gate on the delta-runner's `delta.json`: an all-addressed verdict passes
-only when every hunk it cites is a real hunk of the finding's file that touches its lines, and anything else goes to the full
-runner (exit 3). A false "addressed" must never reach the walk as a close-out.
+only when every hunk it cites is a real hunk of the finding's file whose CHANGED lines all sit at that finding's lines (widened
+by delta_fix_margin), with a code change on them, every delta hunk is cited, and the fetch's seal of its inputs holds; anything
+else goes to the full runner (exit 3). A false "addressed" must never reach the walk as a close-out.
 
 Each fetch runs the script against a stub `gh` (the one of test_pr_review_scripts.py, behind a wrapper that answers the
-compare and events reads), no network. Stdlib unittest. Run: make -C context-db test."""
+compare and events reads), no network; PR_REVIEW_HOME, HOME and TMPDIR sit in the class's temp dir. The gate cases build
+their bundle by hand (prior.json eligible, sealed like the fetch seals it) and run the real `--delta-check`; the fetch-side
+mirror and the property test run the script's own DELTA_PY in-process. Stdlib unittest. Run: make -C context-db test."""
 from __future__ import annotations
+import contextlib
+import hashlib
+import io
 import json
 import os
+import random
 import shutil
 import subprocess
 import tempfile
@@ -74,6 +81,34 @@ def compare(*hunks: str, status: str = "ahead", parents: int = 1, adds: int = 2,
                                   "patch": "\n".join(hunks)}]})
 
 
+def delta_py() -> dict:
+    """the script's own DELTA_PY program, loaded in-process (its __main__ block does not run)"""
+    src = FETCH.read_text(encoding="utf-8")
+    a = src.index("DELTA_PY=$(cat <<'PY'\n") + len("DELTA_PY=$(cat <<'PY'\n")
+    ns = {"__name__": "delta_py"}
+    exec(compile(src[a:src.index("\nPY\n)", a)], "DELTA_PY", "exec"), ns)
+    return ns
+
+
+def hunk(a: int, b: int, c: int, d: int, *body: str) -> str:
+    return "@@ -%d,%d +%d,%d @@\n%s" % (a, b, c, d, "\n".join(body))
+
+
+# the review's gate table (finding T1 at app.py:10, delta_fix_margin 10)
+FIX = hunk(8, 5, 8, 5, " a", " b", "-c = 1", "+c = 2", " d", " e")
+SHAPES = {
+    "A the fix at its line": [FIX],
+    "B the fix plus an unrelated 150-line hunk, both cited": [
+        FIX, hunk(100, 3, 100, 153, " p", *["+new%d = %d" % (i, i) for i in range(150)], " q", " r")],
+    "C one hunk: the fix plus 150 added lines": [
+        hunk(8, 5, 8, 155, " a", " b", "-c = 1", "+c = 2", *["+n%d = %d" % (i, i) for i in range(150)], " d", " e")],
+    "D a comment-only hunk at the finding": [hunk(8, 5, 8, 6, " a", " b", "+# fixed per review", " c", " d", " e")],
+    "E a change 3 lines below, its line untouched": [hunk(10, 7, 10, 7, " a", " b", " c", "-d = 1", "+d = 2", " e", " f", " g")],
+    "I its file deleted": [hunk(1, 20, 0, 0, *["-l%d = %d" % (i, i) for i in range(20)])],
+    "W a whitespace-only rewrite of its line": [hunk(8, 5, 8, 5, " a", " b", "-c = 1", "+c  =  1", " d", " e")],
+}
+
+
 TWO = [thread("T1", 10, [(ME, "c is wrong"), (AUTHOR, "fixed")]),
        thread("T2", 30, [(ME, "the second c too")], resolved=True)]
 
@@ -115,6 +150,7 @@ class DeltaFetch(unittest.TestCase):
         env.update(PATH=f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}", CONTEXT_ROOT=str(self.tmp / "ws" / ".context"),
                    STUB_BASE=str(self.tmp / "stub-gh"), STUB_LOG=str(self.tmp / "gh.log"), STUB_PR_JSON=PR_JSON,
                    STUB_FILES_JSON=json.dumps(FILES), STUB_COUNTERS_DIR=str(self.tmp / "counters"),
+                   PR_REVIEW_HOME=str(self.state), HOME=str(self.tmp / "home"),
                    PR_REVIEW_FETCH_RETRY_DELAY="0", WORKSPACE_GITHUB_LOGIN=ME, TMPDIR=str(self.tmp / "t"))
         env.update(stub)
         return env
@@ -251,7 +287,9 @@ class DeltaFetch(unittest.TestCase):
         """Code in the delta that no finding asked for is never closed by the cheap path."""
         extra = "@@ -50,5 +50,6 @@\n a\n b\n+new code\n c\n d\n e"
         r, out = self.fetch(cmp=compare(HUNK1, HUNK2, extra, adds=3))
-        self.assertTrue(json.loads((out / "prior.json").read_text())["eligible"])
+        prior = json.loads((out / "prior.json").read_text())
+        self.assertFalse(prior["eligible"])
+        self.assertIn("delta hunk app.py @@ -50,5 +50,6 @@ changes lines at no single earlier finding", " ".join(prior["reasons"]))
         rc, text, gate = self.check(out, self.verdict(("T1", "addressed", ["@@ -8,5 +8,5 @@"]), ("T2", "addressed", ["@@ -28,5 +28,5 @@"])))
         self.assertEqual(rc, 3, text)
         self.assertIn("no addressed finding cites", " ".join(gate["reasons"]))
@@ -259,7 +297,7 @@ class DeltaFetch(unittest.TestCase):
     def test_each_fetch_side_doubt_closes_the_delta_path(self):
         """A force-push, a base retarget, a merge commit, a delta over delta_max_lines, a failed compare, no bundle."""
         retarget = json.dumps([{"event": "base_ref_changed", "created_at": "2026-01-03T00:00:00Z"}])
-        cases = [("history was rewritten", dict(cmp=compare(HUNK1, HUNK2, status="diverged"))),
+        cases = [("not a fast-forward", dict(cmp=compare(HUNK1, HUNK2, status="diverged"))),
                  ("base was changed", dict(cmp=compare(HUNK1, HUNK2), events=retarget)),
                  ("a merge commit", dict(cmp=compare(HUNK1, HUNK2, parents=2))),
                  ("could not be read", dict(cmp=None)),
@@ -285,6 +323,198 @@ class DeltaFetch(unittest.TestCase):
             self.assertIn("delta_max_lines", r.stderr)
         finally:
             self.config()
+
+    def test_a_bad_delta_fix_margin_is_exit_2(self):
+        for bad in ("10", -1, 51, 1.5, True):
+            with self.subTest(bad=bad):
+                self.config(delta_fix_margin=bad)
+                try:
+                    r = subprocess.run(["bash", str(FETCH), "--delta-check", str(self.tmp)], env=self.env(), capture_output=True, text=True, timeout=60)
+                    self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                    self.assertIn("delta_fix_margin", r.stderr)
+                finally:
+                    self.config()
+
+    # --- B1: the gate lets no unreviewed code through; W1: changed lines, not context; W2: the seal ---
+
+    def sealed_bundle(self, name: str, hunks: list, path: str = "app.py") -> Path:
+        """a bundle as an eligible fetch leaves it (finding T1 at <path>:10, fix_signal true), sealed the way the fetch seals it,
+        with a delta.json that calls T1 addressed and cites every hunk"""
+        ns = delta_py()
+        d = self.tmp / ("gate-" + "".join(c if c.isalnum() else "-" for c in name))
+        shutil.rmtree(d, True)
+        d.mkdir()
+        text = "--- a/%s\n+++ b/%s\n%s\n" % (path, path, "\n".join(hunks))
+        (d / "delta.patch").write_text(text)
+        (d / "manifest.json").write_text(json.dumps({"repo": REPO, "pr": int(PR), "head": HEAD, "mode": "follow_up", "me": ME, "humans": [],
+                                                     "coverage": {"files_complete": True, "unreadable": []}}))
+        (d / "bundle.json").write_text("{}")
+        (d / "prior.json").write_text(json.dumps({
+            "repo": REPO, "pr": int(PR), "head": HEAD, "pr_author": AUTHOR, "eligible": True, "reasons": [],
+            "delta": {"sha256": hashlib.sha256(text.encode()).hexdigest()},
+            "findings": [{"n": 1, "thread_id": "T1", "path": path, "original_line": 10, "original_start_line": 10, "line": 10,
+                          "fix_signal": True, "is_resolved": False, "last_author": AUTHOR}]}))
+        (d / "delta.json").write_text(json.dumps({"head": HEAD, "new_findings": [], "findings": [
+            {"thread_id": "T1", "verdict": "addressed", "why": "x",
+             "hunks": [{"path": path, "hunk": h.split("\n")[0]} for h in hunks]}]}))
+        (d / "request.draft.json").write_text("{}")
+        seal = Path(ns["seal_path"](str(self.state), REPO, int(PR)))
+        seal.parent.mkdir(exist_ok=True)
+        seal.write_text(json.dumps(ns["sealed"](str(d), REPO, int(PR), HEAD)))
+        return d
+
+    def test_the_gate_refuses_a_delta_that_holds_code_no_finding_is_at(self):
+        """The review's cases B, C, D, E and I (and a whitespace-only rewrite) exit 3 at the gate, from a bundle whose prior.json
+        is eligible and sealed: the gate's own rule, not the fetch's, refuses them. The plain fix (A) still exits 0.
+        origin/main passes B, C, D, E and I (exit 0)."""
+        for name, hunks in SHAPES.items():
+            with self.subTest(name):
+                d = self.sealed_bundle(name, hunks)
+                rc, text, gate = self.check(d, None)
+                self.assertEqual(rc, 0 if name.startswith("A ") else 3, text + json.dumps(gate))
+                self.assertEqual((d / "request.draft.json").exists(), rc != 0)
+        with self.subTest("a file type whose comments the kit cannot tell"):
+            rc, text, gate = self.check(self.sealed_bundle("unknown", [FIX], path="app.xyz"), None)
+            self.assertEqual(rc, 3, text)
+            self.assertIn("cannot tell comments from code", " ".join(gate["reasons"]))
+
+    def test_the_fetch_closes_the_same_shapes_before_any_runner(self):
+        """The same location rule at fetch time (one helper): prior.json's anchored_lines_changed and fix_signal read changed
+        lines, not context; B-I and W are not eligible, A is."""
+        ns = delta_py()
+        d = self.tmp / "fetchside"
+        shutil.rmtree(d, True)
+        d.mkdir()
+        raw = d / "threads.raw"
+        raw.write_text(json.dumps(thread("T1", 10, [(ME, "c is wrong"), (AUTHOR, "fixed")])) + "\n")
+        (d / "events.json").write_text("[]")
+        (d / "manifest.json").write_text("{}")
+        inp = {"repo": REPO, "pr": int(PR), "head": HEAD, "marker_head": OLD, "me": ME, "dmax": 200, "margin": 10, "footer": "",
+               "mine": {"id": 1, "body": marked(OLD), "submitted_at": "2026-01-01T00:00:00Z"}, "pr_author": AUTHOR,
+               "threads_complete": True, "coverage": {"files_complete": True, "unreadable": []}}
+        for name, hunks in SHAPES.items():
+            with self.subTest(name):
+                cmp = json.loads(compare(*hunks))
+                if name.startswith("I "):
+                    cmp["files"][0]["status"] = "removed"
+                (d / "compare.json").write_text(json.dumps(cmp))
+                with contextlib.redirect_stdout(io.StringIO()):
+                    ns["prior"](str(d), inp, str(raw), "1", "1", str(d), str(d / "seal.json"))
+                p = json.loads((d / "prior.json").read_text())
+                self.assertEqual(p["eligible"], name.startswith("A "), p["reasons"])
+                f = p["findings"][0]
+                self.assertEqual(f["anchored_lines_changed"], {"E": False, "I": None}.get(name[0], True), name)
+                # B: T1's own hunk is a fix; the 150-line hunk is the delta's reason (no finding is at it)
+                self.assertEqual(f["fix_signal"], name[0] in "AB", f["why"])
+
+    def test_a_rewritten_prior_and_patch_break_the_seal(self):
+        """The review's case N: the runner (it can Write in the bundle) drops finding T2 from prior.json and its hunk from
+        delta.patch, re-hashes, and writes a one-entry delta.json: the seal outside the bundle refuses it. A missing seal too."""
+        _, out = self.fetch(cmp=compare(HUNK1, HUNK2))
+        patch = "--- a/app.py\n+++ b/app.py\n%s\n" % HUNK1
+        (out / "delta.patch").write_text(patch)
+        prior = json.loads((out / "prior.json").read_text())
+        prior["findings"] = prior["findings"][:1]
+        prior["delta"]["sha256"] = hashlib.sha256(patch.encode()).hexdigest()
+        (out / "prior.json").write_text(json.dumps(prior))
+        rc, text, gate = self.check(out, self.verdict(("T1", "addressed", ["@@ -8,5 +8,5 @@"])))
+        self.assertEqual(rc, 3, text)
+        self.assertIn("not what the fetch sealed", " ".join(gate["reasons"]))
+        _, out = self.fetch(cmp=compare(HUNK1, HUNK2))
+        delta_py_ns = delta_py()
+        Path(delta_py_ns["seal_path"](str(self.state), REPO, int(PR))).unlink()
+        rc, text, gate = self.check(out, self.verdict(("T1", "addressed", ["@@ -8,5 +8,5 @@"]), ("T2", "addressed", ["@@ -28,5 +28,5 @@"])))
+        self.assertEqual(rc, 3, text)
+        self.assertIn("seal", " ".join(gate["reasons"]))
+
+    def test_exit_0_means_every_changed_line_sits_at_an_addressed_finding_that_cites_it(self):
+        """Property, over 400 generated deltas (seeded): whenever the gate passes, every changed line of delta.patch (a '-' at
+        its old line, a '+' at the old line it goes in before) lies within delta_fix_margin of the lines of an addressed finding
+        that cites its hunk, and each finding has a changed line on its own lines. The oracle walks the hunks itself."""
+        import difflib
+        import re
+        ns, rng, m = delta_py(), random.Random(785), 10
+        root = self.tmp / "prop-root"
+        (root / "delta-seal").mkdir(parents=True, exist_ok=True)
+        passed = refused = 0
+        for case in range(400):
+            old = ["v%d = %d" % (i, i) for i in range(1, 301)]
+            lines = sorted(rng.sample(range(20, 280), rng.randint(1, 3)))
+            edits = [(ln + rng.choice([0, 0, 0, 0, 1, -1, 3, 8, 14]), rng.choice(["replace", "replace", "insert", "comment", "delete", "many"]))
+                     for ln in lines if rng.random() < 0.95]
+            if rng.random() < 0.3:
+                edits.append((rng.randint(5, 295), "replace"))
+            new = list(old)
+            for p, kind in sorted(set(edits), reverse=True):
+                if kind == "replace":
+                    new[p - 1] = "v%d = changed" % p
+                elif kind == "insert":
+                    new.insert(p, "w%d = 1" % p)
+                elif kind == "comment":
+                    new.insert(p - 1, "# note %d" % p)
+                elif kind == "delete":
+                    del new[p - 1]
+                else:
+                    new[p:p] = ["x%d_%d = 0" % (p, i) for i in range(rng.choice([3, 30]))]
+            diff = list(difflib.unified_diff(old, new, lineterm="", n=3))[2:]
+            if not diff:
+                continue
+            hunks, cur = [], []
+            for x in diff:
+                if x.startswith("@@") and cur:
+                    hunks.append("\n".join(cur)); cur = []
+                cur.append(x)
+            hunks.append("\n".join(cur))
+            ctx = self.tmp / "prop" / str(case)
+            ctx.mkdir(parents=True, exist_ok=True)
+            text = "--- a/app.py\n+++ b/app.py\n%s\n" % "\n".join(hunks)
+            (ctx / "delta.patch").write_text(text)
+            (ctx / "manifest.json").write_text(json.dumps({"repo": REPO, "pr": case, "head": HEAD, "mode": "follow_up", "me": ME,
+                                                           "humans": [], "coverage": {"files_complete": True, "unreadable": []}}))
+            (ctx / "bundle.json").write_text("{}")
+
+            def span(h):
+                g = re.match(r"@@ -(\d+)(?:,(\d+))? ", h)
+                return int(g[1]), int(g[2]) if g[2] is not None else 1
+            cites = {}
+            for n, ln in enumerate(lines, 1):
+                near = [h for h in hunks if span(h)[0] - 15 <= ln <= sum(span(h)) + 15]
+                cites["T%d" % n] = hunks if rng.random() < 0.15 else near
+            (ctx / "prior.json").write_text(json.dumps({
+                "head": HEAD, "pr_author": AUTHOR, "eligible": True, "reasons": [],
+                "delta": {"sha256": hashlib.sha256(text.encode()).hexdigest()},
+                "findings": [{"n": n, "thread_id": "T%d" % n, "path": "app.py", "original_line": ln, "original_start_line": ln,
+                              "line": ln, "fix_signal": True, "is_resolved": True, "last_author": AUTHOR}
+                             for n, ln in enumerate(lines, 1)]}))
+            (ctx / "delta.json").write_text(json.dumps({"head": HEAD, "new_findings": [], "findings": [
+                {"thread_id": t, "verdict": "addressed", "why": "x", "hunks": [{"path": "app.py", "hunk": h.split("\n")[0]} for h in hs]}
+                for t, hs in cites.items()]}))
+            Path(ns["seal_path"](str(root), REPO, case)).write_text(json.dumps(ns["sealed"](str(ctx), REPO, case, HEAD)))
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = ns["check"](str(ctx), 1000, m, str(root))
+            if rc != 0:
+                refused += 1
+                continue
+            passed += 1
+            on = {t: False for t in cites}
+            for h in hunks:
+                a, b = span(h)
+                o, pos = (a if b else a + 1), []
+                for x in h.split("\n")[1:]:
+                    if x.startswith("-"):
+                        pos.append(("-", o)); o += 1
+                    elif x.startswith("+"):
+                        pos.append(("+", o))
+                    else:
+                        o += 1
+                for sg, p in pos:
+                    near = [(t, ln) for (t, hs), ln in zip(cites.items(), lines) if h in hs and ln - m <= p <= ln + m]
+                    self.assertTrue(near, "case %d: changed line %s%d of %s is at no citing finding %s" % (case, sg, p, h.split("\n")[0], lines))
+                    for t, ln in near:
+                        on[t] = on[t] or ln <= p <= ln + (sg == "+")
+            self.assertTrue(all(on.values()), "case %d: a finding with no change on its own line passed: %s" % (case, on))
+        self.assertGreater(passed, 20, (passed, refused))
+        self.assertGreater(refused, 20, (passed, refused))
 
 
 if __name__ == "__main__":

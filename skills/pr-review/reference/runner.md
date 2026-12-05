@@ -59,8 +59,10 @@ A re-review where the author pushed after our kit review. Never under `--unatten
    `delta: full runner - <reason>`: spawn the `review-runner` (§ Spawn) with the `follow_up` line of the prompt template.
 2. **`delta: eligible …`**: spawn `Agent(subagent_type: "delta-runner", prompt: "<owner/repo>#<pr> @ <head>. CTX: <path>")`
    (`$BATON/agents/delta-runner.md`). It writes `$CTX/delta.json` and returns `DELTA` / `P<n>` / `CTX:` lines.
-3. **The gate, in the main session:** `bash $BATON/skills/pr-review/scripts/fetch-context.sh --delta-check $CTX`. Its exit
-   decides, never the runner's lines: `0` → the close-out below; `3` → spawn the `review-runner` for the same PR (it fetches
+3. **The gate, in the main session:** `bash $BATON/skills/pr-review/scripts/fetch-context.sh --delta-check $CTX`. It passes
+   only when every changed line of the delta sits at the lines of an earlier finding that cites its hunk, with a code change on
+   them, and the inputs match the fetch's seal (the rule: the `fetch-context.sh` header). Its exit decides, never the runner's
+   lines: `0` → the close-out below; `3` → spawn the `review-runner` for the same PR (it fetches
    again, and reads `delta.patch` and `prior.json` for its ledger); `2` → a usage or config error: fix it, then run the
    gate again.
 4. **Close-out (exit 0).** The gate wrote `triage.json` (no finding), `sheet.json` (`recommend` `COMMENT`) and
