@@ -67,9 +67,8 @@ Same loop as 5 over `$CTX/replies.draft.json` (the runner's thread drafts), deci
 
 ## 8. Flush — the review is not done until the KB grew *(main session)*
 
-After a post (or a shadow decision) `post.sh` writes, through `ctx_adapter.py ctx`, the KB bullets of `$CTX/kb.json` and
-the last-hit marks of item 1, item 2's ledger row (through `ledger-append.sh`) and item 3's line; it never archives. It
-prints what it could not write (exit 12), and those lines are written by hand as below.
+After a post or shadow decision `post.sh` writes item 1's bullets (`$CTX/kb.json`) and marks, item 2's row and item 3's
+line, never an archive move; what it could not write it prints (exit 12), and those are written by hand as below.
 
 1. **KB write-back** via `ctx_str_replace` / `ctx_insert` to `.context/pr-reviews/<repo>.md` (create with
    `make -C $BATON/context-db new TYPE=pr-review DOMAIN=pr-reviews SLUG=<repo> TITLE="<org>/<repo> — PR review
