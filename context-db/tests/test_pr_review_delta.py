@@ -127,6 +127,16 @@ OWN = {
     "a real change on its line and a comment change on line 11": (0, [hk(8, " a", " b", "-c = 1", "-d = 1  # old", "+c = 2", "+d = 1  # new", " e")]),
     "insertion only: a code line right after its line": (0, [hk(8, " a", " b", " c = 1", "+guard(c)", " d", " e")]),
     "deletion only: its line removed": (0, [hk(8, " a", " b", "-c = 1", " d", " e")]),
+    # fix round 3: the verifier's G3 (exit 0 at f49c4e3, where `edits` paired '-c' with '+k'), and the multiset rule's edges
+    "G3a a line moved to just before its line plus a re-indent of its line": (3, [hk(7, "-k = 9", " a", " b", "-c = 1", "+k = 9", "+c  = 1", " d")]),
+    "G3b the same move, its line untouched": (3, [hk(7, "-k = 9", " a", " b", "+k = 9", " c = 1", " d")]),
+    "G3c the same move plus a trailing-comment edit of its line": (3, [hk(7, "-k = 9", " a", " b", "-c = 1  # old", "+k = 9", "+c = 1  # new", " d")]),
+    "its line moved 8 lines down, nothing else changed": (3, [hk(8, " a", " b", "-c = 1", *[" k%d" % i for i in range(11, 19)], "+c = 1", " y")]),
+    "two copies of its line removed, one re-added: which one moved cannot be told": (3, [hk(8, " a", " b", "-c = 1", " d", "-c = 1", " e", "+c = 1", " f")]),
+    "two different lines swapped (its line and the next)": (3, [hk(8, " a", " b", "-c = 1", "-d = 1", "+d = 1", "+c = 1", " e")]),
+    "a real replacement on its line": (0, [hk(8, " a", " b", "-c = 1", "+c = 2", " d", " e")]),
+    "a line moved in from line 7 plus a real change of its line": (0, [hk(7, "-k = 9", " a", " b", "-c = 1", "+k = 9", "+c = 2", " d")]),
+    "one of two copies removed at its line, the other kept": (0, [hk(8, " a", " b", "-c = 1", " d", " c = 1", " e")]),
 }
 
 
@@ -374,14 +384,15 @@ class DeltaFetch(unittest.TestCase):
 
     # --- B1: the gate lets no unreviewed code through; W1: changed lines, not context; W2: the seal ---
 
-    def sealed_bundle(self, name: str, hunks: list, path: str = "app.py", cite=None) -> Path:
+    def sealed_bundle(self, name: str, hunks: list, path: str = "app.py", cite=None, extra: str = "") -> Path:
         """a bundle as an eligible fetch leaves it (finding T1 at <path>:10, fix_signal true), sealed the way the fetch seals it,
-        with a delta.json that calls T1 addressed and cites every hunk (or the hunks at the indexes in `cite`)"""
+        with a delta.json that calls T1 addressed and cites every hunk (or the hunks at the indexes in `cite`); `extra` is
+        appended to delta.patch as is (another file's section, no finding there)"""
         ns = delta_py()
         d = self.tmp / ("gate-" + "".join(c if c.isalnum() else "-" for c in name))
         shutil.rmtree(d, True)
         d.mkdir()
-        text = "--- a/%s\n+++ b/%s\n%s\n" % (path, path, "\n".join(hunks))
+        text = "--- a/%s\n+++ b/%s\n%s\n" % (path, path, "\n".join(hunks)) + extra
         (d / "delta.patch").write_text(text)
         (d / "manifest.json").write_text(json.dumps({"repo": REPO, "pr": int(PR), "head": HEAD, "mode": "follow_up", "me": ME, "humans": [],
                                                      "coverage": {"files_complete": True, "unreadable": []}}))
@@ -416,9 +427,11 @@ class DeltaFetch(unittest.TestCase):
             self.assertIn("cannot tell comments from code", " ".join(gate["reasons"]))
 
     def test_the_code_change_must_be_on_the_findings_own_lines(self):
-        """The verifier's G1 and G2 (both exit 0 at 48e5fc6, whose rewrite test ran over the whole hunk): the code-change rule
-        reads only the finding's own lines, pairs a replacement's '-' and '+' lines, drops a trailing comment and whitespace, and
-        does not count a moved line. An insertion or a deletion of a code line at its lines counts. The gate runs in-process."""
+        """The verifier's G1 and G2 (both exit 0 at 48e5fc6, whose rewrite test ran over the whole hunk) and G3a/G3c (exit 0 at
+        f49c4e3, whose `edits` paired a run's '-' and '+' lines in order): the code-change rule reads only the finding's own lines,
+        drops a trailing comment and whitespace, and counts a code part only when the file's patch removes it more often than it
+        adds it (or adds it more often than it removes it): a moved line never counts. A real replacement, insertion or deletion
+        of a code line at its lines counts. The gate runs in-process."""
         ns = delta_py()
         for name, (want, hunks) in OWN.items():
             with self.subTest(name):
@@ -430,7 +443,22 @@ class DeltaFetch(unittest.TestCase):
                 if want == 3 and not name.startswith("a real change"):
                     self.assertIn("no code change on its own lines", " ".join(gate["reasons"]))
                 pre = ns["prefixes"]("app.py")
-                self.assertEqual(ns["own"]([ns["hunks_of"](h)[0] for h in hunks], 10, 10, pre)[1], want == 0 or name.startswith("a real change"), name)
+                hs = [ns["hunks_of"](h)[0] for h in hunks]
+                self.assertEqual(ns["own"](hs, hs, 10, 10, pre)[1], want == 0 or name.startswith("a real change"), name)
+        with self.subTest("its line moved to a far hunk of the same file: no code change at the finding"):
+            hs = [ns["hunks_of"](h)[0] for h in (hk(8, " a", " b", "-c = 1", " d"), hk(40, " p", "+c = 1", " q"))]
+            self.assertEqual(ns["own"](hs, hs[:1], 10, 10, ns["prefixes"]("app.py")), (True, False))
+        with self.subTest("its line moved to another file: a deletion here, and the other file's hunk needs its own finding"):
+            # per FILE: app.py really loses the line (a code change at the finding); the code that lands in lib.py is uncited
+            # here, so the gate refuses it unless a finding of lib.py cites it and gets a code change on its own lines
+            gone = hk(8, " a", " b", "-c = 1", " d", " e")
+            lib = "--- a/lib.py\n+++ b/lib.py\n%s\n" % hk(3, " x", "+c = 1", " y")
+            hs = [ns["hunks_of"](gone)[0]]
+            self.assertEqual(ns["own"](hs, hs, 10, 10, ns["prefixes"]("app.py")), (True, True))
+            d = self.sealed_bundle("cross-file move", [gone], extra=lib)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(ns["check"](str(d), 200, 10, str(self.state)), 3)
+            self.assertIn("no addressed finding cites (lib.py", " ".join(json.loads((d / "delta-gate.json").read_text())["reasons"]))
 
     def test_the_fetch_closes_the_same_shapes_before_any_runner(self):
         """The same location rule at fetch time (one helper): prior.json's anchored_lines_changed and fix_signal read changed
@@ -443,7 +471,8 @@ class DeltaFetch(unittest.TestCase):
                 p = self.prior_in_process(json.dumps(cmp))
                 self.assertEqual(p["eligible"], name.startswith("A "), p["reasons"])
                 f = p["findings"][0]
-                self.assertEqual(f["anchored_lines_changed"], {"E": False, "I": None}.get(name[0], True), name)
+                # D: its '+' line follows line 9 (the old line before it), so it is not placed on line 10
+                self.assertEqual(f["anchored_lines_changed"], {"D": False, "E": False, "I": None}.get(name[0], True), name)
                 # B: T1's own hunk is a fix; the 150-line hunk is the delta's reason (no finding is at it)
                 self.assertEqual(f["fix_signal"], name[0] in "AB", f["why"])
 
@@ -560,6 +589,134 @@ class DeltaFetch(unittest.TestCase):
                     for t, ln in near:
                         on[t] = on[t] or ln <= p <= ln + (sg == "+")
             self.assertTrue(all(on.values()), "case %d: a finding with no change on its own line passed: %s" % (case, on))
+        # 19 pass since fix round 3 (24 before): a code line inserted just before the finding's line no longer counts
+        self.assertGreater(passed, 10, (passed, refused))
+        self.assertGreater(refused, 20, (passed, refused))
+
+    def test_exit_0_means_a_code_line_on_each_findings_lines_is_removed_or_added_for_real(self):
+        """Property (fix round 3), over 300 generated deltas (seeded, in-process, hand-made bundles with a matching seal, no
+        fetch): whenever the gate passes, each finding has on its own line a code line the file's patch removes without
+        re-adding it, or adds without having removed it. The deltas mix real edits with the shapes that must not count: moves
+        (also to just before or after the finding's line, and into another file), re-indents, trailing-comment edits, comment
+        lines and duplicate lines. The oracle reads the patch itself: the code part of a line is its text before '#', whitespace
+        dropped; a '+' line is placed at the old lines its run of changed lines removes, or at the old line before it, and is on
+        the finding's line only when that is all of its place."""
+        import difflib
+        import re
+        ns, rng, m = delta_py(), random.Random(7853), 10
+        root = self.tmp / "prop3-root"
+        (root / "delta-seal").mkdir(parents=True, exist_ok=True)
+
+        def code(t):
+            return "".join(t.split("#", 1)[0].split())
+
+        def placed(h):
+            g = re.match(r"@@ -(\d+)(?:,(\d+))? ", h)
+            o = int(g[1]) if g[2] != "0" else int(g[1]) + 1
+            out, run = [], None
+            for x in h.split("\n")[1:]:
+                if x[:1] in ("-", "+"):
+                    if run is None:
+                        run = [o, []]
+                    if x[:1] == "-":
+                        out.append(([o], "-", code(x[1:]))); o += 1
+                    else:
+                        run[1].append(code(x[1:]))
+                    continue
+                if run is not None:
+                    out += [(list(range(run[0], o)) or [run[0] - 1], "+", c) for c in run[1]]; run = None
+                o += x[:1] in (" ", "")
+            if run is not None:
+                out += [(list(range(run[0], o)) or [run[0] - 1], "+", c) for c in run[1]]
+            return out
+
+        def section(path, old, new):
+            diff = list(difflib.unified_diff(old, new, lineterm="", n=3))[2:]
+            hunks, cur = [], []
+            for x in diff:
+                if x.startswith("@@") and cur:
+                    hunks.append("\n".join(cur)); cur = []
+                cur.append(x)
+            return hunks + ["\n".join(cur)] if cur else []
+
+        passed = refused = 0
+        kinds = ["replace", "delete", "insert", "reindent", "tcomment", "comment", "move_before", "move_after", "move_far",
+                 "move_file", "swap", "dup_delete"]
+        for case in range(300):
+            files = {"app.py": ["v%d = %d" % (i, i) if i % 9 else "x = 0" for i in range(1, 61)], "lib.py": ["w%d = %d" % (i, i) for i in range(1, 31)]}
+            new = {k: list(v) for k, v in files.items()}
+            spots = sorted(rng.sample(range(8, 52), rng.randint(1, 2)))
+            for p in reversed(spots):
+                for kind in rng.sample(kinds, rng.choice([1, 1, 2])):
+                    a, t = new["app.py"], new["app.py"][p - 1]
+                    if kind == "replace":
+                        a[p - 1] = "v%d = changed" % p
+                    elif kind == "delete":
+                        del a[p - 1]
+                    elif kind == "insert":
+                        a.insert(p, "n%d = 1" % p)
+                    elif kind == "reindent":
+                        a[p - 1] = "  " + t.replace(" = ", "  =  ")
+                    elif kind == "tcomment":
+                        a[p - 1] = t + "  # note"
+                    elif kind == "comment":
+                        a.insert(p - 1, "# note %d" % p)
+                    elif kind == "move_before":
+                        k = rng.randint(1, 4)
+                        a.insert(p - 1, a.pop(p - 1 - k))
+                    elif kind == "move_after":
+                        a.insert(p + rng.randint(1, 4), a.pop(p - 1))
+                    elif kind == "move_far":
+                        a.insert(min(len(a), p + rng.choice([6, 9, 20])), a.pop(p - 1))
+                    elif kind == "move_file":
+                        new["lib.py"].insert(rng.randint(0, 29), a.pop(p - 1))
+                    elif kind == "swap" and p < len(a):
+                        a[p - 1], a[p] = a[p], a[p - 1]
+                    elif kind == "dup_delete":
+                        a.insert(p + 2, t)
+                        del a[p - 1]
+            secs = {k: section(k, files[k], new[k]) for k in files}
+            secs = {k: v for k, v in secs.items() if v}
+            if not secs:
+                continue
+            text = "".join("--- a/%s\n+++ b/%s\n%s\n" % (k, k, "\n".join(v)) for k, v in secs.items())
+            finds = [("app.py", p) for p in spots]
+            if "lib.py" in secs and rng.random() < 0.7:
+                first = placed(secs["lib.py"][0])[0][0][0]
+                finds += [("lib.py", first)] if first >= 1 else []
+            ctx = self.tmp / "prop3" / str(case)
+            ctx.mkdir(parents=True, exist_ok=True)
+            (ctx / "delta.patch").write_text(text)
+            (ctx / "manifest.json").write_text(json.dumps({"repo": REPO, "pr": case, "head": HEAD, "mode": "follow_up", "me": ME,
+                                                           "humans": [], "coverage": {"files_complete": True, "unreadable": []}}))
+            (ctx / "bundle.json").write_text("{}")
+
+            def near(path, ln):
+                return [h for h in secs.get(path, []) if any(ln - m <= q <= ln + m for at, _, _ in placed(h) for q in at)]
+            cites = {"T%d" % n: (path, ln, near(path, ln)) for n, (path, ln) in enumerate(finds, 1)}
+            (ctx / "prior.json").write_text(json.dumps({
+                "head": HEAD, "pr_author": AUTHOR, "eligible": True, "reasons": [],
+                "delta": {"sha256": hashlib.sha256(text.encode()).hexdigest()},
+                "findings": [{"n": n, "thread_id": "T%d" % n, "path": path, "original_line": ln, "original_start_line": ln,
+                              "line": ln, "fix_signal": True, "is_resolved": True, "last_author": AUTHOR}
+                             for n, (path, ln) in enumerate(finds, 1)]}))
+            (ctx / "delta.json").write_text(json.dumps({"head": HEAD, "new_findings": [], "findings": [
+                {"thread_id": t, "verdict": "addressed", "why": "x", "hunks": [{"path": path, "hunk": h.split("\n")[0]} for h in hs]}
+                for t, (path, ln, hs) in cites.items()]}))
+            Path(ns["seal_path"](str(root), REPO, case)).write_text(json.dumps(ns["sealed"](str(ctx), REPO, case, HEAD)))
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = ns["check"](str(ctx), 1000, m, str(root))
+            if rc != 0:
+                refused += 1
+                continue
+            passed += 1
+            for t, (path, ln, hs) in cites.items():
+                every = [x for h in secs[path] for x in placed(h)]
+                R = [c for _, sg, c in every if sg == "-" and c]
+                A = [c for _, sg, c in every if sg == "+" and c]
+                real = [(sg, c) for h in hs for at, sg, c in placed(h) if c and set(at) == {ln}
+                        and (R.count(c) > A.count(c) if sg == "-" else A.count(c) > R.count(c))]
+                self.assertTrue(real, "case %d: %s at %s:%d passed with no real code change on its line\n%s" % (case, t, path, ln, text))
         self.assertGreater(passed, 20, (passed, refused))
         self.assertGreater(refused, 20, (passed, refused))
 

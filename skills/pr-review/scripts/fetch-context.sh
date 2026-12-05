@@ -58,17 +58,20 @@ FILES_CAP=3000   # the files API lists at most this many files: a list this long
 # hold; `prior OUT IN RAW CMP_OK EV_OK DIR SEAL` writes delta.patch, prior.json and the seal and prints the summary line;
 # `check CTX DMAX MARGIN ROOT` is the gate of --delta-check. An earlier finding = a thread whose first comment is ours, opened in our
 # last kit review or still unresolved. THE LOCATION RULE (`place`/`judge`, one helper for the fetch and the gate) reads a hunk's
-# CHANGED lines only (a `-` line at its old line, a `+` line at the old line it goes in before; context lines never count) against the
-# finding's original lines s..e: anchored_lines_changed = a changed line ON s..e (`edits`/`own`: a replacement pairs a run's '-'
-# and '+' code lines in order and sits at the '-' line; an inserted line also right after e). fix_signal = that, and the hunks with a
-# change within s..e widened by delta_fix_margin have no changed line beyond it, their `+` lines are at most the widened span, and
-# s..e ITSELF gets a CODE change (`own`: a replacement whose code part differs, or a deleted or inserted code line that is not moved
-# within these hunks; the code part is the line up to its first comment marker, whitespace dropped, so a comment, a blank line, a
-# trailing-comment edit or a whitespace-only rewrite is no change; a file type whose prefix the kit does not know cannot tell: a
-# reason), the file was not deleted or renamed, and the comment sits on our reviewed head's RIGHT side. A delta hunk whose changed
-# lines do not all sit within ONE finding's widened lines is a reason too (new code: the full runner). Limits, all on the safe side
-# (exit 3): at delta_fix_margin 0 a replacement fails (its '+' line sits one line after the finding); a CRLF delta.patch never
-# matches its sha; a comment marker inside a string literal cuts the code part there.
+# CHANGED lines only (context lines never count) against the finding's original lines s..e. `edits` places them, no '-' paired
+# with a '+': a '-' line at its old line; a '+' line at the old lines its run of changed lines removes, or, in a run that removes
+# none, at the old line it follows; it is ON s..e when all of those lie in s..e. anchored_lines_changed = a changed line on s..e. fix_signal = that, and the hunks with
+# a change within s..e widened by delta_fix_margin have no changed line beyond it, their `+` lines are at most the widened span,
+# and s..e ITSELF gets a CODE change (`own`): the code part of a line is its text up to its first comment marker, whitespace
+# dropped ('' = not code); per FILE, R and A are the multisets of code parts its patch removes and adds; a removed code part x
+# counts only if it is removed on s..e more often than A holds it, an added one only if added on s..e more often than R holds
+# it. So a moved, re-indented, re-commented or re-ordered line never counts, wherever it lands in that file (a line moved in
+# from ANOTHER file counts here; that file's hunk then needs its own finding, or it is uncited: exit 3). A file type whose
+# prefix the kit does not know cannot tell: a reason. Also: the file was not deleted or renamed, and the comment sits on our
+# reviewed head's RIGHT side. A delta hunk whose changed lines do not all sit within ONE finding's widened lines is a reason
+# too (new code: the full runner). Limits, all on the safe side (exit 3): at delta_fix_margin 0 a replacement fails (its '+'
+# line sits one line after the finding); a CRLF delta.patch never matches its sha; a comment marker inside a string literal
+# cuts the code part there; a code line inserted just BEFORE line s is not on the finding's lines.
 DELTA_PY=$(cat <<'PY'
 import hashlib, json, os, re, sys
 HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -174,40 +177,45 @@ def code_of(t, pre):
     return "".join(x[:cut].split())
 
 def edits(h, pre):
-    """THE line mapping (#785) behind anchored_lines_changed and the code-change rule: [(pos, ins, old, new)] for a hunk's changed
-    lines, context never counted. Each run of changed lines (no context line between) pairs its code '-' lines with its code '+'
-    lines in order: a REPLACEMENT is (the '-' line's old line, False, old code, new code). An unpaired '-' line is a DELETION (its
-    old line, False, code, None); an unpaired '+' line an INSERTION (the old line it goes in before, True, None, code). A line with
-    no code part (blank, comment) pairs with nothing: (its place, ins, '', '')."""
+    """THE placement (#785), the one behind anchored_lines_changed and the code-change rule: [(at, sign, code)] for each changed
+    line of a hunk, context never counted, no '-' paired with any '+'. A '-' line sits at (its old line,). A '+' line sits at
+    the old lines its run of changed lines (no context line between) removes, the ones it may replace; in a run that removes
+    none, at (the old line it follows,), 0 before line 1. A changed line is ON lines s..e when ALL of its `at` lie in s..e (a
+    '+' line that may replace a line outside them is not). code = code_of(text): '' for a blank or comment line (never code)."""
     o, out, i, body = (h[0] if h[1] else h[0] + 1), [], 0, h[6]
     while i < len(body):
         if body[i][:1] not in ("-", "+"):
             o += body[i][:1] in (" ", "")
             i += 1
             continue
-        rem, add = [], []
+        start, add = o, []
         while i < len(body) and body[i][:1] in ("-", "+", "\\"):
             if body[i][:1] == "-":
-                rem.append((o, code_of(body[i][1:], pre))); o += 1
+                out.append(((o,), "-", code_of(body[i][1:], pre))); o += 1
             elif body[i][:1] == "+":
                 add.append(code_of(body[i][1:], pre))
             i += 1
-        rc, ac = [x for x in rem if x[1]], [c for c in add if c]
-        out += [(p, False, "", "") for p, c in rem if not c] + [(o, True, "", "") for c in add if not c]
-        out += [(p, False, c, ac[k]) if k < len(ac) else (p, False, c, None) for k, (p, c) in enumerate(rc)]
-        out += [(o, True, None, c) for c in ac[len(rc):]]
+        at = tuple(range(start, o)) or (start - 1,)
+        out += [(at, "+", c) for c in add]
     return out
 
-def own(hs, s, e, pre):
-    """(touched, code) for a finding's lines s..e over its hunks, from `edits`: `touched` a changed line ON s..e (an inserted
-    line also right after e), `code` a real code change there: a replacement whose code part differs, or a deletion or insertion
-    of a code line that does not reappear on the other side of these hunks (a moved line is no change). Comment-only, blank and
-    whitespace-only rewrites are not code changes; a file whose comment prefixes are unknown (pre None) has none."""
-    lo, hi, ed = min(s, e), max(s, e), [x for h in hs for x in edits(h, pre)]
-    gone, new = {x[2] for x in ed if x[2]}, {x[3] for x in ed if x[3]}
-    mine = [x for x in ed if lo <= x[0] <= hi + x[1]]
-    code = pre is not None and any((o != n) if o and n else bool(o and o not in new) if n is None else bool(n and n not in gone)
-                                   for _, _, o, n in mine)
+def own(fh, hs, s, e, pre):
+    """(touched, code) for a finding's lines s..e: `touched` a changed line placed ON s..e (`edits`) in the hunks hs read for it;
+    `code` a real code change there. R and A are the multisets of code parts the whole FILE's patch (fh, every hunk of the
+    file) removes and adds. A code part x removed k times on s..e counts only if k > A[x]; added k times on s..e only if
+    k > R[x]: every re-added copy is taken to be one from the finding's lines (when the kit cannot tell which copy moved, it
+    does not count). So a moved, re-indented, re-commented or re-ordered line never counts, wherever it lands in that file. A
+    file whose comment prefixes are unknown (pre None) has no code change."""
+    lo, hi = min(s, e), max(s, e)
+    R, A, k = {}, {}, {}
+    for h in fh:
+        for _, sg, c in edits(h, pre):
+            if c:
+                (R if sg == "-" else A)[c] = (R if sg == "-" else A).get(c, 0) + 1
+    mine = [(sg, c) for h in hs for at, sg, c in edits(h, pre) if all(lo <= p <= hi for p in at)]
+    for x in mine:
+        k[x] = k.get(x, 0) + 1
+    code = pre is not None and any(c and n > (A if sg == "-" else R).get(c, 0) for (sg, c), n in k.items())
     return bool(mine), code
 
 def place(h, s, e, m):
@@ -222,11 +230,12 @@ def place(h, s, e, m):
         adds += sg == "+"
     return out, adds
 
-def judge(path, hs, s, e, m):
+def judge(path, fh, hs, s, e, m):
     """the rule for one finding over the hunks cited for it (the gate) or near its lines (the fetch's fix_signal): [] when it
     holds, else every reason. Each hunk: no changed line beyond the finding's lines widened by m, the file not deleted; the '+'
-    lines of all of them at most the widened span; a real CODE change on the finding's own lines (`own`: not a comment, a blank
-    line, a whitespace-only rewrite or a change elsewhere in the hunk). A file whose comment prefix is unknown: a reason."""
+    lines of all of them at most the widened span; a real CODE change on the finding's own lines (`own` over fh, every hunk of
+    its file: not a comment, a blank line, a whitespace-only rewrite, a moved line or a change elsewhere in the hunk). A file
+    whose comment prefix is unknown: a reason."""
     why, adds, pre = [], 0, prefixes(path)
     lo, hi = min(s, e), max(s, e)
     if pre is None:
@@ -238,7 +247,7 @@ def judge(path, hs, s, e, m):
         elif out:
             why.append("hunk %s changes %d line(s) beyond lines %d-%d widened by %d" % (head_of(h), out, lo, hi, m))
         adds += a
-    fix = own(hs, s, e, pre)[1]
+    fix = own(fh, hs, s, e, pre)[1]
     if adds > (hi - lo + 1) + 2 * m:
         why.append("%d added lines at lines %d-%d: more than a fix there (new code)" % (adds, lo, hi))
     if hs and not why and not fix:
@@ -372,12 +381,12 @@ def prior(out, inp, raw, cmp_ok, ev_ok, d, seal):
             else:
                 pre, hs = prefixes(path), (df["hunks"] if df else [])
                 near = [h for h in hs if place(h, ostart, oline, mg)[0] < len(changes(h))]
-                changed = own(near, ostart, oline, pre)[0]
+                changed = own(hs, near, ostart, oline, pre)[0]
                 cited = [head_of(h) for h in near]
                 if not changed:
                     why.append("no change at its lines in the delta")
                 else:
-                    why += judge(path, near, ostart, oline, mg)
+                    why += judge(path, hs, near, ostart, oline, mg)
                     spots[path] = spots.get(path, []) + [(ostart, oline, pre)]
         if total > len(read):
             why.append("its thread has %d comments, only the first 50 and the last were read" % total)
@@ -514,7 +523,7 @@ def check(ctx, dmax, mg, root):
                 got.append(h)
         if got is None:
             continue
-        why = judge(f.get("path"), got, s, e, mg)
+        why = judge(f.get("path"), df["hunks"], got, s, e, mg)
         if why:
             r += ["%s: %s" % (tag, w) for w in why]; continue
         used.update((f.get("path"), h[:4]) for h in got)
