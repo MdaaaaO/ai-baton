@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_pr_review_scripts as base_tests  # noqa: E402  (the module, so its own cases are not collected here)
 import test_pr_review_preview as preview_tests  # noqa: E402
 import test_pr_review_post as post_tests  # noqa: E402
+from tests import hermetic_env  # noqa: E402
 
 FILE = {"filename": "a.txt", "status": "added", "changes": 1, "additions": 1, "deletions": 0}
 
@@ -91,7 +92,7 @@ class VoiceFile(unittest.TestCase):
     def test_a_voice_file_inside_a_repo_checkout_or_under_worktrees_is_refused(self):
         import subprocess
         (self.ws / "co").mkdir()
-        subprocess.run(["git", "init", "-q", str(self.ws / "co")], check=True)
+        subprocess.run(["git", "init", "-q", str(self.ws / "co")], check=True, env=hermetic_env(self.h.tmp))
         (self.ws / "co" / "style.md").write_text("PR branch text\n")
         (self.ws / ".worktrees" / "pr1").mkdir(parents=True)
         (self.ws / ".worktrees" / "pr1" / "style.md").write_text("PR branch text\n")
