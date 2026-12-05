@@ -29,9 +29,10 @@ jobs:
     name: kit-verify
     runs-on: ubuntu-latest
     # The suite runs twice in this job (Engine tests, then Test isolation). `make test` runs its modules in
-    # parallel (#615; serially it outgrew the 10-minute legs), so both runs plus the steps after them fit well
-    # inside the limit.
-    timeout-minutes: 20
+    # parallel (#615; serially it outgrew the 10-minute legs), so both runs plus the steps after them fit
+    # inside the limit. 30 minutes: by 2026-12 the job took 19 to 20 of its former 20 and was cancelled at the limit on
+    # most heads; the forced-signing and python-floor legs (one suite run each, 9 to 10 minutes) moved from 10 to 15.
+    timeout-minutes: 30
     steps:
       # The kit lives at <workspace>/.claude and finds the env store at <workspace>/.context, so
       # check it out one level down and give it a blank store — the same shape setup.sh builds.
@@ -252,9 +253,9 @@ jobs:
     # x64, not `macos-latest` (arm64): GitHub's hosted macOS arm64 pool is capacity-constrained (every job gets a
     # "longer queue times" notice) and twice cancelled this leg unrun on main after the 15-minute timeout, which
     # counts the queue wait (#673). The BSD tools and the 3.2 system bash the leg exists for are the same on both
-    # architectures. 30 minutes: queued minutes are not billed, so the extra budget only outlasts a slow pool.
+    # architectures. 45 minutes (30 until 2026-12, when a run took 29): queued minutes are not billed, so the budget only outlasts a slow pool.
     runs-on: macos-15-intel
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # macOS's system python3 is externally managed (PEP 668) — `pip install` straight into it errors
@@ -313,7 +314,7 @@ jobs:
     needs: changed-paths
     if: needs.changed-paths.outputs.portability == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Force commit signing through a key that does not exist
@@ -339,7 +340,7 @@ jobs:
   python-floor:
     name: python-floor (3.9)
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
