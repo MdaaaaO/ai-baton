@@ -453,6 +453,8 @@ class ReleasePr(unittest.TestCase):
                             ["skills/demo/SKILL.md:1 — release 0.2.0: this file differs from the base's beyond its planned bump; "]),
             "body version line": (lambda r: r.write("skills/demo/SKILL.md", demo.replace("  version: 7", "  version: 8")),
                                   ["skills/demo/SKILL.md:1 — release 0.2.0: this file differs from the base's beyond its planned bump; "]),
+            "line endings": (lambda r: r.write("skills/demo/SKILL.md", demo.replace("\n", "\r\n")),
+                             ["skills/demo/SKILL.md:1 — release 0.2.0: this file differs from the base's beyond its planned bump; "]),
             "agent body": (lambda r: r.write("agents/tri.md", r.root.joinpath("agents/tri.md").read_text() + "more\n"),
                            ["agents/tri.md:1 — release 0.2.0: this file differs from the base's; "]),
         }

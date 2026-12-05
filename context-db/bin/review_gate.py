@@ -190,6 +190,12 @@ def show(ref: str, path: str, cwd: Path = KIT) -> str | None:
     return r.stdout if r.returncode == 0 else None
 
 
+def show_raw(ref: str, path: str, cwd: Path = KIT) -> bytes | None:
+    """The blob's exact bytes: no newline translation, no decoding (a release PR is compared byte for byte)."""
+    r = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=cwd, capture_output=True)
+    return r.stdout if r.returncode == 0 else None
+
+
 def meta(text: str | None) -> tuple[int | None, str]:
     """(metadata.version as int, metadata.updated) from a unit's text; (None, "") when absent or unparsable."""
     fm = fmt.parse(text) if text else None
@@ -328,7 +334,7 @@ def release_findings(base: str, head: str, release: str, cwd: Path, files: dict[
     out: list[str] = []
     done: set[str] = set()  # paths already refused with a more specific message
     judged = {row[0] for row in planned}
-    expected: dict[str, str] = {}  # bump rows: the head text the plan allows
+    expected: dict[str, bytes] = {}  # bump rows: the head bytes the plan allows
     for unit, v_tag, v_base, action in planned:
         after = show(head, unit, cwd) if unit in t_head else None
         if after is None:
@@ -354,15 +360,16 @@ def release_findings(base: str, head: str, release: str, cwd: Path, files: dict[
             done.add(unit)
             continue
         try:
-            expected[unit] = ru.set_meta(show(base, unit, cwd) or "", unit, want, u_head)
-        except ru.Fail as e:
+            raw = (show_raw(base, unit, cwd) or b"").decode("utf-8")  # line endings kept, as release_units reads it
+            expected[unit] = ru.set_meta(raw, unit, want, u_head).encode("utf-8")
+        except (ru.Fail, UnicodeDecodeError) as e:
             out.append(f"[STOP] {unit}:1 — release {release}: the base text cannot take the bump — {e} ({RULE_BUMP})")
             done.add(unit)
     for path in sorted(set(t_base) | set(t_head)):
         if path in done:
             continue
         if path in expected:
-            same = show(head, path, cwd) == expected[path] and t_base.get(path, "").split()[0] == t_head[path].split()[0]
+            same = show_raw(head, path, cwd) == expected[path] and t_base.get(path, "").split()[0] == t_head[path].split()[0]
         else:
             same = t_base.get(path) == t_head.get(path)
         if not same and path not in judged and path in t_base and path in t_head and is_unit_file(path):
