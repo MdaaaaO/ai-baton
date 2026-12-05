@@ -366,7 +366,7 @@ class DeltaFetch(unittest.TestCase):
     def test_the_gate_refuses_a_delta_that_holds_code_no_finding_is_at(self):
         """The review's cases B, C, D, E and I (and a whitespace-only rewrite) exit 3 at the gate, from a bundle whose prior.json
         is eligible and sealed: the gate's own rule, not the fetch's, refuses them. The plain fix (A) still exits 0.
-        origin/main passes B, C, D, E and I (exit 0)."""
+        The first version of this gate (2a770bd, the pre-ready review's gate table) passed B, C, D, E and I with exit 0."""
         for name, hunks in SHAPES.items():
             with self.subTest(name):
                 d = self.sealed_bundle(name, hunks)
