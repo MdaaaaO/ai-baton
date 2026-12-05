@@ -10,11 +10,15 @@ and two modules never write one store at the same time.
 A module's output prints as one block when it finishes, so blocks never interleave. The longest modules start first
 (file size stands in for run time) so the last one to start is a short one. Exit 0 only when every module passed.
 
-    python3 tests/run_parallel.py [--jobs N] [--list FILE | module …]   # from context-db/; `make test [JOBS=N]` calls it
+    python3 tests/run_parallel.py [--jobs N] [--shard I/N] [--list FILE | module …]   # from context-db/; `make test [JOBS=N]` calls it
 
-`--list FILE` runs the modules a list file names (tests/portability.txt, the portability legs' subset) instead of every
+`--list FILE` runs the modules a list file names (tests/portability.txt, signing.txt: the portability legs' subsets) instead of every
 tests/test_*.py: one module per line, `#` comments and blank lines allowed. A name that is padded, repeated, not a
 `test_*` module or has no file exits 2 before anything runs. Exit 2 is also a bad --jobs or --list given with modules.
+
+`--shard I/N` runs one of N disjoint, balanced parts of the selected modules (the list, or every module): the modules
+are dealt out longest first, each to the part with the least file size so far. The N parts together run every module
+once. A value that is not I/N with 1 <= I <= N exits 2 before anything runs.
 """
 import argparse
 import os
@@ -68,6 +72,26 @@ def read_list(path):
     return longest_first(names)
 
 
+def parse_shard(text):
+    """`i/n` as (i, n) with 1 <= i <= n; ValueError on anything else."""
+    m = re.fullmatch(r"(\d+)/(\d+)", text)
+    if not m or not 1 <= int(m.group(1)) <= int(m.group(2)):
+        raise ValueError(f"--shard {text!r} is not i/n with 1 <= i <= n")
+    return int(m.group(1)), int(m.group(2))
+
+
+def shard_of(names, index, count):
+    """Shard `index` of `count` of `names` (longest first): each module goes to the shard with the least file size so far.
+
+    Deterministic, disjoint, and the shards together hold every name once; the result keeps longest-first order."""
+    loads, dealt = [0] * count, [[] for _ in range(count)]
+    for n in longest_first(names):
+        k = min(range(count), key=lambda i: (loads[i], i))
+        loads[k] += (TESTS / f"{n}.py").stat().st_size
+        dealt[k].append(n)
+    return dealt[index - 1]
+
+
 def run_one(module):
     env = {k: v for k, v in os.environ.items() if k != "CONTEXT_ROOT"}
     start = time.monotonic()
@@ -82,6 +106,8 @@ def main(argv=None):
                     help="modules run at once (default: the CPU count)")
     ap.add_argument("--list", dest="list_file", metavar="FILE",
                     help="run the modules this list file names (one per line) instead of every test module")
+    ap.add_argument("--shard", metavar="I/N",
+                    help="run only shard I of N (1 <= I <= N) of the selected modules, dealt out longest first")
     ap.add_argument("module", nargs="*", help="test modules to run (default: every tests/test_*.py)")
     args = ap.parse_args(argv)
     if args.jobs < 1:
@@ -90,6 +116,12 @@ def main(argv=None):
         ap.error("--list needs a file name")
     if args.list_file and args.module:
         ap.error("--list and module names are exclusive")
+    shard = None
+    if args.shard is not None:
+        try:
+            shard = parse_shard(args.shard)
+        except ValueError as e:
+            ap.error(str(e))
     if args.list_file:
         try:
             todo = read_list(args.list_file)
@@ -98,6 +130,11 @@ def main(argv=None):
             return 2
     else:
         todo = modules(args.module)
+    if shard:
+        todo = shard_of(todo, *shard)
+        if not todo:
+            print(f"run_parallel: shard {args.shard} holds no module", file=sys.stderr)
+            return 2
     jobs = max(1, min(args.jobs, len(todo)))
     lock = threading.Lock()
     ran = skipped = 0

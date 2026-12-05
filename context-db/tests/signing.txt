@@ -1,0 +1,24 @@
+# The modules the forced-signing leg runs (a hostile global git config: commit.gpgsign=true, a signer that cannot exist).
+# One module is listed when its fixtures make a commit, tag or push, or read git config, picked by reading each fixture
+# (a module that only mentions `git commit` in a string, or only runs `git init`, is not here). Every name is also in
+# portability.txt. Each name is a tests/<name>.py; one per line, sorted; run with `make test TEST_LIST=tests/signing.txt`.
+test_commit_msg_hook
+test_ctx_adapter_sync
+test_ctx_sync
+test_hermetic_fixtures
+test_kit_copy_tracked
+test_kit_release
+test_mission
+test_release_manifest
+test_review_gate
+test_sign_queue_detached_push
+test_sign_queue_enqueue_args
+test_sign_queue_guards
+test_sign_queue_home
+test_sign_queue_lease_check
+test_sign_queue_resign
+test_sign_queue_supersede
+test_sign_queue_unsigned_range
+test_sketch
+test_skill_scripts
+test_sync_sh
