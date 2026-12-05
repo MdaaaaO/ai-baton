@@ -79,6 +79,9 @@ claude_sync:
 # ref with `context-db/bin/bump_marketplace_ref.py` as a second commit on the same release branch — squashed
 # into one `chore(release):` commit with everything else at merge, so an install still resolves the tagged
 # release, not whatever main holds when it updates. A failed pin leaves the branch and worktree too.
+# Before the pin, `context-db/bin/release_units.py` bumps metadata.version and sets metadata.updated of every skill or
+# agent changed since the last tag (a PR never does, #906) and commits that on the branch; a failed bump keeps the
+# branch and worktree, prints the command that finishes it and exits 1. kit_release_dry prints what it would bump.
 #   make kit_release_dry               # the next version and its changelog section (as of origin/main), nothing written
 #   make kit_release [LEVEL=minor]     # branch, commit, push, PR (LEVEL: major|minor|patch|X.Y.Z; default inferred)
 # Below 1.0.0, an inferred major (a `BREAKING CHANGE:`/Machines footer) is cut as a minor instead — every machine
@@ -134,7 +137,24 @@ kit_release_dry kit_release:
 	    echo "  git -C '$(KIT_CHECKOUT)' worktree remove '$(_REL_ABS)' && git -C '$(KIT_CHECKOUT)' branch -D $$br"; \
 	    exit $$rc; \
 	  fi; \
+	  if [ $$rc -eq 0 ] && [ -z "$$br" ] && [ -n "$(filter kit_release_dry,$@)" ]; then \
+	    ( cd "$(_REL_WT)" && python3 context-db/bin/release_units.py --dry-run ); urc=$$?; \
+	    if [ $$urc -ne 0 ]; then \
+	      echo "kit_release_dry: release_units.py could not plan the unit bumps (exit $$urc, above)"; \
+	      git -C "$(KIT_CHECKOUT)" worktree remove --force "$(_REL_ABS)"; exit $$urc; \
+	    fi; \
+	  fi; \
 	  if [ $$rc -eq 0 ] && [ -n "$$br" ]; then \
+	    if ! ( cd "$(_REL_WT)" && python3 context-db/bin/release_units.py \
+	           && git add -u \
+	           && { git diff --cached --quiet || git commit -q -m "chore(release): bump changed units"; } \
+	           && git push -q origin HEAD ); then \
+	      echo "kit_release: bumping the changed units failed on $$br — kept it and its worktree, the PR is open without the bumps:"; \
+	      echo "  worktree  $(_REL_ABS)"; \
+	      echo "  branch    $$br"; \
+	      echo "  cd '$(_REL_ABS)' && python3 context-db/bin/release_units.py && git add -u && git commit -m 'chore(release): bump changed units' && git push origin HEAD"; \
+	      exit 1; \
+	    fi; \
 	    if ! ( cd "$(_REL_WT)" && python3 context-db/bin/bump_marketplace_ref.py \
 	           && git add .claude-plugin/marketplace.json \
 	           && { git diff --cached --quiet || git commit -q -m "chore(release): pin marketplace ref"; } \

@@ -37,7 +37,7 @@ Kit reference: `$BATON/README.md`.
   (`type(scope): description`, tracker key inside, ≤72 chars) unless overridden;
   `commit_style.py resolve|check|title` decides; never infer it from the log or add a marker to
   someone else's repo. Spec: `docs/commit-style.md`.
-- A kit behaviour change bumps its `metadata.version` and `metadata.updated`.
+- A kit PR never edits `metadata.version`/`updated`; the release bumps them.
 - Never resolve a PR review thread waiting on a named third party — the open thread is the merge gate —
   unless the commenter approved after our reply; then resolve their threads ourselves.
 
