@@ -279,16 +279,37 @@ def meta_line(text: str, key: str) -> int:
     return 1
 
 
-VERSION_LINE = re.compile(r"^\s+(?:version|updated):.*$", re.M)
+def is_unit_file(path: str) -> bool:
+    """`skills/<x>/SKILL.md` or `agents/<x>.md`: the file that carries a unit's frontmatter."""
+    parts = path.split("/")
+    return (len(parts) == 3 and parts[0] == "skills" and parts[2] == "SKILL.md") or (len(parts) == 2 and parts[0] == "agents")
 
 
-def release_findings(base: str, head: str, release: str, cwd: Path, files: dict[str, str]) -> list[str]:
-    """A release PR carries exactly the planned unit bumps (#906, DW-9): the gate computes the plan itself —
-    `release_units.plan` against the last `v*` tag reachable from the BASE, over every unit changed on the base since
-    that tag (the release branch's merge base is an ancestor of the base, so a unit merged after the cut counts too)
-    — and refuses a missing, an extra or a wrong bump, and any other change to a unit. No reachable tag: refused."""
+def unit_tree(ref: str, cwd: Path = KIT) -> dict[str, str]:
+    """{path: "<mode> <object id>"} for every file under a unit at `ref`: anything under `skills/<x>/` (README.md
+    included) and `agents/<x>.md`."""
+    out: dict[str, str] = {}
+    for line in git("ls-tree", "-r", "-z", ref, "--", "skills", "agents", cwd=cwd).split("\0"):
+        if not line:
+            continue
+        info, path = line.split("\t", 1)
+        mode, _kind, sha = info.split()
+        parts = path.split("/")
+        if (parts[0] == "skills" and len(parts) >= 3) or (parts[0] == "agents" and len(parts) == 2 and path.endswith(".md")):
+            out[path] = f"{mode} {sha}"
+    return out
+
+
+def release_findings(base: str, head: str, release: str, cwd: Path, files: dict[str, str] | None = None) -> list[str]:
+    """A release PR carries the planned unit bumps and nothing else under a unit (#906, DW-9). The gate computes the
+    plan itself — `release_units.plan` against the last `v*` tag reachable from the BASE, over every unit changed on
+    the base since that tag — and then holds ONE rule: every file under a unit at the head equals the base's file,
+    except that a unit on a bump row has, in its frontmatter only, `metadata.version` at the planned number and
+    `metadata.updated` inside the gate's window (on or after the base's date, no later than tomorrow in UTC). The
+    expected text is built with the release script's own `set_meta` on the base text, so writer and judge cannot
+    drift. Any other difference — a line, an added, deleted or renamed file, a keep row's unit — is refused. No
+    reachable tag, or a plan that cannot be computed: refused. `files` is unused (the rule reads both trees whole)."""
     import release_units as ru  # lazy: release_units imports this module
-    out: list[str] = []
     try:
         tag = ru.last_tag(cwd, base)
     except ru.Fail:
@@ -299,43 +320,61 @@ def release_findings(base: str, head: str, release: str, cwd: Path, files: dict[
         planned = ru.plan(cwd, tag, base)
     except ru.Fail as e:
         return [f"[STOP] VERSION:1 — release {release}: the gate cannot plan the unit bumps — {e} ({RULE_BUMP})"]
-    mb = merge_base(base, head, cwd)
-    again = (f"re-run `python3 context-db/bin/release_units.py` on the release branch and push; if the unit changed "
-             f"on the base after the cut, merge the base in first or cut the release again")
-    judged = {row[0] for row in planned}  # every planned unit's version line is judged above
+    again = ("re-run `python3 context-db/bin/release_units.py` on the release branch and push; if the base changed "
+             "the unit after the cut, merge the base in first or cut the release again")
+    other = ("a release PR carries the planned bumps and nothing else under a unit: restore it from the base (merge "
+             "the base in, or cut the release again, if the base changed it after the cut)")
+    t_base, t_head = unit_tree(base, cwd), unit_tree(head, cwd)
+    out: list[str] = []
+    done: set[str] = set()  # paths already refused with a more specific message
+    judged = {row[0] for row in planned}
+    expected: dict[str, str] = {}  # bump rows: the head text the plan allows
     for unit, v_tag, v_base, action in planned:
-        want = v_tag + 1 if action == "bump" else v_base
-        after = show(head, unit, cwd)
+        after = show(head, unit, cwd) if unit in t_head else None
         if after is None:
             out.append(f"[STOP] {unit}:1 — release {release}: the base has this unit but the release branch does not; "
                        f"cut the release again from the current base ({RULE_BUMP})")
+            done.add(unit)
             continue
+        if action != "bump":
+            continue  # a keep row: its files must equal the base's, checked below with every other path
+        want = v_tag + 1
         v_head, u_head = meta(after)
-        line = meta_line(after, "version")
         if v_head != want:
-            what = "misses its bump" if action == "bump" and v_head == v_base else "has the wrong version"
-            out.append(f"[STOP] {unit}:{line} — release {release}: `{unit_name(unit)}` changed since {tag} and {what}: "
-                       f"`metadata.version` is {v_head!r}, the plan says {want}; {again} ({RULE_BUMP})")
+            what = "misses its bump" if v_head == v_base else "has the wrong version"
+            out.append(f"[STOP] {unit}:{meta_line(after, 'version')} — release {release}: `{unit_name(unit)}` changed "
+                       f"since {tag} and {what}: `metadata.version` is {v_head!r}, the plan says {want}; {again} ({RULE_BUMP})")
+            done.add(unit)
             continue
-        if action == "bump":
-            _vb, u_base = meta(show(base, unit, cwd))
-            if not u_head or (u_base and u_head < u_base) or u_head > latest_date():
-                out.append(f"[STOP] {unit}:{meta_line(after, 'updated')} — release {release}: `metadata.updated` is "
-                           f"{u_head!r} (base {u_base!r}); the bump sets the release date ({RULE_BUMP})")
-    moved = renamed_from(base, head, cwd)
-    for path in sorted(files):
-        unit = unit_of(path)
-        if not unit or files[path] == "D" and path != unit:
+        _vb, u_base = meta(show(base, unit, cwd))
+        if not ru.DATE.match(u_head or "") or (u_base and u_head < u_base) or u_head > latest_date():
+            out.append(f"[STOP] {unit}:{meta_line(after, 'updated')} — release {release}: `metadata.updated` is "
+                       f"{u_head!r} (base {u_base!r}); the bump sets the release date, on or after the base's and no "
+                       f"later than tomorrow in UTC ({RULE_BUMP})")
+            done.add(unit)
             continue
-        before, after = show(mb, moved.get(path, path), cwd), show(head, path, cwd)
-        if path != unit or before is None or after is None \
-                or VERSION_LINE.sub("", before) != VERSION_LINE.sub("", after):
-            out.append(f"[STOP] {path}:1 — release {release} changes `{unit_name(unit)}` beyond its version lines; a "
-                       f"release PR carries only the planned bumps: move that change to its own PR ({RULE_BUMP})")
-        elif unit not in judged and meta(before) != meta(after):
-            out.append(f"[STOP] {unit}:{meta_line(after, 'version')} — release {release}: `{unit_name(unit)}` has no "
-                       f"change since {tag}, so the plan has no bump for it; restore its version lines from the base "
-                       f"({RULE_BUMP})")
+        try:
+            expected[unit] = ru.set_meta(show(base, unit, cwd) or "", unit, want, u_head)
+        except ru.Fail as e:
+            out.append(f"[STOP] {unit}:1 — release {release}: the base text cannot take the bump — {e} ({RULE_BUMP})")
+            done.add(unit)
+    for path in sorted(set(t_base) | set(t_head)):
+        if path in done:
+            continue
+        if path in expected:
+            same = show(head, path, cwd) == expected[path] and t_base.get(path, "").split()[0] == t_head[path].split()[0]
+        else:
+            same = t_base.get(path) == t_head.get(path)
+        if not same and path not in judged and path in t_base and path in t_head and is_unit_file(path):
+            v_was, v_now = meta(show(base, path, cwd))[0], meta(show(head, path, cwd))[0]
+            if v_was != v_now:
+                out.append(f"[STOP] {path}:{meta_line(show(head, path, cwd), 'version')} — release {release}: "
+                           f"`{unit_name(path)}` has no change since {tag}, so the plan has no bump for it; {other} ({RULE_BUMP})")
+                continue
+        if not same:
+            how = "is not on the base" if path not in t_base else "is gone" if path not in t_head else "differs from the base's"
+            beyond = " beyond its planned bump" if path in expected else ""
+            out.append(f"[STOP] {path}:1 — release {release}: this file {how}{beyond}; {other} ({RULE_BUMP})")
     return out
 
 

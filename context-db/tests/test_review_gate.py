@@ -379,7 +379,93 @@ class ReleasePr(unittest.TestCase):
             self.assertEqual(len(f), 3, f)
             self.assertIn("skills/demo/SKILL.md:5 — release 0.2.0: `demo` changed since v0.1.0 and has the wrong version: `metadata.version` is 3, the plan says 2", f[0])
             self.assertIn("agents/tri.md:5 — release 0.2.0: `tri` has no change since v0.1.0, so the plan has no bump", f[1])
-            self.assertIn("skills/demo/extra.sh:1 — release 0.2.0 changes `demo` beyond its version lines", f[2])
+            self.assertIn("skills/demo/extra.sh:1 — release 0.2.0: this file is not on the base; a release PR carries "
+                          "the planned bumps and nothing else under a unit", f[2])
+
+    def on_main(self, r: "Repo", rel: str, text: str) -> None:
+        """Land a change on main after the cut and merge it into the release branch (the base moved on)."""
+        sh(r.root, "git", "checkout", "-q", "main")
+        r.write(rel, text); r.commit(f"feat: {rel}")
+        sh(r.root, "git", "checkout", "-q", "release/v0.2.0")
+        sh(r.root, "git", "merge", "-q", "main")
+
+    def assert_refused(self, r: "Repo", *wants: str) -> None:
+        f = r.gate()
+        self.assertEqual(len(f), len(wants), f)
+        for got, want in zip(f, wants):
+            self.assertIn(want, got)
+
+    OTHER = "a release PR carries the planned bumps and nothing else under a unit"
+
+    def test_a_keep_row_unit_must_equal_the_base_even_its_updated_date(self):
+        # WARN 1: a unit new since the tag is a keep row; its `updated`, version and body stay the base's
+        fresh = "---\nname: fresh\ndescription: x\nmetadata:\n  version: \"1\"\n  updated: \"2026-11-01\"\n---\nbody\n"
+        for label, text in (("updated", fresh.replace("2026-11-01", "2026-11-02")),
+                            ("version", fresh.replace('"1"', '"2"')),
+                            ("body", fresh + "more\n")):
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                r = self.released(tmp)
+                self.on_main(r, "agents/fresh.md", fresh)
+                self.assertIn("keep  agents/fresh.md  1 (new since the tag)", self.bump(r))
+                self.assertEqual(r.gate(), [])
+                r.write("agents/fresh.md", text); r.commit(label)
+                self.assert_refused(r, f"agents/fresh.md:1 — release 0.2.0: this file differs from the base's; {self.OTHER}")
+
+    def test_a_plan_that_cannot_be_computed_is_refused(self):
+        # WARN 2: the plan-failure STOP — a changed unit whose version is not an integer
+        with tempfile.TemporaryDirectory() as tmp:
+            r = self.released(tmp)
+            self.on_main(r, "skills/demo/SKILL.md", UNIT.format(v="x", u="2026-09-01", req="", body=""))
+            self.assert_refused(r, "[STOP] VERSION:1 — release 0.2.0: the gate cannot plan the unit bumps — "
+                                   "skills/demo/SKILL.md: `metadata.version` is missing or not an integer")
+
+    def test_a_unit_the_release_branch_lacks_is_refused(self):
+        # WARN 2: the unit-missing STOP
+        with tempfile.TemporaryDirectory() as tmp:
+            r = self.released(tmp)
+            self.bump(r)
+            r.rm("skills/demo/SKILL.md"); r.commit("drop demo")
+            self.assert_refused(r, "skills/demo/SKILL.md:1 — release 0.2.0: the base has this unit but the release "
+                                   "branch does not; cut the release again from the current base")
+
+    def test_a_bump_rows_updated_date_sits_in_the_window(self):
+        # WARN 2: the bump row's `updated` check — before the base's date, past tomorrow in UTC, not a date
+        for bad in ("2026-08-31", "2099-01-01", "soon"):
+            with self.subTest(bad), tempfile.TemporaryDirectory() as tmp:
+                r = self.released(tmp)
+                self.bump(r)
+                r.write("skills/demo/SKILL.md", UNIT.format(v="2", u=bad, req="", body="")); r.commit(bad)
+                self.assert_refused(r, f"skills/demo/SKILL.md:6 — release 0.2.0: `metadata.updated` is {bad!r} (base '2026-09-01')")
+
+    def test_any_other_change_under_a_unit_is_refused_naming_the_file(self):
+        # NIT 3 / NIT 4 and the attacker's list: a deletion, a rename, a mode change, a frontmatter key besides the
+        # bump, a body line shaped like a version line — each passes no release PR
+        demo = UNIT.format(v="2", u="2026-12-05", req="", body="  version: 7\n")
+        cases = {
+            "delete": (lambda r: r.rm("skills/demo/README.md"),
+                       ["skills/demo/README.md:1 — release 0.2.0: this file is gone; "]),
+            "rename": (lambda r: sh(r.root, "git", "mv", "skills/demo/run.sh", "skills/demo/go.sh"),
+                       ["skills/demo/go.sh:1 — release 0.2.0: this file is not on the base; ",
+                        "skills/demo/run.sh:1 — release 0.2.0: this file is gone; "]),
+            "mode": (lambda r: os.chmod(r.root / "skills/demo/run.sh", 0o755),
+                     ["skills/demo/run.sh:1 — release 0.2.0: this file differs from the base's; "]),
+            "frontmatter": (lambda r: r.write("skills/demo/SKILL.md", demo.replace("  reviewed: \"2026-09-01\"", "  reviewed: \"2026-12-05\"")),
+                            ["skills/demo/SKILL.md:1 — release 0.2.0: this file differs from the base's beyond its planned bump; "]),
+            "body version line": (lambda r: r.write("skills/demo/SKILL.md", demo.replace("  version: 7", "  version: 8")),
+                                  ["skills/demo/SKILL.md:1 — release 0.2.0: this file differs from the base's beyond its planned bump; "]),
+            "agent body": (lambda r: r.write("agents/tri.md", r.root.joinpath("agents/tri.md").read_text() + "more\n"),
+                           ["agents/tri.md:1 — release 0.2.0: this file differs from the base's; "]),
+        }
+        for label, (act, wants) in cases.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                r = self.released(tmp)
+                self.on_main(r, "skills/demo/SKILL.md", UNIT.format(v="1", u="2026-09-01", req="", body="  version: 7\n"))
+                self.bump(r)
+                self.assertEqual(r.root.joinpath("skills/demo/SKILL.md").read_text(), demo)
+                self.assertEqual(r.gate(), [])
+                act(r)
+                sh(r.root, "git", "add", "-A"); sh(r.root, "git", "commit", "-q", "-m", label)
+                self.assert_refused(r, *[w + self.OTHER for w in wants])
 
     def test_no_reachable_tag_is_refused_and_says_why(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -446,7 +532,7 @@ class Evidence(unittest.TestCase):
             ev = r.ev()
             self.assertEqual(ev["tier0"], [])
             text = evidence.render(ev, "x")
-            self.assertIn("release 0.2.0: each unit changed since the last tag carries exactly its planned bump", text)
+            self.assertIn("release 0.2.0: a release PR carries exactly the planned bumps; a missing, extra or wrong bump, or any other change under a unit, is refused", text)
             self.assertNotIn("no existing unit's `metadata.version`", text)
 
     def test_tier0_failure_is_shown_as_decided(self):

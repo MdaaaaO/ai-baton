@@ -146,7 +146,7 @@ def render(ev: dict, rules_source: str) -> str:
     else:
         L.append("PASSED: leak shapes on every added line (chat/user ids, ticket keys, account ids, org hosts, timezone literals, e-mails, "
                  "home paths, token shapes); "
-                 + (f"release {ev['release']}: each unit changed since the last tag carries exactly its planned bump, no other unit changed"
+                 + (f"release {ev['release']}: a release PR carries exactly the planned bumps; a missing, extra or wrong bump, or any other change under a unit, is refused"
                     if ev.get("release") else
                     "no existing unit's `metadata.version` / `updated` changed (the release sets them), a new unit at version 1")
                  + (" (`--skip-bump` was passed: it no longer changes the verdict)" if ev["skip_bump"] else "")

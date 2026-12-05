@@ -213,6 +213,17 @@ class KitReleaseMarketplaceRef(unittest.TestCase):
                               env=self.env, capture_output=True, text=True, check=True).stdout
         self.assertIn('version: "4"', unit)
 
+    def test_the_dry_run_with_no_reachable_tag_exits_2_and_removes_its_worktree(self):
+        # #906: no `v*` tag to diff from — release_units.py exits 2 and the dry run passes that code on
+        self.git("--git-dir", str(self.origin), "tag", "-d", "v0.1.0", cwd=self.tmp)
+        self.clone(self.ws / ".claude")
+        r = subprocess.run([MAKE, "-s", "-f", str(KIT / "workspace.mk"), f"_CREL={self.crel}", "kit_release_dry"],
+                           cwd=self.ws, env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("no `v[0-9]*` tag reachable from HEAD", r.stderr)
+        self.assertIn("kit_release_dry: release_units.py could not plan the unit bumps (exit 2, above)", r.stdout)
+        self.assertFalse((self.ws / ".worktrees" / "kit_release-run").exists())
+
     def test_a_failed_bump_keeps_the_branch_and_worktree_and_exits_1(self):
         bad = self.tmp / "bad"
         self.clone(bad)

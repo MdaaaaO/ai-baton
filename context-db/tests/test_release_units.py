@@ -146,6 +146,24 @@ class ReleaseBumps(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertIn(f'updated: "{date.today().isoformat()}"', k.text("skills/changed/SKILL.md"))
 
+    def test_the_default_date_is_local_today_and_inside_the_gates_window(self):
+        # the date release_units writes is the machine's local today; review_gate accepts up to tomorrow in UTC,
+        # which no local today on Earth (UTC-12 .. UTC+14) exceeds, so the gate never refuses the script's own bump
+        from datetime import date, datetime, timedelta, timezone
+        import review_gate as gate
+        with tempfile.TemporaryDirectory() as tmp:
+            k = Kit(tmp)
+            k.write("skills/changed/run.sh", "#!/bin/sh\n"); k.commit("feat: x")
+            rc, out, err = k.run()
+            self.assertEqual((rc, err), (0, ""), out)
+            today = date.today().isoformat()
+            self.assertIn(f"bump  skills/changed/SKILL.md  3 → 4  updated {today}", out)
+            self.assertLessEqual(today, gate.latest_date())
+            self.assertGreaterEqual(today, "2026-09-01")  # on or after the base's date: the gate's lower bound
+            for east in (14, -12):  # the extreme zones: their today never passes tomorrow in UTC
+                there = (datetime.now(timezone.utc) + timedelta(hours=east)).date().isoformat()
+                self.assertLessEqual(there, gate.latest_date(), east)
+
 
 if __name__ == "__main__":
     unittest.main()
