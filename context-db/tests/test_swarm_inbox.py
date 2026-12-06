@@ -145,6 +145,31 @@ class Local(Case):
         self.assertIn("ref=aaa1", self.out("local", KEY))
 
 
+    def test_acks_give_no_item_and_a_repeated_id_gives_one_but_the_mark_counts_all(self):
+        """DW-1: two ACK records and a READY present twice give one item; READ-TO counts every record read."""
+        ready = self.rec("READY", "7", "2026-11-01T09:00:00Z", "bbb1")
+        self.box("lane-7", "out", self.rec("CLAIMED", "7", "2026-11-01T08:00:00Z", "bbb0"), ready,
+                 dict(ready, resent=True, at="2026-11-01T09:30:00Z"))
+        self.box("orchestrator", "in", self.rec("ACK", "5", "2026-11-01T10:00:00Z", "ccc1"),
+                 self.rec("ACK", "5", "2026-11-01T10:01:00Z", "ccc2"))
+        out = self.out("local", KEY).splitlines()
+        items = [x for x in out if x.startswith("ITEM")]
+        self.assertEqual(len([x for x in items if "ref=bbb1" in x]), 1, items)
+        self.assertFalse([x for x in items if "ACK" in x or "ref=ccc" in x], items)
+        self.assertEqual(out[-1], "READ-TO lane-7/out=3 orchestrator/in=2")
+
+    def test_only_acks_unread_is_no_op_but_the_mark_still_moves(self):
+        self.box("orchestrator", "in", self.rec("ACK", "5", "2026-11-01T10:00:00Z", "ccc1"))
+        out = self.out("local", KEY).splitlines()
+        self.assertEqual(out, ["NO-OP", "READ-TO orchestrator/in=1"])
+
+    def test_a_line_over_300_characters_already_in_a_box_is_still_read(self):
+        long = "BLOCKED 7 input orchestrator v=1 id=ddd1 from=lane-7 note=" + "x" * 400
+        self.box("lane-7", "out", {"word": "BLOCKED", "ticket": "7", "line": long, "id": "ddd1", "from": "lane-7",
+                                   "at": "2026-11-01T09:00:00Z"})
+        self.assertIn("x" * 400, self.out("local", KEY))
+
+
 class Since(Case):
     def test_none_then_moves_forward_only(self):
         self.assertEqual(self.out("since", KEY).strip(), "none")

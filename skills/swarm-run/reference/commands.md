@@ -17,6 +17,6 @@ the orchestrator's registered name, the `from=` on its lines.
 | 8 | `python3 $E/gates.py status <plan>` · `python3 $E/gates.py sign <plan> VG-<n> --by owner --decision "<line>"` · `… status <key> <t> blocked --reason "…"` · `… status <key> <t> done` |
 | 10 | `python3 $E/swarm.py render <key>` |
 
-A fix request carries its findings inline, never as a file path alone: a scratch file can be lost in a restart.
+A fix request carries its findings in the worker's assignment file under the store (a path that outlives a restart, never a scratch file); the line holds one sentence in `note`, `reason` and `ran` hold 300 characters at most (`format` and `send` refuse more). The verifier's return line is read with `swarm_msg.py parse-verdict` (exit 3 empty, 4 a second line, 5 not the grammar).
 `swarm.py assign` refuses past the caps, before the plan's go, under a `STOP` or `HOLD` and with a dependency not done;
 a refusal is the answer, never a reason to retry around it.

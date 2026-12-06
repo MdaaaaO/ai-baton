@@ -17,8 +17,14 @@ Usage:
       word, a missing field and a grammar version it does not read are refused (exit 2), naming what is accepted.
   swarm_msg.py send --key <key> <worker> <line | record | -> [--inbox]
       Appends one validated record to <worker>'s outbox, or with --inbox to its inbox.
-      A second send of an id that box already holds appends one copy, marked `resent`, with a fresh `at`; a further one
+      A line whose id that box already holds for another word is refused, naming both words.
+      `note`, `reason` and `ran` hold 300 characters at most, checked by `format` and `send`; a longer one already in a
+      box is read as it stands. A second send of an id that box already holds appends one copy, marked `resent`, with a fresh `at`; a further one
       changes nothing. The copy sits after the read mark, so `drain` shows the line again.
+  swarm_msg.py parse-verdict <line | ->
+      Reads the verifier's one return line (`agents/verifier.md` § Return), `PASS|FAIL <ticket> <head> phase=read|merged|gates
+      <ids> · <why>`, and prints it as JSON: `verdict`, `ticket`, `head`, `phase`, `ids`, `tail`. Exit 3: nothing on the
+      input; 4: a second non-empty line; 5: one line that is not that grammar; 2: bad usage.
   swarm_msg.py drain --key <key> <worker> [--outbox] [--json]
       Prints <worker>'s unread inbox lines (the orchestrator drains an outbox with --outbox) and marks them read; the mark
       is `in.read` / `out.read` beside the file, never in it.
@@ -43,7 +49,8 @@ in `<lane>/in`; a line in `<lane>/in` uses its stored `from`. Known leftover, in
 was once an orchestrator and later acts as a worker in the same key still reads as the orchestrator's, so it can show a
 false `resend`.
 
-Exit codes: 0 ok; 1 absent (`ack`: no such id); 2 bad usage, a refused line or an I/O error. Stdlib only.
+Exit codes: 0 ok; 1 absent (`ack`: no such id); 2 bad usage, a refused line or an I/O error;
+`parse-verdict` also 3 (empty input), 4 (a second non-empty line), 5 (one line, not the verdict grammar). Stdlib only.
 """
 from __future__ import annotations
 import argparse
@@ -69,12 +76,25 @@ NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SHA_RE = re.compile(r"[0-9a-f]{7,64}")
 ID_RE = re.compile(r"[A-Za-z0-9]{3,16}")
 KEY_VALUE_RE = re.compile(r"([a-z_]+)=(.*)", re.S)
+FREE_TEXT_MAX = 300                # `note`, `reason`, `ran`: one sentence; the findings live in the assignment file
+FREE_TEXT_FIELDS = ("note", "reason", "ran")
+EXIT_EMPTY, EXIT_TWO_LINES, EXIT_NOT_VERDICT = 3, 4, 5
+VERDICT_RE = re.compile(r"(PASS|FAIL) (\S+) ([0-9a-f]{7,64}|-) phase=(read|merged|gates) "
+                        r"((?:DW|VG)-\d+(?:, (?:DW|VG)-\d+)*|-) · (\S.*)")
 BLOCKED_REASONS = ("budget", "stop", "lease", "scope", "input")
 
 
 class MsgError(Exception):
     """A refused line, bad usage or a failed read: exit 2."""
     code = 2
+
+
+class VerdictError(MsgError):
+    """A verdict line the parser refuses: exit 3 (empty), 4 (a second line) or 5 (not the grammar)."""
+
+    def __init__(self, msg: str, code: int):
+        super().__init__(msg)
+        self.code = code
 
 
 class Absent(MsgError):
@@ -133,6 +153,15 @@ def _text(v: str) -> str:
 
 def _any(v: str) -> str:
     return v
+
+
+def check_caps(rec: dict) -> None:
+    """Where a line is written (`format`, `send`): `note`, `reason` and `ran` hold FREE_TEXT_MAX characters at most."""
+    for k in FREE_TEXT_FIELDS:
+        v = rec.get(k)
+        if isinstance(v, str) and len(v) > FREE_TEXT_MAX:
+            raise MsgError(f"{k} is {len(v)} characters, {FREE_TEXT_MAX} at most: one sentence, and the findings go in the "
+                           "assignment file")
 
 
 REF_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*#[0-9]+")
@@ -248,6 +277,7 @@ def build(word: str, args: list[str], fields: dict[str, str], sender: str, msg_i
     for k in AFTER_FROM:
         if k in fields:
             rec[k] = fields[k]
+    check_caps(rec)
     rec.update({"v": CURRENT_VERSION, "id": mid, "from": sender})
     rec["line"] = _render(word, names, keyed, rec)
     return rec
@@ -416,6 +446,10 @@ def append(key: str, worker: str, which: str, rec: dict, to: str) -> str:
     path = box(key, worker, which)
     with locked(str(path)):
         held = [r for r in read_records(path) if r.get("id") == rec["id"]]
+        for r in held:
+            if r.get("word") != rec["word"]:
+                raise MsgError(f"id {rec['id']} is already {r.get('word')} in {worker}/{which}, so {rec['word']} cannot "
+                               "take it: give each line a fresh id (format without --id)")
         if len(held) > 1:
             return "no change"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -480,10 +514,34 @@ def cmd_parse(a) -> int:
 
 def cmd_send(a) -> int:
     rec = parse_any(literal(a.line))
+    check_caps(rec)
     which, to = ("in", lane_dir(a.worker)) if a.inbox else ("out", ORCHESTRATOR)
     result = append(a.key, lane_dir(a.worker), which, rec, to)
     note = f"no change: id {rec['id']} was sent twice already" if result == "no change" else result
     print(f"{note} {rec['id']} -> {lane_dir(a.worker)}/{which}")
+    return 0
+
+
+def parse_verdict(text: str) -> dict:
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        raise VerdictError("no verdict line: the input is empty", EXIT_EMPTY)
+    if len(lines) > 1:
+        raise VerdictError(f"a verdict is exactly one line, got {len(lines)} non-empty lines", EXIT_TWO_LINES)
+    line = lines[0].strip()
+    m = VERDICT_RE.fullmatch(line)
+    if not m:
+        raise VerdictError("not `PASS|FAIL <ticket> <head> phase=read|merged|gates <ids> · <why>` "
+                           f"(agents/verifier.md § Return): {line!r}", EXIT_NOT_VERDICT)
+    verdict, ticket, head, phase, ids, tail = m.groups()
+    if not NAME_RE.fullmatch(ticket.lstrip("#")):
+        raise VerdictError(f"bad ticket {ticket!r} in the verdict: {line!r}", EXIT_NOT_VERDICT)
+    return {"verdict": verdict, "ticket": ticket.lstrip("#"), "head": head, "phase": phase,
+            "ids": [] if ids == "-" else ids.split(", "), "tail": tail}
+
+
+def cmd_parse_verdict(a) -> int:
+    print(json.dumps(parse_verdict(literal(a.text)), ensure_ascii=False))
     return 0
 
 
@@ -610,6 +668,9 @@ def main(argv: list[str]) -> int:
     p = sub.add_parser("parse")
     p.add_argument("text")
     p.set_defaults(fn=cmd_parse)
+    v = sub.add_parser("parse-verdict")
+    v.add_argument("text")
+    v.set_defaults(fn=cmd_parse_verdict)
     s = sub.add_parser("send")
     s.add_argument("--key", required=True)
     s.add_argument("--inbox", action="store_true")

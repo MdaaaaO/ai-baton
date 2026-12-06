@@ -12,7 +12,7 @@ comment (any other human comment), pr-event, watch (a ledger watch that is due),
 draft-pending, draft-gone (the user said the draft is gone: src=user, else refused). A STOP or HOLD line sorts first, then oldest first. `NO-OP` when there is nothing.
 
 Usage:
-  inbox.py local <key> [--now <iso>]       unread lines of orchestrator/in.ndjson and every worker's out.ndjson (past the
+  inbox.py local <key> [--now <iso>]       (no item for an `ACK` record; one item per id, a repeat dropped) unread lines of orchestrator/in.ndjson and every worker's out.ndjson (past the
                                            `.read` mark, which it never moves), plus the ledger's due watches. Writes nothing.
                                            Ends with `READ-TO <lane>/<in|out>=<n> ...`: the record count it read each box to
   inbox.py mark <key> <lane>/<in|out>=<n>...  moves each `.read` mark to n records, never back: only what the sweep read,
@@ -102,6 +102,7 @@ def read_mark(path, which: str) -> int:
 
 def local_items(key: str, now: datetime, offsets: dict | None = None) -> list[dict]:
     out = []
+    taken: set[str] = set()   # ids already given as an item: a repeat (a `resent` copy) is the same line
     base = swarm_msg.swarm_dir(key)
     boxes = [("orchestrator", "in")]
     if base.is_dir():
@@ -112,6 +113,14 @@ def local_items(key: str, now: datetime, offsets: dict | None = None) -> list[di
         if offsets is not None and len(recs) > read_mark(path, which):
             offsets[f"{lane}/{which}"] = len(recs)
         for rec in recs[read_mark(path, which):]:
+            # an ACK is no item (`swarm_msg.py pending` reads them from disk); the READ-TO count above still counts it
+            if rec.get("word") == "ACK":
+                continue
+            rid = str(rec.get("id") or "")
+            if rid:
+                if rid in taken:
+                    continue
+                taken.add(rid)
             line = rec.get("text") or rec.get("line") or ""
             src = "orchestrator-in" if lane == "orchestrator" else f"out:{lane}"
             out.append(item("line", str(rec.get("scope") or rec.get("ticket") or "-"), src, str(rec.get("id") or "-"),

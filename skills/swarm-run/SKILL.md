@@ -2,8 +2,8 @@
 name: swarm-run
 description: "The swarm orchestrator's tick: assigns an approved epic's tickets, drains returns, integrates and verifies PRs, writes the digest. Use when running or resuming an epic's swarm, or on its tick wake-up. Not for one ticket (`ticket-pickup`) or a PR you own alone (`pr-watch`)."
 metadata:
-  version: "9"
-  updated: "2026-12-03"
+  version: "10"
+  updated: "2026-12-05"
   reviewed: "2026-11-11"
 user-invocable: true
 argument-hint: "<epic key>"
@@ -36,8 +36,8 @@ its children, their PRs) and the branches. Ledger and branches disagree → `swa
 
 ## 2. Inbox
 
-Run `/swarm-inbox <key> <peer lines…>` (a forked sweep): after the key, one swarm line per peer message received since
-the last tick and the final lines of each returned run, one per line. It returns one `ITEM` line per new outbox and inbox
+Run `/swarm-inbox <key> <peer lines…>` (a forked sweep): after the key, only the peer lines that have no outbox record, one per line
+(a line's `id=` is in `<worker>/out.ndjson` when the worker sent it; the sweep reads those itself). It returns one `ITEM` line per new outbox and inbox
 line, peer line, tracker comment, PR event, chat item where the machine has chat, and due watch; `NO-OP` means nothing
 new. The sweep writes nothing: you act on each item and run its trailers, `MARK`, `SEEN` and `CLOSE-DRAFT`. `MARK`
 moves each read mark to the count the sweep read, so a line that arrived while it read stays unread; never run
@@ -77,13 +77,13 @@ under a `STOP`, and `no_assign` says why: assign nothing and put the reason in t
 ## 5. Stalls
 
 Only `assigned` and `claimed` rows stall. Per `stalled` entry, by its `next`: `count` → `swarm.py progress <key> <t>
---stall`; `rebrief` → count it and send one `ASSIGN … rebrief=1` with what is missing in `note="…"`;
+--stall`; `rebrief` → count it and send one `ASSIGN … rebrief=1` with what is missing in `note="…"` (one sentence, 300 characters at most);
 `reassign-or-park` → a new worker (`swarm.py assign`) or `swarm.py status <key> <t> parked --reason "…"` plus the
 `PARKED` line. Each leaves its ledger line. A lost worker (`unreachable`, `⚠ STALE`, ended with no return, lost its
 background task) → `swarm.py resume <key> --repo-dir <clone> --json`. `resume` gives every assigned or claimed row an
 `action` and reads no heartbeat, so apply one only to the ticket whose worker failed the liveness probe (step 4's
 `ListAgents` by ref, or the reopen window first), never to a live worker's row: `none` is a no-op; `drive-to-merge` →
-step 7; `respawn-in-place` → resume its run with the note and the findings inline; `reassign` → a new worker;
+step 7; `respawn-in-place` → resume its run with the note and the findings in its assignment file; `reassign` → a new worker;
 `record-merge` or `update` → `--apply`; `ask` → step 3. A live but stalled run gets the `rebrief` above, a gone run is
 respawned, never messaged. **Before you touch a worktree**,
 `ps -eo pid,args` for its path: a worker that ended its turn on a background CI is still running, a merge into its
@@ -113,8 +113,8 @@ For each `integrate` entry (a `READY` with no PR) or a peer's `PR` line, in this
    which the digest's Decisions block shows. Where the repo's auto-merge would still take it,
    stop at `NEEDS owner` before `gh pr ready`: marking it ready arms that merge.
 4. **Review:** the `review-runner` overview (`model: sonnet` for a diff of 20 changed lines or fewer, by `git diff
-   --shortstat`) and the miss check (`docs/miss-check.md`). Findings → `ASSIGN <t> <file> rebrief=1` with the
-   findings inline in `note="…"`, then resume that worker. A clean review needs no wake. After `swarm.fix_rounds`
+   --shortstat`) and the miss check (`docs/miss-check.md`). Findings → findings → the findings into the worker's assignment file under the store, then `ASSIGN <t> <file> rebrief=1` with one
+   sentence in `note="…"` (300 characters at most) naming them, then resume that worker. A clean review needs no wake. After `swarm.fix_rounds`
    (default 2) re-briefs with findings, only a `BLOCK`, a failed check or a finding that loses or exposes data starts
    another; the rest is answered in the thread and listed as follow-ups in the close comment and the digest.
 5. **Ready and watch:** with the overview, the miss check and step 8's `phase=read` back, no protected path and

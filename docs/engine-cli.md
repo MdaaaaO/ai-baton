@@ -1635,7 +1635,8 @@ options:
 ## `swarm_msg.py`
 
 ```text
-usage: swarm_msg.py [-h] {format,parse,send,drain,ack,pending} ...
+usage: swarm_msg.py [-h]
+                    {format,parse,parse-verdict,send,drain,ack,pending} ...
 
 swarm_msg.py — the swarm message grammar of docs/swarm.md § Message grammar as code, and the per-worker inbox and outbox.
 
@@ -1655,8 +1656,14 @@ Usage:
       word, a missing field and a grammar version it does not read are refused (exit 2), naming what is accepted.
   swarm_msg.py send --key <key> <worker> <line | record | -> [--inbox]
       Appends one validated record to <worker>'s outbox, or with --inbox to its inbox.
-      A second send of an id that box already holds appends one copy, marked `resent`, with a fresh `at`; a further one
+      A line whose id that box already holds for another word is refused, naming both words.
+      `note`, `reason` and `ran` hold 300 characters at most, checked by `format` and `send`; a longer one already in a
+      box is read as it stands. A second send of an id that box already holds appends one copy, marked `resent`, with a fresh `at`; a further one
       changes nothing. The copy sits after the read mark, so `drain` shows the line again.
+  swarm_msg.py parse-verdict <line | ->
+      Reads the verifier's one return line (`agents/verifier.md` § Return), `PASS|FAIL <ticket> <head> phase=read|merged|gates
+      <ids> · <why>`, and prints it as JSON: `verdict`, `ticket`, `head`, `phase`, `ids`, `tail`. Exit 3: nothing on the
+      input; 4: a second non-empty line; 5: one line that is not that grammar; 2: bad usage.
   swarm_msg.py drain --key <key> <worker> [--outbox] [--json]
       Prints <worker>'s unread inbox lines (the orchestrator drains an outbox with --outbox) and marks them read; the mark
       is `in.read` / `out.read` beside the file, never in it.
@@ -1681,10 +1688,11 @@ in `<lane>/in`; a line in `<lane>/in` uses its stored `from`. Known leftover, in
 was once an orchestrator and later acts as a worker in the same key still reads as the orchestrator's, so it can show a
 false `resend`.
 
-Exit codes: 0 ok; 1 absent (`ack`: no such id); 2 bad usage, a refused line or an I/O error. Stdlib only.
+Exit codes: 0 ok; 1 absent (`ack`: no such id); 2 bad usage, a refused line or an I/O error;
+`parse-verdict` also 3 (empty input), 4 (a second non-empty line), 5 (one line, not the verdict grammar). Stdlib only.
 
 positional arguments:
-  {format,parse,send,drain,ack,pending}
+  {format,parse,parse-verdict,send,drain,ack,pending}
 
 options:
   -h, --help            show this help message and exit

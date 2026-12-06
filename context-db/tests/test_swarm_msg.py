@@ -142,7 +142,65 @@ class BoxCase(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.splitlines()
 
+class Caps(BoxCase):
+    def test_a_note_of_301_is_refused_and_300_is_taken(self):  # DW-2
+        r = run(self.root, "format", "ASSIGN", "123", "brief.md", "--from", "orchestrator", "--note", "n" * 301)
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("301 characters", r.stderr)
+        self.assertEqual(run(self.root, "format", "ASSIGN", "123", "brief.md", "--from", "orchestrator", "--note", "n" * 300).returncode, 0)
+        for fld, args in (("ran", ["BLOCKED", "1", "stop", "owner"]), ("reason", ["STOP", "e1"])):
+            self.assertEqual(run(self.root, "format", *args, "--from", "w", f"--{fld}", "r" * 301).returncode, 2, fld)
+
+    def test_send_refuses_a_long_line_but_a_long_one_in_a_box_is_read(self):
+        line = f'ASSIGN 123 brief.md v=1 id=abc123 from=orchestrator note={"n" * 301}'
+        r = run(self.root, "send", "--key", "e1", "--inbox", "worker-a", line)
+        self.assertEqual(r.returncode, 2)
+        d = self.root / "state" / "swarm" / "e1" / "worker-a"
+        d.mkdir(parents=True)
+        (d / "in.ndjson").write_text(json.dumps({"word": "ASSIGN", "ticket": "123", "line": line, "id": "abc123",
+                                                 "from": "orchestrator", "to": "worker-a", "at": "2026-11-01T09:00:00Z"}) + "\n")
+        r = run(self.root, "drain", "--key", "e1", "worker-a")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("n" * 301, r.stdout)
+        self.assertEqual(run(self.root, "pending", "--key", "e1").returncode, 0)
+
+
+class Verdict(unittest.TestCase):
+    OK = "PASS 811 a1b2c3d phase=read DW-1, DW-2 · re-ran both checks"
+
+    def test_a_pass_line_is_read_and_a_two_line_verdict_is_refused(self):  # DW-3
+        r = run(Path("."), "parse-verdict", self.OK)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        self.assertEqual((got["verdict"], got["ticket"], got["phase"], got["ids"]), ("PASS", "811", "read", ["DW-1", "DW-2"]))
+        r = run(Path("."), "parse-verdict", self.OK + "\nPASS 811 a1b2c3d phase=read DW-1 · again")
+        self.assertEqual(r.returncode, 4, r.stdout)
+
+    def test_fail_dash_ids_stdin_and_the_other_refusals(self):
+        r = run(Path("."), "parse-verdict", "-", stdin="FAIL 903 - phase=gates - · not applicable here\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["ids"], [])
+        self.assertEqual(run(Path("."), "parse-verdict", "  ").returncode, 3)
+        for bad in ("NEEDS tracker.repo x", "PASS 811 a1b2c3d phase=other DW-1 · x", "PASS 811 a1b2c3d phase=read DW-1",
+                    "MAYBE 811 a1b2c3d phase=read DW-1 · x"):
+            self.assertEqual(run(Path("."), "parse-verdict", bad).returncode, 5, bad)
+
+
 class Boxes(BoxCase):
+    def test_one_id_one_word_per_box_and_a_resend_still_works(self):  # DW-5
+        ready = self.fmt("READY", "123", SHA, "--from", "worker-a", "--id", "abc123")
+        claimed = self.fmt("CLAIMED", "123", "feat/x", "--from", "worker-a", "--id", "abc123")
+        self.send("worker-a", claimed)
+        r = run(self.root, "send", "--key", "e1", "worker-a", ready)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("CLAIMED", r.stderr)
+        self.assertIn("READY", r.stderr)
+        self.assertEqual(len(self.box("worker-a", "out")), 1)
+        self.assertIn("resent", self.send("worker-a", claimed).stdout)
+        self.assertEqual([x.get("resent") for x in self.box("worker-a", "out")], [None, True])
+        self.assertIn("no change", self.send("worker-a", claimed).stdout)
+
+
     def test_pending_names_unacked_past_the_window_and_nothing_acked(self):  # DW-2
         line = self.fmt("ASSIGN", "123", "brief.md", "--from", "orchestrator", "--id", "aaa111")
         self.send("worker-a", line, "--inbox")

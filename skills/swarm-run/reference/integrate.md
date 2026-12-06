@@ -74,7 +74,7 @@ names only the gates still open. After the run, post the plan file back: `gh iss
 | Return | Step |
 |---|---|
 | `PASS <t> <head> phase=read` | opens the merge gate for that head at the next tick; a newer `READY` voids it |
-| `FAIL <t> <head> phase=read` | `ASSIGN … rebrief=1` with the why in `note="…"` |
+| `FAIL <t> <head> phase=read` | `ASSIGN … rebrief=1` with the why in the assignment file and one sentence in `note="…"` |
 | `PASS <t> <sha> phase=merged` | the passes are in the ledger; `ticket-close`, then `status done` |
 | `FAIL <t> <sha> phase=merged` | `status blocked --reason`; a new assignment on a new branch |
 | `PASS`/`FAIL <epic> <sha> phase=gates` | post the plan file back; `gates.py status` decides the close |
