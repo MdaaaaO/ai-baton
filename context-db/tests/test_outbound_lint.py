@@ -758,8 +758,14 @@ class LinearInTheText(unittest.TestCase):
 
     def slowness(self):
         """How many times slower than the reference this runner is, from a baseline timed in this run (never
-        under 1): the hang guards of the children below grow with it."""
-        return max(1.0, best_time(lambda: sum(1 for _ in range(1_000_000)), 3) / 0.04)
+        under 1): the hang guards of the children below grow with it. The guards are wall-clock timeouts, so the
+        baseline is wall-clock too (`perf_counter`, best of 3), and a loaded runner raises it."""
+        best = float("inf")
+        for _ in range(3):
+            began = time.perf_counter()
+            sum(1 for _ in range(1_000_000))
+            best = min(best, time.perf_counter() - began)
+        return max(1.0, best / 0.04)
 
     def test_dw1_a_quadratic_shape_fails_the_growth_check(self):
         """The check itself, with the real bound, floor and retry: a made-up function whose cost grows with the
