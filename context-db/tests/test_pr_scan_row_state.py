@@ -353,5 +353,28 @@ class UnreviewedHeadRow(ScanHarness, unittest.TestCase):
         self.assertEqual(errors.count("FAIL my-review acme/widgets#"), 2, errors)
 
 
+class RunnerDiedRow(unittest.TestCase):
+    """#901: a row carrying `runner_dead` (set by pr-scan.sh) reads needs_you (runner died); a posted review on the head wins."""
+
+    def _state(self, rows, ledger):
+        with tempfile.TemporaryDirectory(prefix="kit-prscan-rowstate-dead.") as d:
+            q, lg = Path(d) / "q.json", Path(d) / "l.jsonl"
+            q.write_text(json.dumps(rows)); lg.write_text("".join(json.dumps(r) + "\n" for r in ledger))
+            r = subprocess.run([sys.executable, str(ROW_STATE), "--queue", str(q), "--ledger", str(lg)],
+                               capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return json.loads(r.stdout)[0]
+
+    def test_a_runner_dead_row_needs_you(self):
+        got = self._state([{**row(601), "runner_dead": {"ticks": 3, "dead": True, "reported": False}}], [])
+        self.assertEqual((got["state"], got["section"]), ("runner_dead", "Needs you"))
+        self.assertEqual(got["state_label"], "needs you (runner died)")
+
+    def test_a_posted_review_on_the_head_wins(self):
+        led = [{"repo": REPO, "pr": 601, "head": HEADS[601], "status": "reviewed", "event": "COMMENT"}]
+        got = self._state([{**row(601, kind="done"), "runner_dead": {"ticks": 3}}], led)
+        self.assertEqual(got["state"], "handled")
+
+
 if __name__ == "__main__":
     unittest.main()

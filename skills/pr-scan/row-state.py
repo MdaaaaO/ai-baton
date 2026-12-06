@@ -31,6 +31,8 @@ Precedence (first match wins), per row:
       transient rows block nothing: the unattended path tries the head again on a later tick. A person clears a blocked
       head by posting from the interactive walk (submit-review.sh never reads this row, so the post goes through, and its
       posted row, or our review listed on the head, wins over this one); a new head starts clean.
+  5e. the row carries `runner_dead` (pr-scan.sh: `auto_comment.dead_runner_ticks` hand-overs on this head with no ledger
+      status since, the first older than `auto_comment.dead_runner_minutes`) -> needs_you (runner died): it takes no max_per_tick slot, a person looks at it
   6. an older-head review, or kind == re_review           -> follow-up (auto|manual policy)
   7. otherwise                                            -> new (auto|manual policy)
 
@@ -181,6 +183,8 @@ def derive_state(row, ledger_rows):
         return "uncertain", SECTION_NEEDS_YOU, "needs you (post uncertain)"
     if post_failed_blocks(cur) and not posted_cur:
         return "post_failed", SECTION_NEEDS_YOU, "needs you (post failed)"
+    if row.get("runner_dead") and not posted_cur:
+        return "runner_dead", SECTION_NEEDS_YOU, "needs you (runner died)"
     if any(e.get("status") == "clean_pending" for e in cur) and not posted_cur:
         return "clean_pending", SECTION_NEW, "approve pending checks (retry gate)"
 

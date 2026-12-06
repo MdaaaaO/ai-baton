@@ -2,7 +2,7 @@
 # pr-scan-monitor.sh [--every SECONDS] [--once | --ticks N] [pr-scan args…: --days, --limit, --repo, --pr owner/name#n …]
 # The Monitor loop for the review queue (`SKILL.md` § `--monitor`: for a session that is awake anyway). Every
 # SECONDS (default 7200, at least 60) it runs `pr-scan.sh --brief` and prints ONE stdout line only when the session has work:
-#   PR QUEUE: <n> new · pending_auto=<k> · errors=<e> — read the brief: cat '<run>/brief.md'
+#   PR QUEUE: <n> new · pending_auto=<k> [· runner_died=<d>] · errors=<e> — read the brief: cat '<run>/brief.md'
 #   PR SCAN ERRORS: <first errors.txt line> — the brief was NO-OP, but a gh call failed (a failed call is not an empty queue)
 #   PR SCAN FAILED rc=<n>: <last stderr line>
 #   PR SCAN MARK FAILED rc=<n>: the brief above was announced but not marked — run: bash <pr-scan.sh> --mark-only --run '<run>'
@@ -92,8 +92,9 @@ tick(){
   elif { [ "$rc" = 0 ] || [ "$rc" = 1 ]; } && [ -n "$run" ] && [ -f "$run/brief.md" ]; then
     [ -z "$LAST" ] || remember ""
     # announce first, then mark: a kill in between re-announces next tick instead of losing the rows
-    printf "PR QUEUE: %s new · pending_auto=%s · errors=%s — read the brief: cat '%s/brief.md'\n" \
-      "$(field new "$summary")" "$(field pending_auto "$summary")" "$(field errors "$summary")" "$run"
+    dead=$(field dead_new "$summary"); dead=${dead:-0}; deadtxt=""; [ "$dead" = 0 ] || deadtxt=" · runner_died=$dead"   # a row just turned to `runner died` (#901)
+    printf "PR QUEUE: %s new · pending_auto=%s%s · errors=%s — read the brief: cat '%s/brief.md'\n" \
+      "$(field new "$summary")" "$(field pending_auto "$summary")" "$deadtxt" "$(field errors "$summary")" "$run"
     run_child bash "$SCAN" --mark-only --run "$run" --quiet >/dev/null 2>"$TMP_ERR"; mrc=$?
     [ "$mrc" = 0 ] || emit_once "PR SCAN MARK FAILED rc=$mrc: the brief above was announced but not marked — run: bash $SCAN --mark-only --run '$run'"
   else

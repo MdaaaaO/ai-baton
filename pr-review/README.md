@@ -10,6 +10,7 @@ per-user **state** lives outside this repo, in the workspace's `.context/state/p
   and owner teams (`github.owner_teams`) through `kit_profile.py review-facts`, which names the key when one is unset.
 - `ledger.jsonl` — one JSON line per (repo, pr, head) event. Appends take `.ledger.lock`. Every status the scripts write, with the writer:
   `surfaced` (`pr-scan.sh --brief --mark`: a row a brief showed), `announced` (`pr-scan.sh`: an unseen row past `max_rows`, named but not shown),
+  `handed` (`pr-scan.sh --brief --mark`: a shown, auto-eligible row given to a review runner, one per sweep), `runner_dead` (`pr-scan.sh --brief --mark`: the runner never answered after `dead_runner_ticks` hand-offs and `dead_runner_minutes`; written once per head),
   `reviewed` (`submit-review.sh`: a review a person posted), `replied` (`reply-threads.sh`: thread replies landed),
   `auto_approved` (`submit-review.sh --auto`), `auto_commented` (`--auto-comment`, a COMMENT), `auto_approved_clean` (`--auto-comment`, an APPROVE on a clean sheet),
   `clean_pending` (`submit-review.sh`: a clean sheet refused only because checks were pending, once per head),
