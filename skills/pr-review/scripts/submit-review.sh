@@ -517,7 +517,7 @@ pending_expired(){ # true when the head's FIRST clean_pending row is older than 
 ledger_clean_pending(){ # once per head: the last-row check and the append share one lock
   ( flock 9
     if [ -f "$LEDGER" ]; then  # an unreadable ledger gets no row appended (the bound then fires in pending_expired)
-      last=$(jq -sr --arg r "$repo" --argjson p "$pr" --arg h "$head" '[.[] | select(.repo==$r and .pr==$p and .head==$h)] | last | .status // ""' "$LEDGER" 2>/dev/null) || exit 0
+      last=$(jq -sr --arg r "$repo" --argjson p "$pr" --arg h "$head" '[.[] | select(.repo==$r and .pr==$p and .head==$h and .status != "kb_flush")] | last | .status // ""' "$LEDGER" 2>/dev/null) || exit 0
       [ "$last" = clean_pending ] && exit 0
     fi
     jq -nc --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg why "$reasons" \
@@ -567,8 +567,21 @@ nopatch=$(jq -r --argjson pm "$patchmap" '[.comments[].path | select($pm[.] == n
 
 # 3. canonical payload (marker appended once; footer stays "" in config; digest covers the exact bytes that will be posted)
 marker="<!-- pr-review:v1 head=$head base=$base by=$ME -->"
-payload=$(jq -c --arg m "$marker" --arg f "$FOOTER" --arg h "$head" '
-  .comments |= map({path, line, side: (.side // "RIGHT"), body} + (if .start_line then {start_line, start_side: (.start_side // "RIGHT")} else {} end))
+# a range whose ends sit on different sides is ordered by its place in the hunk (GitHub refuses the whole review when the start comes after the end):
+# the two ends swap when the start is later in the patch. A same-side range keeps the shape check's order; a file with no patch is left as asked.
+payload=$(jq -c --argjson pm "$patchmap" --arg m "$marker" --arg f "$FOOTER" --arg h "$head" '
+  def posmap($p): reduce ($p | split("\n")[]) as $l ({o: 0, l: 0, r: 0, m: {}};
+      .o += 1
+      | if ($l | startswith("@@")) then ($l | capture("^@@ -(?<a>\\d+)(?:,\\d+)? \\+(?<c>\\d+)")) as $h | .l = ($h.a | tonumber) | .r = ($h.c | tonumber)
+        elif ($l | startswith("-")) then .m["L\(.l)"] = .o | .l += 1
+        elif ($l | startswith("+")) then .m["R\(.r)"] = .o | .r += 1
+        elif ($l | startswith("\\")) then .
+        else .m["L\(.l)"] = .o | .m["R\(.r)"] = .o | .l += 1 | .r += 1 end) | .m;
+  def inorder: if .start_line != null and ((.start_side // "RIGHT") != (.side // "RIGHT")) and ($pm[.path] != null) then
+      (posmap($pm[.path])) as $m | $m["\((.start_side // "RIGHT") | .[0:1])\(.start_line)"] as $ps | $m["\((.side // "RIGHT") | .[0:1])\(.line)"] as $pe
+      | if $ps != null and $pe != null and $ps > $pe then . + {line: .start_line, side: .start_side, start_line: .line, start_side: (.side // "RIGHT")} else . end
+    else . end;
+  .comments |= map(inorder | {path, line, side: (.side // "RIGHT"), body} + (if .start_line then {start_line, start_side: (.start_side // "RIGHT")} else {} end))
   | .body |= (rtrimstr("\n") + (if $f=="" then "" else "\n\n" + $f end) + "\n\n" + $m)
   | {commit_id: $h, event, body, comments}' "$req")
 digest=$(printf '%s' "$payload" | sha256sum | cut -c1-64)

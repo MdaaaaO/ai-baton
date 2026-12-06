@@ -9,7 +9,8 @@ per-user **state** lives outside this repo, in the workspace's `.context/state/p
   read the login (`WORKSPACE_GITHUB_LOGIN`), owner (`github.org`), bot list (`github.bots` + `github.review_bot`)
   and owner teams (`github.owner_teams`) through `kit_profile.py review-facts`, which names the key when one is unset.
 - `ledger.jsonl` — one JSON line per (repo, pr, head) event: `surfaced`, `reviewed`, `replied`,
-  `skipped`, `shadow_approve`, `shadow_fallback`, `auto_approved`. Appends take `.ledger.lock`.
+  `skipped`, `shadow_approve`, `shadow_fallback`, `auto_approved`, `uncertain` (a POST that may have landed), `post_failed` (a POST GitHub refused),
+  `announced` (an unseen row a brief named past its row cap) and `kb_flush` (the review's own KB record, never the last word on a head). Appends take `.ledger.lock`.
 - `.submitted/<digest>/` — the exact payload of every review posted (`submit-review.sh --confirm`);
   pruned after `submitted_retention_days`.
 - `.scan.lock` — held by a running `pr-scan.sh`; a second sweep exits 3 instead of repeating the gh calls and racing the first for `latest` (only `--brief --mark` and `--mark-only` write the ledger, under `ledger-append.sh`'s lock); `.scan-monitor.lock` / `.scan-monitor.stamp` / `.scan-monitor.last` — the `pr-scan --monitor` loop's one-loop lock, its last-tick time and its last error line.

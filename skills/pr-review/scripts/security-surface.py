@@ -10,6 +10,8 @@ Reasons:
   - "CI workflow file" / "action definition" / "hook or permission settings" — a changed path (or, for
     a renamed file, the path it had before) matches the corresponding glob set (PATH_REASONS below),
     whatever the diff inside that file says.
+  - "infrastructure file" — a changed path matches INFRA_GLOBS (Terraform files, a `terraform/` or Kubernetes
+    RBAC manifest path); same rule as the path reasons above.
   - "ownership or update-policy file" — a changed path matches CODEOWNERS, OWNERS, dependabot or renovate
     config (same rule as the path reasons above).
   - "token or credential handling" / "input reaching a shell or eval" / "permission or grant changes" /
@@ -18,7 +20,8 @@ Reasons:
     appears only on a removed (`-`) line, or only under a test-fixture path, does not count.
 The list leans towards firing: a false SURFACE costs one extra lens, a false NONE loses it. A plain default
 route (`0.0.0.0/0`, egress only) is an accepted cheap false hit. Grants: any line that starts with GRANT or
-REVOKE and has a TO/FROM, and a dbt `grants:` block, fire; infra paths (Terraform, Kubernetes RBAC) do not.
+REVOKE and has a TO/FROM, and a dbt `grants:` block, fire. An infra file path (Terraform, Kubernetes RBAC) is a
+shape of its own: "infrastructure file".
 `fetch-context.sh` leaves `diff.patch` empty when the whole-PR diff could not be fetched (a huge PR); the
 added lines then come from the per-file patches the bundle names (`files[].diff`, under `diffs/`).
 A `bundle.json` or `diff.patch` that is missing, unreadable or does not parse as expected is a setup
@@ -47,6 +50,14 @@ OWNERSHIP_POLICY_GLOBS = ["CODEOWNERS", "**/CODEOWNERS", ".github/dependabot.yml
                           ".github/dependabot.yaml", "OWNERS", "**/OWNERS", "OWNERS_ALIASES",
                           "**/OWNERS_ALIASES", "renovate.json", "renovate.json5", "**/renovate.json",
                           "**/renovate.json5", ".renovaterc", ".renovaterc.json"]
+
+INFRA_GLOBS = ["*.tf", "*.tf.json", "*.tfvars", "**/terraform/**", "terraform/**",
+               "**/*rbac*.yml", "**/*rbac*.yaml", "*rbac*.yml", "*rbac*.yaml",
+               "**/clusterrole*.yml", "**/clusterrole*.yaml", "**/rolebinding*.yml", "**/rolebinding*.yaml",
+               "**/k8s/**", "k8s/**", "**/kubernetes/**", "kubernetes/**"]
+
+# kept beside PATH_REASONS, not in it: tests/test_security_surface.py ties PATH_REASONS to the wording in agents/review-lens.md
+INFRA_REASONS = [("infrastructure file", INFRA_GLOBS)]
 
 PATH_REASONS = [
     ("CI workflow file", CI_WORKFLOW_GLOBS),
@@ -194,9 +205,9 @@ def changed_paths(bundle):
 
 
 def classify(bundle, diff_text):
-    """The fired reasons, in PATH_REASONS + LINE_PATTERNS order."""
-    hit = {reason: False for reason, _ in PATH_REASONS + LINE_PATTERNS}
-    for reason, globs in PATH_REASONS:
+    """The fired reasons, in PATH_REASONS + INFRA_REASONS + LINE_PATTERNS order."""
+    hit = {reason: False for reason, _ in PATH_REASONS + INFRA_REASONS + LINE_PATTERNS}
+    for reason, globs in PATH_REASONS + INFRA_REASONS:
         hit[reason] = any(glob_any(p, globs) for p in changed_paths(bundle))
     for path, line in added_lines_by_file(diff_text):
         if path and glob_any(path, TEST_FIXTURE_GLOBS):
@@ -204,7 +215,7 @@ def classify(bundle, diff_text):
         for reason, patterns in LINE_PATTERNS:
             if not hit[reason] and any(p.search(line) for p in patterns):
                 hit[reason] = True
-    return [reason for reason, _ in PATH_REASONS + LINE_PATTERNS if hit[reason]]
+    return [reason for reason, _ in PATH_REASONS + INFRA_REASONS + LINE_PATTERNS if hit[reason]]
 
 
 def main():
