@@ -165,4 +165,4 @@ bumped only there (`docs/contributing.md` § Releases); checked by
 |---|---|---|---|---|
 | `CLAUDE_CODE_VERSION` | `2.1.283` | `ci.yml`, `evals.yml`, `tree-review.yml` | the Claude Code CLI version those workflows install | internal |
 | `CONVENTIONAL_RELEASE_VERSION` | `0.3.1` | `release.yml`, `pr-title.yml`, `workspace.mk` (`kit_release`) | the exact `conventional-release` pin (never a floating range) | internal |
-| `PYYAML_VERSION` | `6.0.3` | `ci.yml` (the two jobs running `make … test`) | a real YAML parser to cross-check frontmatter against, alongside the kit's own lenient one | internal |
+| `PYYAML_VERSION` | `6.0.3` | `ci.yml` (every job running `make … test`) | a real YAML parser to cross-check frontmatter against, alongside the kit's own lenient one | internal |
