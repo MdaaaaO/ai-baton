@@ -12,13 +12,13 @@ HERE = Path(__file__).resolve().parent
 KIT = HERE.parents[1]
 SYNC = KIT / "sync.sh"
 sys.path.insert(0, str(HERE.parent))
+from tests import hermetic_env  # noqa: E402
 from tests import test_heartbeat as hb  # noqa: E402
 from tests import test_zombie_notice as zn  # noqa: E402
 
 
 def _git(cwd: Path, *args: str) -> str:
-    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
-               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid")
+    env = hermetic_env(cwd.parent)
     return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout
 
 
@@ -48,7 +48,7 @@ class PreviewListsBinTest(unittest.TestCase):
             fn = src[start:src.index("\n}\n", start) + 3]
             preview = Path(d) / "preview"
             script = f'log() {{ :; }}\nPREVIEW={preview}\n{fn}\nwrite_preview v9.9.9 {first} {second}\n'
-            subprocess.run(["sh", "-c", script], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["sh", "-c", script], cwd=repo, env=hermetic_env(Path(d)), check=True, capture_output=True)
             text = preview.read_text()
             unattended = text.split("other files that run unattended:\n")[1].split()
             self.assertEqual(sorted(unattended), ["bin/kgh", "context-db/Makefile", "sync-check.sh"])
