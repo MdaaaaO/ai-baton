@@ -518,7 +518,7 @@ ledger_clean_pending(){ # once per head: the has-a-row check and the append shar
   ( flock 9
     if [ -f "$LEDGER" ]; then  # an unreadable ledger gets no row appended (the bound then fires in pending_expired)
       have=$(jq -sr --arg r "$repo" --argjson p "$pr" --arg h "$head" 'any(.[]; .repo==$r and .pr==$p and .head==$h and .status=="clean_pending")' "$LEDGER" 2>/dev/null) || exit 0
-      [ "$have" = false ] || exit 0   # a clean_pending row on this head, whatever rows (surfaced, announced, handed, kb_flush) came after it; an unreadable answer adds nothing
+      [ "$have" = false ] || exit 0   # a clean_pending row on this head, whatever rows (surfaced, announced, kb_flush) came after it; an unreadable answer adds nothing
     fi
     jq -nc --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg why "$reasons" \
       '{repo:$repo, pr:$pr, head:$head, status:"clean_pending", ts:$ts, event:"APPROVE", reason:$why}' >> "$LEDGER" ) 9>"$ROOT/.ledger.lock"

@@ -255,7 +255,7 @@ print(json.dumps({"edits": edits, "unmarked": unmarked}))
   # the review's own record goes to the ledger, never into the KB file (#788): one `kb_flush` row with the two counts. A traps.json
   # that cannot be read leaves traps_hit out (unknown), never 0. The row is written only after this run's posted or shadow row on
   # the same head; submit-review.sh's ledger_clean_pending asks whether the head has a clean_pending row at all, so no row
-  # that follows it (kb_flush, surfaced, announced, handed, any kind) hides it and a second one is never appended
+  # that follows it (kb_flush, surfaced, announced, any kind) hides it and a second one is never appended
   hits=$(jq -e '[.[]? | select(.result == "hit")] | length' "$ctx/traps.json" 2>/dev/null) || hits=""
   author=$(jq -r '.pr_meta.author // "?"' "$ctx/manifest.json")
   row=$(jq -nc --arg r "$repo" --argjson p "$pr" --arg h "$head" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg ev "$ev" --argjson n "$n" --arg hits "$hits" --argjson kb "$kb_added" \
