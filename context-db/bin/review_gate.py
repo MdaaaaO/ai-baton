@@ -17,7 +17,9 @@ locally):
          at `version: "1"` with an `updated` date that is not in the future. A release PR (it raises `VERSION`
          above the base and adds a CHANGELOG.md heading for that version, what `kit_release` cuts) is judged by the
          plan instead: the gate runs `release_units.plan` against the last `v*` tag reachable from the base and
-         refuses a missing, an extra or a wrong bump, any other unit change, and a base with no reachable tag. `--skip-bump` is still accepted (ci.yml passes it
+         refuses a missing, an extra or a wrong bump, any other unit change, and a base with no reachable tag.
+         Each bumped `updated` must equal the date of that CHANGELOG.md heading (`## X.Y.Z (YYYY-MM-DD)`), a date
+         no older than the last tag's commit day and no later than tomorrow in UTC. `--skip-bump` is still accepted (ci.yml passes it
          for the `wording` label, `[skip-bump]`, or a Dependabot manifest-only diff) and is now a no-op: no PR has
          a bump to skip, and the refusal above holds for every PR.
 
@@ -347,7 +349,8 @@ def release_findings(base: str, head: str, release: str, cwd: Path, files: dict[
                    f"date is `## {release} (YYYY-MM-DD)`, the form kit_release writes ({RULE_BUMP})")
     elif day < floor or day > latest_date():
         out.append(f"[STOP] CHANGELOG.md:1 — release {release}: the heading's date {day} is "
-                   + (f"before the last tag {tag} ({floor}); the heading is stale: cut the release again"
+                   + (f"before the last tag {tag} ({floor}); the heading is stale: check the clock of the machine that cut "
+                      "the release and cut the release again"
                       if day < floor else
                       f"after tomorrow in UTC ({latest_date()}); check the clock of the machine that cut the release")
                    + f" ({RULE_BUMP})")

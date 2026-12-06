@@ -452,7 +452,7 @@ class ReleasePr(unittest.TestCase):
         now = datetime.now(timezone.utc)
         old = (now - timedelta(days=10)).date().isoformat()
         far = (now + timedelta(days=3)).date().isoformat()
-        for day, want in ((old, f"the heading's date {old} is before the last tag v0.1.0 ({TODAY}); the heading is stale"),
+        for day, want in ((old, f"the heading's date {old} is before the last tag v0.1.0 ({TODAY}); the heading is stale: check the clock of the machine that cut the release"),
                           (far, f"the heading's date {far} is after tomorrow in UTC ({gate.latest_date()}); check the "
                                 "clock of the machine that cut the release"),
                           ("", "the heading for 0.2.0 carries no date")):

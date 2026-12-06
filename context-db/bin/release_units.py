@@ -20,7 +20,7 @@ Left as it is:
 uses). `--date` defaults to the date of the CHANGELOG.md heading for the version in VERSION (`## X.Y.Z (YYYY-MM-DD)`, which the
 release commit adds); without such a heading it exits 2. The gate holds each bumped `updated` equal to that date. Prints one line per changed unit (`bump`, `keep`) and a summary.
 Exit 0 done (also when nothing needed a bump), 1 a unit's version or updated line is missing or not an integer
-(nothing is written) or a write failed, 2 a usage error, no release tag, or a failed git call. Stdlib only.
+(nothing is written) or a write failed, 2 a usage error, no release tag, no dated CHANGELOG.md heading for the version in VERSION, or a failed git call. Stdlib only.
 """
 from __future__ import annotations
 import argparse
