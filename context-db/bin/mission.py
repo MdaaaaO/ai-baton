@@ -303,21 +303,33 @@ def prs_tsv_entries(path: Path) -> list[dict] | None:
         lines = f.read_text(encoding="utf-8", errors="replace").split("\n")
     except OSError:
         return None
-    out = []
+    out, roles = [], []
     for ln in lines:
         c = ln.rstrip("\r").split("\t")
         if len(c) < 2 or c[0] == "repo" or not c[1].isdigit():
             continue
         repo, num = c[0], int(c[1])
         role = c[5].strip() if len(c) >= 6 else ""
+        roles.append(role)
         if role in ("review", "watch"):
             out.append({"repo": repo, "number": num, "url": pr_url(repo, num), "text": f"{role} claim: {repo}#{num}",
                         "claim": role})
             continue
         text = f"{repo}#{num}" + "".join(f" {x}" for x in c[2:] if x.strip())
         out.append({"repo": repo, "number": num, "url": pr_url(repo, num), "text": text})
-    own = {(e["repo"].lower(), e["number"]) for e in out if "claim" not in e}
-    return [e for e in out if "claim" not in e or (e["repo"].lower(), e["number"]) not in own]  # a PR listed once: the own row wins
+    # a PR is listed once, whichever way its repository is spelled (`owner/repo` or the bare name, any case): a row with
+    # no role is the session's own and wins; a claim row of any role (author, review, watch) on that PR is dropped
+    def key(e):
+        return ((full_repo(e["repo"]) or e["repo"]).lower(), e["number"])
+    own = {key(e) for e, r in zip(out, roles) if not r}
+    seen, kept = set(), []
+    for e, r in zip(out, roles):
+        k = key(e)
+        if (r and k in own) or k in seen:
+            continue
+        seen.add(k)
+        kept.append(e)
+    return kept
 
 
 def render_wrote_header_only(path: Path) -> bool:
