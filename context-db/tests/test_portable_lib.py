@@ -188,6 +188,50 @@ class WithLock(unittest.TestCase):
             self.assertEqual(winners, [1] * rounds, f"winner count per round (want 1 every time): {winners}")
 
 
+def wait_for_log_line(log: Path, marker: str = "pgid=", deadline: float = 10.0) -> str:
+    """Poll `log` until it holds a complete line with `marker` (a healthy detach returns at the first
+    poll that sees it), or `deadline` seconds pass; returns what the log holds, "" if it never exists."""
+    end = time.monotonic() + deadline
+    out = ""
+    while True:
+        out = log.read_text() if log.exists() else ""
+        if marker in out and out.endswith("\n"):
+            return out
+        if time.monotonic() >= end:
+            return out
+        time.sleep(0.05)
+
+
+class WaitForLogLine(unittest.TestCase):
+    def test_silent_child_never_satisfies_the_wait(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "out.log"
+            child = subprocess.Popen([SH, "-c", "sleep 1"])  # a real child that never writes the log
+            try:
+                self.assertEqual(wait_for_log_line(log, deadline=0.3), "")
+            finally:
+                child.wait()
+
+    def test_marker_without_a_trailing_newline_waits_to_the_deadline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "out.log"
+            log.write_text("pid=1 pgid=1")
+            start = time.monotonic()
+            out = wait_for_log_line(log, deadline=0.5)
+            self.assertGreaterEqual(time.monotonic() - start, 0.5)
+            self.assertEqual(out, "pid=1 pgid=1")
+
+    def test_slow_child_writing_after_two_seconds_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "out.log"
+            child = subprocess.Popen([SH, "-c", f'sleep 2; echo "pid=1 pgid=1" > "{log}"'])
+            try:
+                out = wait_for_log_line(log, deadline=10.0)
+            finally:
+                child.wait()
+            self.assertIn("pgid=1", out)
+
+
 class Detach(unittest.TestCase):
     def _detach_gets_its_own_process_group(self, path: str | None):
         with tempfile.TemporaryDirectory() as tmp:
@@ -200,11 +244,10 @@ class Detach(unittest.TestCase):
             r = run_sh(
                 f'mypgid=$(ps -o pgid= -p $$ | tr -d " ")\n'
                 f'detach "{log}" "{child}"\n'
-                f'sleep 0.5\n'
                 f'echo "caller_pgid=$mypgid"',
                 path=path)
             self.assertEqual(r.returncode, 0, r.stderr)
-            out = log.read_text() if log.exists() else ""
+            out = wait_for_log_line(log)
             self.assertIn("pid=", out, f"stdout={r.stdout!r} log={out!r} stderr={r.stderr!r}")
             child_pid = out.split("pid=")[1].split()[0]
             child_pgid = out.split("pgid=")[1].split()[0]
