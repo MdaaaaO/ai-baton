@@ -4,7 +4,7 @@ description: "Register this session in the live registry (`.context/SESSION_INDE
 metadata:
   version: "49"
   updated: "2026-12-05"
-  reviewed: "2026-11-05"
+  reviewed: "2026-12-06"
 user-invocable: true
 ---
 
@@ -40,8 +40,9 @@ entries before touching a shared epic, PR or worktree.
    be made (tool missing, read refused, error), goes under Not known. Ask only then, with one
    carousel (`docs/carousel.md`): Proceed · Different first step · Stop. Every claim clean, Not
    known empty: print the five lines and start the First step, no carousel. No tool (headless):
-   same rule; a standing-go step with clean claims, or none, runs; one with a drifted or unknown
-   claim, and every other step, waits in a `Decisions` block. Either way, log the five lines —
+   no one is there to stop a step, so only one the handoff marks standing go runs, and only when
+   its claims are all clean (or it rests on no claim); one with a drifted or unknown claim, and
+   every other step, waits in a `Decisions` block. Either way, log the five lines —
    joined with ` · ` — as this session's first Session log entry (`ctx_log` on the epic context doc).
 2. **Decide coordination:** if another *active* session already owns the epic/PR/worktree you
    are about to touch, agree ownership explicitly (one `SendMessage`, or leave it to them) —
