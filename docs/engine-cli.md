@@ -1493,7 +1493,8 @@ Every subcommand takes the epic key first:
             a sweep that raises does so always. --session-id names the orchestrator's session; without it this session counts only if its registry
             row says `role: orchestrator` on this epic
   render    prints the `## Swarm` section and writes `sessions/<name>/prs.tsv` (repo, pr, head7, state, ticket; the state
-            is the row's status; the header line alone means no open PR)
+            is the row's status; the five-column header alone means no open PR). It keeps the claim rows the file already
+            holds (a `role` column: author, review, watch; six columns then), except one on a PR the ledger lists too
   resume    compares the ledger with `git ls-remote` and `gh pr list`, prints the difference and what to do with a lost
             worker (drive-to-merge, respawn-in-place, reassign, record-merge, update, ask), writes nothing without --apply. It never
             writes a pass or a READY head, so a restored row still needs its READY and its verifier (--json)

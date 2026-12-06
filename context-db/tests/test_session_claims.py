@@ -135,5 +135,39 @@ class Cli(unittest.TestCase):
             self.assertEqual(self.run_cli(root, "who", "acme/widgets#12").stdout, "")   # an ended session holds nothing
 
 
+class Register(unittest.TestCase):
+    """DW-3 and DW-4: what `session.py register --claim` says and writes over a row that is already there."""
+
+    def register(self, root, *claim):
+        return subprocess.run([sys.executable, str(BIN / "session.py"), "register", "--name", "lane-k", "--no-stats", *claim],
+                              env={**os.environ, "CONTEXT_ROOT": str(root)}, cwd=BIN, capture_output=True, text=True)
+
+    def root(self, rows):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        root = Path(t.name) / ".context"
+        env_dir = root / "reference" / "env"; env_dir.mkdir(parents=True)
+        env_dir.joinpath("config.json").write_text(json.dumps({"github": {"org": ORG}}))
+        d = root / "sessions" / "lane-k"; d.mkdir(parents=True)
+        d.joinpath("prs.tsv").write_text("repo\tpr\thead7\tstate\tticket\trole\n" + "".join(r + "\n" for r in rows))
+        return root, d / "prs.tsv"
+
+    def test_a_kept_row_is_reported_as_kept_and_not_as_written(self):
+        root, tsv = self.root(["acme/widgets\t5\tabc1234\tpr\t7\t"])
+        r = self.register(root, "--claim", "acme/widgets#5:review")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("claims acme/widgets#5 not written: the existing row (no role) was kept", r.stdout)
+        self.assertNotRegex(r.stdout, r"claims [^\n]*written \(")
+        self.assertEqual(len(tsv.read_text().splitlines()), 2)
+
+    def test_a_bare_repo_row_and_an_owner_repo_claim_are_one_row(self):
+        root, tsv = self.root(["widgets\t5\tabc1234\tpr\t7\t", "Widgets\t12\t\tclaimed\t\treview"])
+        r = self.register(root, "--claim", "acme/widgets#5:review,acme/widgets#12:watch")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rows = [ln.split("\t") for ln in tsv.read_text().splitlines()[1:]]
+        self.assertEqual([(c[1], c[5]) for c in rows], [("5", ""), ("12", "watch")])   # the kept row stays, the claim row is replaced
+        self.assertIn("claims acme/widgets#5 not written", r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

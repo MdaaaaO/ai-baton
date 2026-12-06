@@ -990,6 +990,24 @@ class Render(CliCase):
         self.ok("render", EPIC)
         self.assertEqual(self.prs_file().read_text(encoding="utf-8"), "repo\tpr\thead7\tstate\tticket\n")
 
+    def test_a_render_keeps_every_review_claim_row(self):
+        self.plan("7")
+        self.to_pr("7", SHA_A)
+        self.prs_file().parent.mkdir(parents=True)
+        self.prs_file().write_text("repo\tpr\thead7\tstate\tticket\trole\nacme/widgets\t12\t\tclaimed\t\treview\n"
+                                   "acme/gadgets\t3\t\tclaimed\t\twatch\nacme/old\t9\t\tclaimed\t\tauthor\n"
+                                   "owner/repo\t107\t\tclaimed\t\treview\n", encoding="utf-8")
+        self.ok("render", EPIC)
+        self.assertEqual(self.prs_file().read_text(encoding="utf-8").splitlines(), [
+            "repo\tpr\thead7\tstate\tticket\trole",
+            f"owner/repo\t107\t{SHA_A[:7]}\tpr\t7\t",
+            "acme/widgets\t12\t\tclaimed\t\treview",
+            "acme/gadgets\t3\t\tclaimed\t\twatch",
+            "acme/old\t9\t\tclaimed\t\tauthor",   # every role is kept; the claim on the ledger's own PR (107) is dropped
+        ])
+        self.ok("render", EPIC)  # a second render changes nothing
+        self.assertEqual(len(self.prs_file().read_text(encoding="utf-8").splitlines()), 5)
+
     def test_a_named_session_is_kept_on_the_ledger(self):
         self.plan("7")
         self.ok("render", EPIC, "--session", "orch-2")
