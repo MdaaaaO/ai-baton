@@ -125,34 +125,37 @@ def is_user_turn(rec: dict) -> bool:
 
 
 def holds_block(rec: dict) -> bool:
-    """A record the harness wrote for this hook's block (the reason it handed the model), in whatever form it saved
-    it: a user message's text, a record's own `content` or an attachment. Assistant text and tool results never
-    count, so a reply or a file read that quotes the reason does not."""
-    if rec.get("type") == "assistant":
+    """A record the harness itself wrote for a hook block that holds this hook's reason: a meta user message, a
+    hook-typed attachment or a hook-typed system line. A typed prompt, a reply, a tool result or a file attachment
+    that quotes the reason never counts (a typed prompt always starts a turn, `turns`)."""
+    t = rec.get("type")
+    if t == "user" and rec.get("isMeta"):
+        parts = [b.get("text") for b in _blocks(rec) if b.get("type") == "text"]
+    elif t == "attachment" and isinstance(rec.get("attachment"), dict) \
+            and "hook" in str(rec["attachment"].get("type") or "").lower():
+        parts = [json.dumps(rec["attachment"], ensure_ascii=False)]
+    elif t == "system" and "hook" in str(rec.get("subtype") or "").lower():
+        parts = [rec.get("content")]
+    else:
         return False
-    parts = [b.get("text") for b in _blocks(rec) if b.get("type") == "text"]
-    parts.append(rec.get("content") if isinstance(rec.get("content"), str) else "")
-    if isinstance(rec.get("attachment"), dict):
-        parts.append(json.dumps(rec["attachment"], ensure_ascii=False))
     return any(isinstance(p, str) and BLOCK_MARK in p for p in parts)
 
 
 def turns(recs):
     """Walk a transcript's records; yield one dict per turn: `carousel` (calls of AskUserQuestion), `final` (the text
     of the reply the turn ended on, '' when it ended on a tool call or no text), `after_compact` (the turn began
-    after a compaction boundary) and `blocked` (the turn already holds this hook's block reason; that record never
-    starts a turn of its own)."""
+    after a compaction boundary) and `blocked` (the turn holds a harness record of this hook's block reason)."""
     cur = None
     compacted = False
     for rec in recs:
         if rec.get("type") == "system" and rec.get("subtype") == "compact_boundary":
             compacted = True
-        elif cur is not None and holds_block(rec):
-            cur["blocked"] = True
         elif is_user_turn(rec):
             if cur is not None:
                 yield cur
             cur = {"carousel": 0, "final": "", "after_compact": compacted, "blocked": False}
+        elif cur is not None and holds_block(rec):
+            cur["blocked"] = True
         elif rec.get("type") == "assistant" and cur is not None and not rec.get("isSidechain"):
             for b in _blocks(rec):
                 if b.get("type") == "tool_use":

@@ -145,7 +145,7 @@ class BlocksOnce(unittest.TestCase):
         turn1 = [user(), says("Done.\nTell me if you want the long version.")]
         _, out = hook(turn1)
         reason = json.loads(out)["reason"]
-        for fed_back in (user(reason), {"type": "user", "isMeta": True, "message": {"content": [{"type": "text", "text": "Stop hook feedback:\n" + reason}]}},
+        for fed_back in ({"type": "user", "isMeta": True, "message": {"content": [{"type": "text", "text": "Stop hook feedback:\n" + reason}]}},
                          {"type": "attachment", "attachment": {"type": "hook_blocking_error", "blockingError": reason}}):
             with self.subTest(fed_back=fed_back["type"]):
                 again = turn1 + [fed_back, says("Still prose: want me to go on?")]
@@ -153,6 +153,23 @@ class BlocksOnce(unittest.TestCase):
                 # a later, new flagged turn blocks
                 later = again + [user("next"), says("Done.\nShall I merge it?")]
                 code, out = hook(later, stop_hook_active=False)
+                self.assertEqual((code, json.loads(out)["decision"]), (0, "block"))
+
+    def test_a_typed_prompt_or_a_file_attachment_that_quotes_the_reason_is_no_block_record(self):
+        turn1 = [user(), says("Done.\nTell me if you want the long version.")]
+        reason = json.loads(hook(turn1)[1])["reason"]
+        ask = says("It flags prose asks.\nShall I change the wording?")
+        probes = {
+            "a prompt quoting the reason": [user(), says("Done."), user(f"why did it say '{reason}'?"), ask],
+            "the same right after a blocked turn": turn1 + [
+                {"type": "user", "isMeta": True, "message": {"content": [{"type": "text", "text": reason}]}},
+                says("Moved."), user(f"why did it say '{reason}'?"), ask],
+            "an edited file's attachment": [user(), {"type": "attachment", "attachment": {
+                "type": "edited_text_file", "filename": "x.py", "snippet": carousel_check.BLOCK_MARK}}, ask],
+        }
+        for name, recs in probes.items():
+            with self.subTest(name):
+                code, out = hook(recs)
                 self.assertEqual((code, json.loads(out)["decision"]), (0, "block"))
 
     def test_a_quoted_reason_in_a_reply_or_a_tool_result_is_no_block_record(self):
