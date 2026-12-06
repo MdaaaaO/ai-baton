@@ -608,6 +608,21 @@ class HardStop(BudgetCase):
         self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
         self.assertIn("STOP", p.stderr)
 
+    def test_under_the_written_stop_a_replacement_is_refused_like_an_assign_and_the_signal_is_the_owners(self):
+        """Re-brief 2, WARN 1: a replacement is a spawn; under the STOP it gets the plain `assign`'s line, and no signal
+        recommends it."""
+        self.breach(hard_stop=True)
+        self.assertIn("signal 7 kind=spend value=3.00 cap=2.00 action=stopped", self.sweep())
+        self.assertIn("signal 7 kind=spend value=3.00 cap=2.00 action=stopped", self.ok(SWARM, "tick", EPIC))
+        self.assertIn("recommended: the STOP stands (swarm.budget.hard_stop)", self.ok(BUDGET, "digest", EPIC))
+        plain = self.run_script(SWARM, "assign", EPIC, "8", "--kind", "subagent", "--name", "lane-8", "--branch", "feat/8-x")
+        swap = self.run_script(SWARM, "assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b")
+        self.assertEqual((plain.returncode, swap.returncode), (3, 3), plain.stderr + swap.stderr)
+        self.assertIn(f"8: not assigned: STOP on {EPIC}", plain.stderr)
+        self.assertEqual(swap.stderr.replace("7: not assigned", "<t>: not assigned"),
+                         plain.stderr.replace("8: not assigned", "<t>: not assigned"))
+        self.assertEqual(self.row()["worker"]["name"], "lane-7")
+
     def test_with_the_stop_off_a_breach_writes_no_file(self):
         self.breach(hard_stop=False)
         out = self.sweep()
@@ -908,6 +923,21 @@ class RebriefPastAnyCap(BudgetCase):
         self.ok(SWARM, "assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b", "--ref", "w7b")
         self.assertEqual(self.row()["retired"], [{"name": "lane-7", "ref": "w7"}])
         self.ok(SWARM, "assign", EPIC, "7", "--rebrief")
+
+    def test_the_replacement_comes_first_and_its_ref_after_unread_until_then(self):
+        """Re-brief 2, WARN 2: the ledger first, the spawn after. No --ref on the replacement; the run is unread, never
+        zero, until `progress --ref` records the new spawn's; the old ref is refused there."""
+        self.run_on([turn("w7-1", usd=0.03)], tokens=1_000)
+        self.ok(SWARM, "assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b")
+        r = self.row()
+        self.assertEqual((r["worker"]["name"], r["worker"]["ref"], r["retired"]), ("lane-7b", None, [{"name": "lane-7", "ref": "w7"}]))
+        self.assertIn("spend-unread 7", self.sweep())
+        p = self.run_script(SWARM, "progress", EPIC, "7", "--ref", "w7")
+        self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+        self.assertIn("ref w7 is a run replaced past its cap", p.stderr)
+        self.write_subagent(ORCH, "w7b", [turn("w7b-1")])
+        self.ok(SWARM, "progress", EPIC, "7", "--ref", "w7b")
+        self.assertNotIn("signal", self.sweep())
 
     def test_the_digest_shows_the_fresh_run_against_its_cap_and_the_row_total_beside_it(self):
         """Re-brief 1, FF1."""

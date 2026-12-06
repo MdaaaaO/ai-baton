@@ -415,9 +415,7 @@ class Assign(CliCase):
         self.ok("progress", EPIC, "8", "--spent", "2")
         err = self.refused("assign", EPIC, "8", "--kind", "subagent", "--name", "lane-8")
         self.assertIn("worker budget at its cap (2.00 of 2.00): replace the worker", err)
-        self.assertIn("a fresh --name alone is the same run", self.refused(
-            "assign", EPIC, "8", "--kind", "subagent", "--name", "lane-8b", "--branch", "feat/8-x"))
-        self.assign("8", "lane-8b", "feat/8-x", "--ref", "spawn-8b")
+        self.assign("8", "lane-8b", "feat/8-x")  # the ledger first; the spawn's ref comes after, with `progress --ref`
         r = self.row("8")
         self.assertEqual((r["worker"]["name"], r["run_base"], swarm.run_spent(r)), ("lane-8b", 2.0, 0.0))
 
@@ -1540,9 +1538,7 @@ class CapIsASignal(CliCase):
         self.ok("progress", EPIC, "7", "--spent", "5")
         self.refused("assign", EPIC, "7", "--rebrief")
         self.refused("assign", EPIC, "7", "--kind", "subagent", "--name", "lane-7b")  # `assign` does not move a row at `pr`
-        self.assertIn("a fresh --name alone is the same run",
-                      self.refused("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b"))
-        self.ok("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b", "--ref", "spawn-7b")
+        self.ok("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b")
         r = self.row()
         self.assertEqual((r["status"], r["worker"]["name"], r["worker"]["branch"], r["pr"]), ("pr", "lane-7b", "feat/7-x", 107))
         self.assertEqual(self.tick()["signals"], [])
@@ -1566,16 +1562,18 @@ class CapIsASignal(CliCase):
         self.assertEqual(self.row()["worker"]["name"], "lane-7b")
 
     def test_a_fresh_name_on_the_old_ref_is_the_same_run_and_refused(self):
-        """Re-brief 1, WARN 1, route two: the replacement is a new spawn; the old transcript under a new name is refused."""
+        """Re-brief 1, WARN 1, route two: the replacement is a new spawn; the old transcript under a new name is refused,
+        on the assign line and on the `progress --ref` that records the spawn after it (re-brief 2: ledger first)."""
         self.past_cap_at_pr()
         err = self.refused("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b", "--ref", "spawn-7")
         self.assertIn("--ref spawn-7 is the run being replaced", err)
         self.assertEqual(self.row()["worker"]["name"], "lane-7")
-        self.ok("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b", "--ref", "spawn-7b")
-        err = self.refused("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7c", "--ref", "spawn-7")
-        self.assertIn("ref spawn-7 is a run replaced past its cap", err)
+        self.ok("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b")
         self.assertIn("ref spawn-7 is a run replaced past its cap",
                       self.refused("progress", EPIC, "7", "--ref", "spawn-7"))
+        self.ok("progress", EPIC, "7", "--ref", "spawn-7b")
+        err = self.refused("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7c", "--ref", "spawn-7")
+        self.assertIn("ref spawn-7 is a run replaced past its cap", err)
 
     def test_a_hard_stop_value_nobody_can_read_arms_it(self):
         self.store_config(budget={"hard_stop": "yes"})

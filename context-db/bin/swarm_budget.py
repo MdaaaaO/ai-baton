@@ -32,7 +32,7 @@ tokens). A key set to null is no cap, whichever key it is. A headless worker tak
 **A breach is a signal.** `spend` at or past the cap, `forks` or `minutes` past it, `tokens` or `cache_read` at or past
 it, and `split`: the stats line's split hint on for `split_turns` consecutive turns, for a worker or for the orchestrator.
 Forks, minutes, split and the volumes count only a worker that is running. Each breach is one line,
-`signal <ticket|orchestrator|epic> kind=… value=… cap=… action=replace-worker|hand-off|owner` (the epic's, `owner`, adds `per_child=` and
+`signal <ticket|orchestrator|epic> kind=… value=… cap=… action=replace-worker|hand-off|owner|stopped` (`stopped`: a worker's while the armed STOP stands; the epic's, `owner`, adds `per_child=` and
 `top=`, what drove it), in the sweep, the tick and the digest; it closes no pool. The worker finishes the step, pushes,
 sends `BLOCKED <ticket> budget orchestrator` and starts nothing new (`docs/delegation.md` § The worker brief); a re-brief
 of a run past any of its caps is refused (`swarm.py assign --rebrief` reads `rebrief_breaches`), so the orchestrator
@@ -508,6 +508,7 @@ def assess(led: dict, now: datetime | None = None, unread: list[dict] | None = N
         missing.append({"who": "orchestrator", "why": "no reading yet: `swarm_budget.py sweep --session-id` reads it"})
     unread = missing if unread is None else unread
     refuse = [f"budget config: {e}" for e in errors]
+    swarm.mark_stopped(led["key"], breaches)
     return {"key": led["key"], "now": moment.astimezone(timezone.utc).strftime(swarm.LEDGER_TIME), "budget": budget,
             "workers": workers, "orchestrator": own, "breaches": breaches, "unread": unread, "config_errors": errors,
             "hard_stop": {"on": hard_on, "state": "none", "reason": None, "lines": []}, "task_stops": [], "refuse": refuse}
@@ -577,6 +578,7 @@ def sweep(key: str, session_id: str | None = None, now: datetime | None = None) 
     if why and report["budget"]["epic_usd"] is not None and report["hard_stop"]["on"]:  # off, the epic cap stops nothing to hide
         report["refuse"].append(f"no orchestrator reading under the epic cap: {why}")
     apply_hard_stop(key, report)
+    swarm.mark_stopped(key, report["breaches"])  # a STOP written just now: no replacement is recommended past it
     if report["hard_stop"]["state"] == "written":
         with swarm.edit(key) as locked:
             swarm.log(locked, "hard-stop", note=report["hard_stop"]["reason"])

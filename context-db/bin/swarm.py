@@ -25,8 +25,9 @@ Every subcommand takes the epic key first:
             or with a dependency not done; an incident lane skips only the plan's go and the dependencies. A run past any
             of its caps (dollars, forks, minutes while running, split, tokens, cache read) is replaced, not resumed: a
             re-brief, or an assign to the same --name, is refused with a line naming each cap and saying to replace the
-            worker; a fresh --name with a fresh --ref starts a new run whose spend starts at zero (`run_base`), and the
-            replaced run's name and ref are `retired` from the row. After
+            worker; a fresh --name starts a new run whose spend starts at zero (`run_base`), and the replaced run's name
+            and ref are `retired` from the row: the ledger first, the spawn after, its ref recorded with `progress --ref`,
+            which refuses a retired ref. A replacement is a spawn: refused under the epic's STOP or HOLD. After
             a FAIL on the merged commit only a new --branch is taken and a re-brief is refused. --cap-usd above the current cap needs the owner's --decision line, also at the cap and
             with --rebrief; a first cap or a lower one needs none
   status    the orchestrator's moves: pr, ready-to-merge (--head), parked (--reason), merged (--sha), blocked (a FAIL on
@@ -404,7 +405,19 @@ def hard_stop_setting() -> tuple[bool, str | None]:
 SIGNAL_ACTIONS = {"worker": "replace-worker", "orchestrator": "hand-off", "epic": "owner"}
 SIGNAL_TEXT = {"replace-worker": "replace the worker with a fresh one; a re-brief of this run is refused",
                "hand-off": "hand off the orchestrator to a fresh session (`session-handoff`) and tell the owner",
-               "owner": "the owner raises the epic cap with --decision, or ends the epic"}
+               "owner": "the owner raises the epic cap with --decision, or ends the epic",
+               "stopped": "the STOP stands (swarm.budget.hard_stop): nothing spawns, a replacement included; the owner "
+                          "raises the cap with --decision and lifts the STOP with `lease.py go <key>`, or ends the epic"}
+
+
+def mark_stopped(key: str, signals: list[dict]) -> list[dict]:
+    """With `swarm.budget.hard_stop` armed and the epic's STOP written, a worker's signal recommends no replacement: a
+    replacement is a spawn, and the STOP refuses it. The action is the owner's (`stopped`)."""
+    if hard_stop_setting()[0] and key in read_stops():
+        for x in signals:
+            if x["scope"] == "worker":
+                x["action"] = "stopped"
+    return signals
 
 
 def epic_drivers(led: dict) -> dict:
@@ -427,7 +440,7 @@ def spend_signals(led: dict, b: dict | None = None) -> list[dict]:
              "kind": "spend", "value": o["spent"], "cap": o["cap"]} for o in b["over"]]
     for x in out:
         x["action"] = SIGNAL_ACTIONS[x["scope"]]
-    return out
+    return mark_stopped(led["key"], out)
 
 
 def signal_line(x: dict) -> str:
@@ -1175,17 +1188,14 @@ def retire_check(ticket: str, row: dict, name: str | None, ref: str | None) -> N
 
 def take_run(led: dict, ticket: str, row: dict, a, cap: float | None) -> None:
     """A fresh worker takes the row: its run starts at zero (`run_base`). The run it replaces, if past a cap, is retired:
-    its name and ref never take the row again, and the replacement names its own spawn (`--ref`). A fresh --name keeping
-    the old --ref, or giving none, is the same run, and refused."""
+    its name and ref never take the row again. The ledger comes first, the spawn after: the new spawn's ref is recorded
+    with `progress --ref` once it exists (`--ref` here when it already does), and a retired or the old ref is refused."""
     old = row["worker"]
     retire_check(ticket, row, a.name, a.ref)
     if a.ref and old.get("ref") and a.ref == old["ref"]:
         raise Refused(f"{ticket}: --ref {a.ref} is the run being replaced; a replacement is a new spawn with its own --ref")
     past = run_past_caps(led, ticket, row, cap) if old.get("name") else []
     if past:
-        if not a.ref:
-            raise Refused(f"{ticket}: the run is past {'; '.join(past)}: a replacement is a new spawn, named with its own --ref; "
-                          f"a fresh --name alone is the same run")
         row.setdefault("retired", []).append({"name": old["name"], "ref": old.get("ref")})
     row.update(rebriefs=0, run_base=row.get("spent") or 0)
 
@@ -1196,9 +1206,9 @@ def replace_worker(led: dict, ticket: str, row: dict, a, cap: float | None) -> N
     check_name(a.name, "worker name")
     if a.branch and a.branch != row["worker"]["branch"]:
         raise Refused(f"{ticket}: a successor on a re-brief keeps the branch {row['worker']['branch']}; a new branch is a new assignment")
-    reasons = [r for r in row_reasons(led, row, lane=a.name) if not r.startswith("worker budget")]
-    if reasons:
-        raise Refused(f"{ticket}: not re-briefed: {'; '.join(reasons)}")
+    reasons = hard_reasons(led) + [r for r in row_reasons(led, row, lane=a.name) if not r.startswith("worker budget")]
+    if reasons:  # a replacement is a new run, a spawn: refused as a plain `assign` is, under the epic's STOP and HOLD too
+        raise Refused(f"{ticket}: not assigned: {'; '.join(reasons)}")
     old = row["worker"]
     take_run(led, ticket, row, a, cap)
     row["worker"] = {"kind": a.kind or old["kind"], "name": a.name, "ref": a.ref, "worktree": a.worktree or old["worktree"],
@@ -1212,7 +1222,7 @@ def refuse_past_cap(led: dict, ticket: str, row: dict, cap: float | None, what: 
     past = run_past_caps(led, ticket, row, cap)
     if past:
         raise Refused(f"{ticket}: {what}: the run is past {'; '.join(past)}: replace the worker, `assign --rebrief --kind <kind> "
-                      f"--name <fresh lane> --ref <the new spawn's ref>`; or the owner raises the cap with --decision")
+                      f"--name <fresh lane>`, spawn it, then record its ref with `progress --ref`; or the owner raises the cap with --decision")
 
 
 def checked_cap(led: dict, ticket: str, row: dict, a) -> float | None:
