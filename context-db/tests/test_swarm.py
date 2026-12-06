@@ -1027,38 +1027,6 @@ class Render(CliCase):
             "other-owner/x\t107\t\tclaimed\t\treview",
         ])
 
-    def test_a_claim_written_while_a_render_runs_is_not_lost(self):
-        """DW-7: render and `session.write_claims` share the lock on prs.tsv; the second waits for the first."""
-        import threading
-        import session
-        self.plan("7")
-        self.to_pr("7", SHA_A)
-        path = self.prs_file()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        real_tsv, in_render, claim_done = swarm.prs_tsv, threading.Event(), threading.Event()
-        order = []
-
-        def slow_tsv(led, existing=""):
-            in_render.set()  # the render has read the file: a claim lands now, between its read and its write
-            claim_done.wait(timeout=0.3)
-            order.append("render-writes")
-            return real_tsv(led, existing)
-
-        def claim():
-            in_render.wait(timeout=5)
-            with mock.patch.object(session, "SESS_DIR", str(self.root / "sessions")):
-                session.write_claims("orch-1", [("acme/widgets", 12, "review")])
-            order.append("claim-written")
-            claim_done.set()
-
-        t = threading.Thread(target=claim)
-        t.start()
-        with mock.patch.object(swarm, "prs_tsv", slow_tsv), mock.patch.dict(os.environ, {"CONTEXT_ROOT": str(self.root)}):
-            swarm.main(["render", EPIC])
-        t.join(timeout=10)
-        self.assertEqual(order, ["render-writes", "claim-written"])  # the claim waited for the render's lock
-        self.assertIn("acme/widgets\t12\t\tclaimed\t\treview", path.read_text(encoding="utf-8"))
-
     def test_a_named_session_is_kept_on_the_ledger(self):
         self.plan("7")
         self.ok("render", EPIC, "--session", "orch-2")
@@ -1650,6 +1618,77 @@ class CapIsASignal(CliCase):
         self.plan("7", epic_usd=1)
         self.ok("budget", EPIC, "--spent", "1", "--decision", "the reader's total")
         self.assertTrue(any(r.startswith("epic budget at its cap") for r in self.tick()["no_assign"]))
+
+
+class RenderAndClaims(CliCase):
+    """DW-7: a claim written while a render runs is in prs.tsv after both finish."""
+
+    def prs_file(self) -> Path:
+        return self.root / "sessions" / "orch-1" / "prs.tsv"
+
+    def test_a_claim_written_while_a_render_runs_is_not_lost(self):
+        """DW-7: render and `session.write_claims` share the lock on prs.tsv; the second waits for the first."""
+        import threading
+        import session
+        self.plan("7")
+        self.to_pr("7", SHA_A)
+        path = self.prs_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        real_tsv, in_render, claim_done = swarm.prs_tsv, threading.Event(), threading.Event()
+        order = []
+
+        def slow_tsv(led, existing=""):
+            in_render.set()  # the render has read the file: a claim lands now, between its read and its write
+            claim_done.wait(timeout=0.3)
+            order.append("render-writes")
+            return real_tsv(led, existing)
+
+        def claim():
+            in_render.wait(timeout=5)
+            with mock.patch.object(session, "SESS_DIR", str(self.root / "sessions")):
+                session.write_claims("orch-1", [("acme/widgets", 12, "review")])
+            order.append("claim-written")
+            claim_done.set()
+
+        t = threading.Thread(target=claim)
+        t.start()
+        with mock.patch.object(swarm, "prs_tsv", slow_tsv), mock.patch.dict(os.environ, {"CONTEXT_ROOT": str(self.root)}):
+            swarm.main(["render", EPIC])
+        t.join(timeout=10)
+        self.assertEqual(order, ["render-writes", "claim-written"])  # the claim waited for the render's lock
+        self.assertIn("acme/widgets\t12\t\tclaimed\t\treview", path.read_text(encoding="utf-8"))
+
+
+class SignalMatchesAssign(CliCase):
+    """A worker past its cap gets `stopped` exactly where a replacement is refused: STOP or HOLD on the epic, the ticket, the lane."""
+
+    def over(self):
+        self.plan("7", worker_usd=2)
+        self.assign()
+        self.ok("progress", EPIC, "7", "--spent", "3")
+
+    def action(self) -> str:
+        return next(x["action"] for x in self.tick()["signals"] if x.get("ticket") == "7")
+
+    def test_each_refusal_turns_replace_worker_into_stopped(self):
+        self.over()
+        self.assertEqual(self.action(), "replace-worker")
+        stop_dir = self.root / "state" / "swarm"
+        for scope in (EPIC, "7", "lane-7"):
+            (stop_dir / f"STOP-{scope}").write_text("{}", encoding="utf-8")
+            self.assertEqual(self.action(), "stopped", f"STOP on {scope}")
+            self.refused("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b")
+            (stop_dir / f"STOP-{scope}").unlink()
+            self.assertEqual(self.action(), "replace-worker")
+
+    def test_a_hold_on_the_epic_the_ticket_or_the_lane_does_the_same(self):
+        self.over()
+        for scope in (EPIC, "7", "lane-7"):
+            self.ok("hold", EPIC, scope, "--releaser", "lane-x", "--reason", "a shared resource")
+            self.assertEqual(self.action(), "stopped", f"HOLD on {scope}")
+            self.refused("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b")
+            self.ok("hold", EPIC, scope, "--release", "--by", "lane-x")
+            self.assertEqual(self.action(), "replace-worker")
 
 
 class LanesUnderStopOrHold(CliCase):

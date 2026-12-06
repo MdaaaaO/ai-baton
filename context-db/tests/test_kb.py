@@ -27,6 +27,29 @@ class NeedsHandback(unittest.TestCase):
         self.assertIsNone(kb.NEEDS_HANDBACK.match("NEEDS datalake reauth"))
 
 
+class BudgetKeys(unittest.TestCase):
+
+    def test_null_stays_settable_for_every_budget_key(self):
+        for key in ("tokens", "cache_read", "hard_stop", "epic_usd"):
+            self.assertEqual(kb.config_value_problem(f"swarm.budget.{key}", None), "", key)
+        self.assertNotEqual(kb.config_value_problem("swarm.budget.tokens", "many"), "")
+
+    def test_migrate_adds_the_missing_budget_keys_and_keeps_set_values(self):
+        cfg = {"systems": {}, "swarm": {"max_workers": 2, "budget": {"epic_usd": 9, "tokens": None, "hard_stop": True}}}
+        done = kb.migrate_config(cfg)
+        want = kb.blank_config()["swarm"]["budget"]
+        budget = cfg["swarm"]["budget"]
+        self.assertEqual((budget["epic_usd"], budget["tokens"], budget["hard_stop"]), (9, None, True))  # set values kept, null too
+        self.assertEqual(budget["cache_read"], want["cache_read"])
+        self.assertEqual(budget["split_turns"], want["split_turns"])
+        self.assertIn("swarm.budget.cache_read added (50000000)", done)
+        self.assertEqual([d for d in kb.migrate_config(cfg) if d.startswith("swarm.budget")], [])  # idempotent
+        bare = {"systems": {}, "swarm": {"max_workers": 2}}
+        kb.migrate_config(bare)
+        self.assertEqual(bare["swarm"]["budget"], want)
+        self.assertEqual(bare["swarm"]["max_workers"], 2)
+
+
 class CloseReasons(unittest.TestCase):
     def test_template_ships_gh_strings_under_the_skill_keys(self):
         tmpl = json.loads((KIT / "environment-template" / "config.json").read_text(encoding="utf-8"))

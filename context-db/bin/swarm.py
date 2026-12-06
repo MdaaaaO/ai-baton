@@ -418,16 +418,26 @@ SIGNAL_ACTIONS = {"worker": "replace-worker", "orchestrator": "hand-off", "epic"
 SIGNAL_TEXT = {"replace-worker": "replace the worker with a fresh one; a re-brief of this run is refused",
                "hand-off": "hand off the orchestrator to a fresh session (`session-handoff`) and tell the owner",
                "owner": "the owner raises the epic cap with --decision, or ends the epic",
-               "stopped": "the STOP on the epic stands: nothing spawns, a replacement included; the owner "
-                          "raises the cap with --decision and lifts the STOP with `lease.py go <key>`, or ends the epic"}
+               "stopped": "a STOP or HOLD that `assign` obeys stands: nothing spawns, a replacement included; the owner "
+                          "raises the cap with --decision and lifts it (`lease.py go <key>` for a STOP), or ends the epic"}
 
 
-def mark_stopped(key: str, signals: list[dict]) -> list[dict]:
-    """Under a STOP on the epic (the sweep's, with `swarm.budget.hard_stop` armed, or one written by hand), a worker's signal
-    recommends no replacement: a replacement is a spawn, and `assign` refuses it. The action is the owner's (`stopped`)."""
-    if key in read_stops():  # any STOP on the epic `assign` obeys: written by the sweep or by hand, the setting aside
-        for x in signals:
-            if x["scope"] == "worker":
+def replace_reasons(led: dict, row: dict, lane: str | None = None) -> list[str]:
+    """Why a replacement of this row's worker is refused beyond its own cap: the one check `assign --rebrief --name` and the
+    tick's signal share. The epic's STOP, HOLD and hard-stop cap, a STOP or HOLD on the ticket, the old lane and `lane`."""
+    return hard_reasons(led) + [r for r in row_reasons(led, row, lane=lane) if not r.startswith("worker budget")]
+
+
+def mark_stopped(key: str, signals: list[dict], led: dict | None = None) -> list[dict]:
+    """A worker's signal recommends no replacement when `assign` would refuse one (`replace_reasons`: a STOP or a HOLD, the
+    sweep's or one written by hand, on the epic, the ticket or the lane, the setting aside): a replacement is a spawn.
+    The action is then the owner's (`stopped`)."""
+    workers = [x for x in signals if x["scope"] == "worker"]
+    if workers:
+        led = led or load(key)
+        for x in workers:
+            row = led["tickets"].get(x.get("ticket"))
+            if row is not None and replace_reasons(led, row):
                 x["action"] = "stopped"
     return signals
 
@@ -452,7 +462,7 @@ def spend_signals(led: dict, b: dict | None = None) -> list[dict]:
              "kind": "spend", "value": o["spent"], "cap": o["cap"]} for o in b["over"]]
     for x in out:
         x["action"] = SIGNAL_ACTIONS[x["scope"]]
-    return mark_stopped(led["key"], out)
+    return mark_stopped(led["key"], out, led)
 
 
 def signal_line(x: dict) -> str:
@@ -1247,7 +1257,7 @@ def replace_worker(led: dict, ticket: str, row: dict, a, cap: float | None) -> N
     check_name(a.name, "worker name")
     if a.branch and a.branch != row["worker"]["branch"]:
         raise Refused(f"{ticket}: a successor on a re-brief keeps the branch {row['worker']['branch']}; a new branch is a new assignment")
-    reasons = hard_reasons(led) + [r for r in row_reasons(led, row, lane=a.name) if not r.startswith("worker budget")]
+    reasons = replace_reasons(led, row, a.name)
     if reasons:  # a replacement is a new run, a spawn: refused as a plain `assign` is, under the epic's STOP and HOLD too
         raise Refused(f"{ticket}: not assigned: {'; '.join(reasons)}")
     old = row["worker"]

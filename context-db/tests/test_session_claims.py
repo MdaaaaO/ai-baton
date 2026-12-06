@@ -1,6 +1,7 @@
 """session_claims.py: who holds a PR, read from `sessions/<name>/prs.tsv`. A live claimant is returned, a STALE or ended
 one is ignored, and anything unreadable reads as no claim. Stdlib unittest. Run: make -C .claude/context-db test."""
 from __future__ import annotations
+import contextlib
 import json
 import os
 import subprocess
@@ -9,6 +10,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 sys.path.insert(0, str(BIN))
@@ -167,6 +169,80 @@ class Register(unittest.TestCase):
         rows = [ln.split("\t") for ln in tsv.read_text().splitlines()[1:]]
         self.assertEqual([(c[1], c[5]) for c in rows], [("5", ""), ("12", "watch")])   # the kept row stays, the claim row is replaced
         self.assertIn("claims acme/widgets#5 not written", r.stdout)
+
+
+class PrsTsvLock(unittest.TestCase):
+    """DW-7: every writer of `prs.tsv` in session.py holds the lock `swarm.py render` takes."""
+
+    def setUp(self):
+        import session
+        import fsutil
+        self.session, self.fsutil = session, fsutil
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.sess = os.path.join(t.name, "sessions")
+        os.makedirs(os.path.join(self.sess, "lane-k"))
+        self.tsv = os.path.join(self.sess, "lane-k", "prs.tsv")
+        with open(self.tsv, "w", encoding="utf-8") as fh:
+            fh.write("repo\tpr\thead7\tstate\tticket\trole\nacme/old\t9\t\tclaimed\t\treview\nacme/mine\t5\tabc1234\tpr\t7\t\n")
+        p = mock.patch.object(session, "SESS_DIR", self.sess)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def held_during(self, call):
+        """Whether `call` wrote prs.tsv while holding `fsutil.locked` on it."""
+        seen = {"held": False, "wrote": False}
+        real_locked, real_write = self.session.locked, self.session.atomic_write
+
+        @contextlib.contextmanager
+        def locked(path):
+            with real_locked(path):
+                seen["held"] = True
+                try:
+                    yield
+                finally:
+                    seen["held"] = False
+
+        def write(path, text):
+            seen["wrote"] = seen["wrote"] or seen["held"]
+            seen.setdefault("outside", []).extend([] if seen["held"] else [path])
+            return real_write(path, text)
+
+        with mock.patch.object(self.session, "locked", locked), mock.patch.object(self.session, "atomic_write", write):
+            call()
+        return seen
+
+    def test_a_claim_write_holds_the_lock_and_keeps_every_claim_behaviour(self):
+        seen = self.held_during(lambda: self.session.write_claims("lane-k", [("acme/new", 3, "watch"), ("acme/old", 9, "none"),
+                                                                              ("acme/mine", 5, "review")]))
+        self.assertTrue(seen["wrote"])
+        self.assertEqual(seen.get("outside", []), [])
+        rows = Path(self.tsv).read_text().splitlines()
+        self.assertEqual(rows[1:], ["acme/mine\t5\tabc1234\tpr\t7\t", "acme/new\t3\t\tclaimed\t\twatch"])  # old removed, own row kept, 5 skipped
+
+    def test_dropping_review_claims_holds_the_lock(self):
+        seen = self.held_during(lambda: self.session._drop_review_claims("lane-k"))
+        self.assertTrue(seen["wrote"])
+        self.assertEqual(seen.get("outside", []), [])
+        self.assertEqual(Path(self.tsv).read_text().splitlines()[1:], ["acme/mine\t5\tabc1234\tpr\t7\t"])
+
+    def test_every_atomic_write_of_prs_tsv_in_session_py_sits_in_a_lock(self):
+        src = (BIN / "session.py").read_text(encoding="utf-8")
+        for fn in ("write_claims", "_drop_review_claims"):
+            body = src[src.index(f"def {fn}("):]
+            body = body[:body.index("\ndef ", 1)]
+            self.assertIn("with locked(f):", body, fn)
+
+    def test_a_claim_waits_for_a_holder_of_the_lock_and_is_not_lost(self):
+        import threading
+        done = threading.Event()
+        with self.fsutil.locked(self.tsv):
+            t = threading.Thread(target=lambda: (self.session.write_claims("lane-k", [("acme/new", 3, "watch")]), done.set()))
+            t.start()
+            self.assertFalse(done.wait(0.3))  # blocked while another writer (a render) holds the file
+        t.join(timeout=10)
+        self.assertTrue(done.is_set())
+        self.assertIn("acme/new\t3\t\tclaimed\t\twatch", Path(self.tsv).read_text())
 
 
 if __name__ == "__main__":

@@ -614,7 +614,7 @@ class HardStop(BudgetCase):
         self.breach(hard_stop=True)
         self.assertIn("signal 7 kind=spend value=3.00 cap=2.00 action=stopped", self.sweep())
         self.assertIn("signal 7 kind=spend value=3.00 cap=2.00 action=stopped", self.ok(SWARM, "tick", EPIC))
-        self.assertIn("recommended: the STOP on the epic stands", self.ok(BUDGET, "digest", EPIC))
+        self.assertIn("recommended: a STOP or HOLD that `assign` obeys stands", self.ok(BUDGET, "digest", EPIC))
         plain = self.run_script(SWARM, "assign", EPIC, "8", "--kind", "subagent", "--name", "lane-8", "--branch", "feat/8-x")
         swap = self.run_script(SWARM, "assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b")
         self.assertEqual((plain.returncode, swap.returncode), (3, 3), plain.stderr + swap.stderr)

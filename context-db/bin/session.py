@@ -530,14 +530,18 @@ def _row_role(line: str) -> str:
 def _drop_review_claims(name: str) -> None:
     """Remove the `review`/`watch` rows of `sessions/<name>/prs.tsv` (a restored swept lane holds none of them)."""
     f = os.path.join(SESS_DIR, name, "prs.tsv")
-    try:
-        with open(f, encoding="utf-8") as fh:
-            lines = fh.read().splitlines()
-    except (OSError, UnicodeDecodeError):
+    if not os.path.isfile(f):
         return
-    kept = [ln for ln in lines if ln.startswith("repo\t") or not ln.strip() or _row_role(ln) == "author"]
+    with locked(f):  # the lock `write_claims` and `swarm.py render` take on the same file
+        try:
+            with open(f, encoding="utf-8") as fh:
+                lines = fh.read().splitlines()
+        except (OSError, UnicodeDecodeError):
+            return
+        kept = [ln for ln in lines if ln.startswith("repo\t") or not ln.strip() or _row_role(ln) == "author"]
+        if kept != lines:
+            atomic_write(f, "".join(ln + "\n" for ln in kept))
     if kept != lines:
-        atomic_write(f, "".join(ln + "\n" for ln in kept))
         print(f"dropped {len(lines) - len(kept)} review/watch claim row(s) of the restored {name} (re-claim with CLAIM=)")
 
 

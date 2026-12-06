@@ -1003,6 +1003,16 @@ def migrate_config(cfg: dict) -> list[str]:
         if key not in cfg:
             cfg[key] = default
             done.append(f"{key} added (default — see environment-template/config.json)")
+    swarm_cfg = cfg.get("swarm")
+    if isinstance(swarm_cfg, dict):  # an existing `swarm` block gains the budget keys it lacks; a set value (null too) stays
+        if "budget" not in swarm_cfg:
+            swarm_cfg["budget"] = {}
+        budget = swarm_cfg["budget"]
+        if isinstance(budget, dict):
+            for k, v in blank_config()["swarm"]["budget"].items():
+                if k not in budget:
+                    budget[k] = v
+                    done.append(f"swarm.budget.{k} added ({json.dumps(v)})")
     for name in SYSTEMS:
         if name not in systems:
             seed = SEEDED_SYSTEMS.get(name)
@@ -1106,6 +1116,8 @@ def config_value_problem(key: str, val) -> str:
         node = node[part]
     if key == "tracker.kind" and val not in kit_profile.TRACKER_KINDS:
         return f"'tracker.kind' must be one of {', '.join(kit_profile.TRACKER_KINDS)}, not {val!r}"
+    if val is None and parts[:2] == ["swarm", "budget"] and len(parts) == 3:
+        return ""  # a budget key set to null is no cap, no threshold (docs/env-facts.md)
     if node is None or (isinstance(node, str) and isinstance(val, (int, float)) and not isinstance(val, bool)):
         return ""  # template null = any; a number where the template shows a placeholder string is an id, fine
     if _shape(node) != _shape(val):
