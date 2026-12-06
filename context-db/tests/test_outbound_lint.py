@@ -79,7 +79,19 @@ PATH_CASES = [
     ("a span `src" + SL + "Users" + SL + "x.ts`", False),
     ("github.com" + SL + "users" + SL + "foo", False),
     ("from " + SL + "users" + SL + "someone", False),
+    # #899: the spellings GitHub renders as the path — an emphasis underscore, an escaped slash, an entity, a case
+    ("see _." + "claude" + SL + "x_", True),
+    ("see ." + "claude\\" + SL + "x", True),
+    ("see &#46;" + "claude" + SL + "x", True),
+    ("see ." + "Claude" + SL + "x", True),
 ]
+# #899: the four spellings of the ticket, assembled like every path here
+SPELLINGS = {
+    "an underscore before it": "_." + "claude" + SL + "x_",
+    "an escaped slash": "." + "claude\\" + SL + "x",
+    "an entity for the dot": "&#46;" + "claude" + SL + "x",
+    "another case": "." + "Claude" + SL + "x",
+}
 GH_STUB = r"""#!/usr/bin/env bash
 echo "$*" >> "$STUB_LOG"
 [ "$1" = api ] || exit 9
@@ -550,6 +562,163 @@ class PrFilesExemption(unittest.TestCase):
         post = ol.extract("Bash", {"command": f"gh pr comment 1 --body 'see {self.OWN}'"}, str(self.tmp))
         verdict = ol.check_post(post, tracker=False)
         self.assertIn(f"local-path in the body line 1: .{'claude'}{SL}", " ".join(verdict["warn"]))
+
+
+class RenderedSpellings(unittest.TestCase):
+    """#899: a local path spelled so that GitHub renders it as the path (an entity, a backslash escape, an HTML tag,
+    emphasis touching it, a percent-encoded dot, a zero-width character, another case) is the same hit."""
+
+    OWN = "." + "claude" + SL + "settings.json"
+
+    def verdicts(self, text, surface="review", pr_paths=None):
+        return [(h["cls"], h["match"]) for h in ol.lint_text(text, surface, None, pr_paths)]
+
+    def test_dw1_each_spelling_of_the_ticket_exits_2_on_review(self):
+        for what, text in SPELLINGS.items():
+            with self.subTest(what=what):
+                r = run_lint(f"see {text} here", "--surface", "review")
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("block local-path line 1: .", r.stdout)
+
+    def test_dw2_the_exemption_passes_the_plain_path_and_refuses_each_spelling(self):
+        tmp = Path(tempfile.mkdtemp(prefix="kit-spelling-test."))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        files = tmp / "files.json"
+        files.write_text(json.dumps([{"filename": self.OWN}]))
+        r = run_lint(f"`{self.OWN}` changes", "--surface", "review", "--pr-files", str(files))
+        self.assertEqual((r.returncode, r.stdout), (0, f"exempt local-path line 1: {self.OWN}\n"), r.stderr)
+        tail = self.OWN.split(SL, 1)[1]
+        forms = ["_" + self.OWN + "_", "." + "claude\\" + SL + tail, "&#46;" + "claude" + SL + tail,
+                 "." + "Claude" + SL + tail, "&#x2E;" + "claude" + SL + tail, "<b>." + "claude</b>" + SL + tail]
+        r = run_lint(json.dumps([f"see {f} here" for f in forms]), "--surface", "review", "--items",
+                     "--pr-files", str(files))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        for i in range(len(forms)):
+            with self.subTest(form=forms[i]):
+                self.assertIn(f"block local-path [{i}] line 1: .", r.stdout)
+        self.assertNotIn("exempt", r.stdout)
+        # one plain listed path and one spelled form on the same line: the plain one passes, the spelled one blocks
+        self.assertEqual(self.verdicts(f"see {self.OWN} and {forms[2]} here", pr_paths=frozenset({self.OWN})),
+                         [("exempt", self.OWN), ("block", "." + "claude" + SL)])
+
+    def test_the_neighbours_of_the_class(self):
+        dot, ctx, home = "." + "claude" + SL, "." + "context" + SL, SL + "home" + SL
+        refused = {
+            "a named entity": "&period;" + "claude" + SL + "x",
+            "a hex entity": "&#x2E;" + "claude" + SL + "x",
+            "a zero-padded entity": "&#046;" + "claude" + SL + "x",
+            "an escaped dot": "\\." + "claude" + SL + "x",
+            "a star": "*" + dot + "x*", "two stars": "**" + dot + "x**", "a strike": "~~" + dot + "x~~",
+            "intraword stars": ".cla**" + "ude**" + SL + "x", "an intraword star": ".cla*" + "ude*" + SL + "x",
+            "an intraword strike": ".cla~~" + "ude~~" + SL + "x",
+            "an HTML tag around a part": "<b>." + "claude</b>" + SL + "x",
+            "an HTML comment inside the name": ".cla<!-- -->" + "ude" + SL + "x",
+            "an empty tag pair inside the name": ".cla<b></b>" + "ude" + SL + "x",
+            "a word-break tag inside the name": ".cla<wbr>" + "ude" + SL + "x",
+            "a percent-encoded dot in a link target": "[a](%2E" + "claude" + SL + "x)",
+            "a percent-encoded slash in a link target": "[a](." + "claude%2F" + "x)",
+            "an entity for a zero-width space": ".cla&#" + "8203;ude" + SL + "x",
+            "a named zero-width space": ".cla&Zero" + "WidthSpace;ude" + SL + "x",
+            "a named soft hyphen": ".cla&s" + "hy;ude" + SL + "x",
+            "an entity for a byte-order mark": ".cla&#x" + "FEFF;ude" + SL + "x",
+            "a closing underscore before the slash": "_." + "claude_" + SL + "x",
+            "underscores around the name": "._" + "claude_" + SL + "x",
+            "a single tilde pair": "~." + "claude~" + SL + "x",
+            "an entity in the store": "&#46;" + "context" + SL + "x",
+            "a home dir of entities": "&#" + "47;home&#" + "47;u&#" + "47;x",
+            "a home dir in emphasis": "_" + home + "u" + SL + "x_",
+            "an upper-case store": "." + "CONTEXT" + SL + "x",
+            "an escaped path outside a code span": "\\." + "claude\\" + SL + "x",
+        }
+        # every Default_Ignorable_Code_Point range GitHub shows as nothing, inside the name and before the slash
+        for ch in ("\u00ad", "\u034f", "\u061c", "\u115f", "\u17b4", "\u180e", "\u200b", "\u200d", "\u200f",
+                   "\u202a", "\u202e", "\u2060", "\u2066", "\u2069", "\u206f", "\u3164", "\ufe00", "\ufe0f",
+                   "\ufeff", "\uffa0", "\ufff0", "\U0001bca0", "\U0001d173", "\U000e0001", "\U000e0fff"):
+            refused[f"U+{ord(ch):04X} inside the name"] = ".cla" + ch + "ude" + SL + "x"
+            refused[f"U+{ord(ch):04X} before the slash"] = "." + "claude" + ch + SL + "x"
+        for what, text in refused.items():
+            with self.subTest(what=what):
+                self.assertIn("block", [c for c, _ in self.verdicts(f"see {text} here")])
+        passes = {
+            # a doubly encoded entity renders as the entity text, not as the path
+            "a doubly encoded entity": "&amp;#46;" + "claude" + SL + "x",
+            "an entity without its semicolon": "&#46" + "claude" + SL + "x",  # GitHub shows it as typed
+            "an escaped ampersand": "\\&#46;" + "claude" + SL + "x",
+            "a name glued to a word": "foo&#46;" + "claude" + SL + "x",
+            "an underscore inside a word": "my_" + dot + "x",
+            "intraword underscores": ".cla_" + "ude_" + SL + "x",  # `_` is no emphasis inside a word
+            "a dunder name": "__init__.py",
+            "an entity that is no path": "a &amp; b &lt;c&gt; 50%2E",
+            "an accent is visible": ".cla\u0301" + "ude" + SL + "x",  # a combining mark (Mn) renders
+            # a code span and a fenced block show their text as typed: an escape or entity there is no path
+            "an escaped regex in a code span": "`\\." + "claude\\" + SL + "`",
+            "an entity in a code span": "`&#46;" + "claude" + SL + "x`",
+            "an entity in a double-backtick span": "``&#46;" + "claude" + SL + "x``",
+            # GitHub shows a percent-encoded character in prose as typed; only a link target is decoded
+            "a percent-encoded dot in prose": "%2E" + "claude" + SL + "x",
+            # a closer with no opener is a literal character
+            "a lone underscore before the slash": "." + "claude_" + SL + "x",
+            "a lone tilde before the slash": "x~" + SL + "y",
+        }
+        for what, text in passes.items():
+            with self.subTest(what=what):
+                self.assertEqual(self.verdicts(f"see {text} here"), [])
+        fenced = "```\nsee &#46;" + "claude" + SL + "x\n```\nthen &#46;" + "context" + SL + "y"
+        self.assertEqual(self.verdicts(fenced), [("block", ctx)])  # line 4 only, outside the fence
+        # CommonMark's fence rule: four spaces of indent or a backtick in a backtick fence's info string open no
+        # block, so the next line is rendered; a tilde fence closes only on tildes
+        ent = "&#46;" + "claude" + SL + "x"
+        for opener in ("    ```", "``` a`b"):
+            with self.subTest(opener=opener):
+                self.assertEqual(self.verdicts(f"{opener}\n{ent}"), [("block", dot)])
+        self.assertEqual([h for h in ol.lint_text(f"~~~~\n```\n{ent}\n~~~~\n{ent}", "review")
+                          if h["cls"] == "block"][0]["line"], 5)
+        # one rule for code: an invisible character is dropped in a fenced block as in a code span, since both
+        # show it as nothing; entities and escapes stay as typed in both
+        zw = "." + "claude\u200b" + SL + "x"
+        self.assertEqual(self.verdicts(f"```\n{zw}\n```"), [("block", dot)])
+        self.assertEqual(self.verdicts(f"see `{zw}`"), [("block", dot)])
+        # an unclosed backtick is literal text, not a span: the rendered path after it still counts
+        self.assertEqual(self.verdicts("a ` then &#46;" + "claude" + SL + "x"), [("block", dot)])
+        # a path the typed line already shows is reported once, not again for its rendered twin
+        self.assertEqual(self.verdicts(f"see *{ctx}x*"), [("block", ctx)])
+
+    def test_every_render_step_is_linear(self):
+        """The rendered view and the path shapes run on every hook call: no step may backtrack over a run of its own
+        markers, and no path shape over a run the view hands it (`a-%2F` becomes `a-/`). Each
+        marker and alternation, repeated to 200 KB on one line, lints within a bound tied to an ordinary 200 KB text
+        (a quadratic step takes minutes there). Run in a child so a regression fails on its timeout, never hangs."""
+        markers = ["*", "_", "~", "\\", "&", "&#", "&#x", "&a", "<", "<a", "<a ", "<!--", "-->", "%", "%2", "`",
+                   "_*~", "*_", "\\*", "~/", "*.", "_.", "~.", "&#46", "<b>", "\u200b", "`*", "\\&", "<!--*",
+                   # what feeds the path shapes, the home shape's segment run above all
+                   "a/", "a-%2F", "](a%2F", "a-&#47;", "a&sol;", "a\\/", "</b>", "</", "a*/", "-/", "a_/", "a~/",
+                   "_a_/", "```\n", "    ```\n", "&#8203;"]
+        prog = (
+            "import json, sys, time\n"
+            f"sys.path.insert(0, {str(BIN)!r})\n"
+            "import outbound_lint as ol\n"
+            "n = 200_000\n"
+            "def t(x):\n"
+            "    s = time.perf_counter(); ol.lint_text(x, 'review'); return time.perf_counter() - s\n"
+            f"src = open({str(LINT)!r}, encoding='utf-8').read()\n"
+            "base = min(t((src * (n // len(src) + 1))[:n]) for _ in range(2))\n"
+            f"out = {{m: t((m * (n // len(m) + 1))[:n]) for m in {markers!r}}}\n"
+            "print(json.dumps({'base': base, 'runs': out}))\n")
+        r = subprocess.run([sys.executable, "-c", prog], capture_output=True, text=True, timeout=180)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        bound = 10 * got["base"] + 0.5
+        for m, secs in got["runs"].items():
+            with self.subTest(marker=m):
+                self.assertLess(secs, bound, f"{m!r} x 200 KB took {secs:.2f} s, ordinary text {got['base']:.3f} s")
+
+    def test_every_caller_reads_the_spellings(self):
+        for what, text in SPELLINGS.items():
+            with self.subTest(what=what):
+                self.assertTrue(ol.path_hit(f"see {text}"))  # the retro and the self-assessment check
+                self.assertEqual([c for c, _ in self.verdicts(text, "comment")], ["warn"])  # warn off review
+                post = ol.extract("Bash", {"command": f"gh pr comment 1 --body 'see {text}'"}, "")
+                self.assertTrue(ol.check_post(post, tracker=False)["warn"])  # the hook: a warning, as before
 
 
 if __name__ == "__main__":
