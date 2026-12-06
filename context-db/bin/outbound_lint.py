@@ -146,7 +146,8 @@ URL_RE = re.compile(r"https?://[^\s<>()\[\]\"'`,]+", re.I)  # a web URL, cut at 
 # The line as GitHub renders it (#899). One normalising view closes the class (every spelling that renders as the
 # path), so the shapes above stay as they are and run a second time over the rendered line (`rendered`). Every step
 # is linear in the line: each pattern starts only at the first character of what it removes and never backtracks
-# over a run (the test `test_every_render_step_is_linear` times 200 KB runs of each marker character).
+# over a run (the test `test_dw1_every_shape_grows_in_proportion_to_the_text`
+# times runs of each marker character at 64 KB and 200 KB).
 # Invisible: Unicode's Default_Ignorable_Code_Point list (DerivedCoreProperties.txt), the characters a renderer
 # shows as nothing (zero-width and bidi marks, variation selectors, U+034F, U+180E, tag characters, a soft hyphen).
 # Only the view drops them: the posted text and every printed hit stay as typed.

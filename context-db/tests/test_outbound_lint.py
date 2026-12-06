@@ -721,42 +721,70 @@ class LinearInTheText(unittest.TestCase):
                SL + "tmp" + SL, "." + "claude" + SL, "\n", "[a](", "<https://", "[<", TRAILER_START,
                TRAILER_START + " Claude <", "Generated with [Claude " + "Code]", "gh" + "p_", "sk-", "-----BEGIN ", "|",
                "@", "#", "\t", " "]
-    MULTIPLE = 10  # measured worst: 4.6 times at 64 KB, 4.4 times at 200 KB (a line per character)
+    SMALL, LARGE = 65536, 204800
+    # A linear shape grows about 3.1 times from 64 KB to 200 KB, a quadratic one about 9.8 times: the bound sits
+    # between. A busy runner stretches one timing, not the growth of the best of several, so a shape over the bound
+    # is timed again (twice at most, keeping each size's best) before it counts.
+    GROWTH_BOUND = 6
+    GROWTH_SRC = (
+        "def growth(fn, small, large, bound, floor=0.05, tries=3):\n"
+        "    def t(x):\n"
+        "        s = time.perf_counter(); fn(x); return time.perf_counter() - s\n"
+        "    a, b = t(small), t(large)\n"
+        "    for _ in range(tries - 1):\n"
+        "        if b / max(a, floor) < bound:\n"
+        "            break\n"
+        "        a, b = min(a, t(small)), min(b, t(large))\n"
+        "    return b / max(a, floor)\n")  # the floor keeps a tiny small timing from inflating the ratio
 
-    def test_dw1_every_shape_stays_within_ten_times_an_ordinary_text(self):
+    def test_dw1_a_quadratic_shape_fails_the_growth_check(self):
+        """The check itself: a made-up function whose cost grows with the square of the text is over the bound, a
+        linear one is under it."""
+        ns = {"time": time}
+        exec(self.GROWTH_SRC, ns)
+        small, large = "x" * 600, "x" * 1860  # the same 3.1 times as 64 KB to 200 KB, at a cost that stays small
+
+        def quadratic(x):
+            return sum(1 for _ in range(len(x)) for _ in range(len(x)))
+
+        def linear(x):
+            return sum(1 for _ in range(len(x) * 300))
+        self.assertGreater(ns["growth"](quadratic, small, large, 100, floor=0.0), self.GROWTH_BOUND)
+        self.assertLess(ns["growth"](linear, small, large, self.GROWTH_BOUND, floor=0.0), self.GROWTH_BOUND)
+
+    def test_dw1_every_shape_grows_in_proportion_to_the_text(self):
         """Every rule: review with a tracker rule and a PR file list runs the deny checks, the path shapes in
         both views, the exemption and the tracker key, at 64 KB and 200 KB; the chat surface adds its own rules,
-        at 64 KB (they are plain line scans, and the suite runs near its time limit). Against an ordinary text of
-        the same size (the lint's own source). In a child, so a quadratic shape fails on its timeout and never
+        at 64 KB (they are plain line scans, and the suite runs near its time limit). Each shape is judged by how
+        its time grows between the two sizes. In a child, so a quadratic shape fails on its timeout and never
         hangs the suite."""
         prog = (
             "import json, re, sys, time\n"
             f"sys.path.insert(0, {str(BIN)!r})\n"
             "import outbound_lint as ol\n"
+            f"{self.GROWTH_SRC}"
             "trk = (re.compile(r'\\b[A-Z]{2,}-\\d+\\b'), 'https://t/{key}')\n"
             f"pr = frozenset({{{('.' + 'claude' + SL + 'x')!r}}})\n"
-            "def t(x):\n"
-            "    s = time.perf_counter(); ol.lint_text(x, 'review', trk, pr)\n"
-            "    len(x) < 100_000 and ol.lint_text(x, 'chat'); return time.perf_counter() - s\n"
-            f"src = open({str(LINT)!r}, encoding='utf-8').read()\n"
+            "def run(x):\n"
+            "    ol.lint_text(x, 'review', trk, pr)\n"
+            "    len(x) < 100_000 and ol.lint_text(x, 'chat')\n"
             "def fill(m, n): return (m * (n // len(m) + 1))[:n]\n"
-            "out = {}\n"
-            "for n in (65536, 204800):\n"
-            "    base = min(t(fill(src, n)) for _ in range(2))\n"
-            f"    out[n] = {{'base': base, 'runs': {{m: t(fill(m, n)) for m in {self.MARKERS!r}}}}}\n"
-            "print(json.dumps(out))\n")
-        r = subprocess.run([sys.executable, "-c", prog], capture_output=True, text=True, timeout=240)
+            f"print(json.dumps({{m: growth(run, fill(m, {self.SMALL}), fill(m, {self.LARGE}), {self.GROWTH_BOUND})"
+            f" for m in {self.MARKERS!r}}}))\n")
+        r = subprocess.run([sys.executable, "-c", prog], capture_output=True, text=True, timeout=480)
         self.assertEqual(r.returncode, 0, r.stderr)
-        for n, got in json.loads(r.stdout).items():
-            bound = self.MULTIPLE * got["base"] + 0.25  # the constant absorbs timer noise on a small base
-            for m, secs in got["runs"].items():
-                with self.subTest(size=n, marker=m):
-                    self.assertLess(secs, bound, f"{m!r} x {n} took {secs:.2f} s, ordinary text {got['base']:.3f} s")
+        for m, ratio in json.loads(r.stdout).items():
+            with self.subTest(marker=m):
+                self.assertLess(ratio, self.GROWTH_BOUND, f"{m!r} grew {ratio:.1f} times from 64 KB to 200 KB")
 
     def test_dw1_the_command_reader_stays_within_ten_times_an_ordinary_command(self):
         """The hook reads the command before it lints the post: the heredoc and `$(cat <<…)` openings without a
         closing line, the candidate test on a run of `git ` or `gh api ` words, a blank-line run in a
-        `$(cat <<…)` value, a long quoted word. 64 KB each, against an ordinary inline body of the same size."""
+        `$(cat <<…)` value, a long quoted word. 64 KB each, against an ordinary inline body of the same size.
+        Not judged by growth: a long quoted word costs the standard library's `shlex` the square of its length
+        (about 8.5 times from 64 KB to 200 KB, on the lint as on any caller), so a growth bound would fail
+        the shapes that are fine at the 64 KB the hook meets. A shape over the bound is timed again (twice at
+        most, keeping the best) so a busy runner's one slow run does not fail it."""
         n = 65536
 
         def fill(m):
@@ -781,7 +809,13 @@ class LinearInTheText(unittest.TestCase):
             f"src = open({str(LINT)!r}, encoding='utf-8').read().replace(chr(39), '')[:{n}]\n"
             "base = min(t('gh pr comment 1 --body ' + chr(39) + src + chr(39)) for _ in range(2))\n"
             "cmds = json.load(sys.stdin)\n"
-            "print(json.dumps({'base': base, 'runs': {k: t(c) for k, c in cmds.items()}}))\n")
+            "def best(c):\n"
+            "    b = t(c)\n"
+            "    for _ in range(2):\n"
+            "        if b < 10 * base + 0.25: break\n"
+            "        b = min(b, t(c))\n"
+            "    return b\n"
+            "print(json.dumps({'base': base, 'runs': {k: best(c) for k, c in cmds.items()}}))\n")
         r = subprocess.run([sys.executable, "-c", prog], input=json.dumps(cmds), capture_output=True, text=True,
                            timeout=240)
         self.assertEqual(r.returncode, 0, r.stderr)
