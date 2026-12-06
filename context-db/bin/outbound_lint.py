@@ -1205,7 +1205,7 @@ class Scan:
         self.subs: list[tuple[str, bool]] = []
         self.docs: list[tuple[str, bool]] = []
         self.big: list[tuple[str, int]] = []
-        self.cwd = ""
+        self.cwd, self.at = "", 0  # the directory and index of the segment being read (set by `_bash_posts`)
         self.crowded = False  # past SHELL_MAX and WORDS_MAX: not split, so not read
         self._gen: tuple[str, int, set[str]] | None = None
 
@@ -1404,6 +1404,11 @@ def _unparsed(why: str) -> dict:
     return _post("comment", "a post command", [(f"command ({why})", None)])
 
 
+def _too_many_posts() -> dict:
+    return _post("comment", "a post command", [(
+        f"command (more than {POSTS_MAX} posts past SHELL_MAX: the rest {TOO_MANY})", None)])
+
+
 def _bash_posts(cmd: str, cwd: str, depth: int, budget: list[int] | None = None) -> list[dict]:
     """The posts in one command or script. `budget` is [the shell words left of SHELL_MAX, the posts left of
     POSTS_MAX], one count over the whole command: past the first, words are split by `_fast_tokens`; there each
@@ -1420,13 +1425,12 @@ def _bash_posts(cmd: str, cwd: str, depth: int, budget: list[int] | None = None)
         return [_unparsed("its quotes do not parse")] if candidate else []
     posts: list[dict] = []
     for i, (args, _, _) in enumerate(sc.segments):
-        if sc.long and budget[1] < 0:
-            return posts + [_post("comment", "a post command", [(
-                f"command (more than {POSTS_MAX} posts past SHELL_MAX: the rest {TOO_MANY})", None)])]
+        if sc.long and budget[1] < 0:  # a nested script went past POSTS_MAX
+            return posts + [_too_many_posts()]
         if args[0] == "cd" and len(args) > 1:  # later segments of this command run there
             cwd = _resolve(sc.expand(args[1]), cwd)
             continue
-        sc.cwd = cwd
+        sc.cwd, sc.at = cwd, i
         at = _command_at(args)
         if at is not None and os.path.basename(args[at]) in SHELLS and at + 1 < len(args):
             c = next((k for k in range(at + 1, len(args)) if re.fullmatch(r"-[a-z]*c[a-z]*", args[k])), None)
@@ -1441,6 +1445,8 @@ def _bash_posts(cmd: str, cwd: str, depth: int, budget: list[int] | None = None)
             posts.append(p)
             if sc.long:
                 budget[1] -= 1
+                if budget[1] < 0:  # this was post POSTS_MAX + 1: up to POSTS_MAX posts are read
+                    return posts[:-1] + [_too_many_posts()]
         if at is not None and os.path.basename(args[at]) in SHELLS and all(t.startswith("-") for t in args[at + 1:]):
             text = sc.stdin(i, cwd)  # `bash <<'EOF' … EOF`, `echo '…' | sh`: the script is the stdin
             if text and post_candidate(text):
@@ -1489,7 +1495,9 @@ _CAT_SUBST_RE = re.compile(r"\$\(\s*cat\s+([^\s()$`'\";&|<>]+)\s*\)")
 def _value(sc: Scan, label: str, v: str) -> list[tuple[str, str | None]]:
     """The text a flag's value stands for, and a "not checked" entry beside it when it holds a shell expansion: the
     literal text is still linted (a token typed beside `$X` still leaves). A `$(cat f)` in it adds the file's text
-    (from the directory the segment runs in), so a leak in the file is denied as in a body file."""
+    (from the directory the segment runs in), so a leak in the file is denied as in a body file; as in
+    `_body_file`, a file an earlier segment of this command writes is not read from disk (the copy is stale), unless
+    a heredoc of this command gives its text."""
     text = _unheredoc(sc.expand(v))
     bare = MARK_RE.sub("", v)
     # in double quotes the shell drops the `\` of `\$` and `` \` ``; shlex keeps it
@@ -1498,6 +1506,10 @@ def _value(sc: Scan, label: str, v: str) -> list[tuple[str, str | None]]:
     if sc.dynamic(v):
         out: list[tuple[str, str | None]] = [(label, text), (f"{label} (holds an unexpanded `$…` or backtick)", None)]
         for path in dict.fromkeys(_CAT_SUBST_RE.findall(bare)):
+            in_writes = path in sc.writes or any(_resolve(p, sc.cwd) == _resolve(path, sc.cwd) for p in sc.writes)
+            if not in_writes and _resolve(path, sc.cwd) in sc.generated(sc.at, sc.cwd):
+                out.append((f"{label} (the file `$(cat {path})` reads: a file this command writes first)", None))
+                continue
             body = read_body(path, sc.writes, sc.cwd)
             size = None if body is not None else body_size(path, sc.writes, sc.cwd)
             if body is not None:

@@ -1038,6 +1038,36 @@ class SizePolicy(unittest.TestCase):
         self.assertTrue(any(x.startswith("too-large") and str(ol.POSTS_MAX) in x for x in v["deny"]), v)
         self.assertEqual(ol.check_post(ol.extract("Bash", {"command": posts}, ""), tracker=False)["deny"], [])
 
+    def test_past_the_shell_size_post_posts_max_plus_one_is_denied_even_in_the_last_segment(self):
+        """Up to POSTS_MAX posts are read past SHELL_MAX: exactly POSTS_MAX pass, one more is denied, also when the
+        extra post is the command's last segment (it was once read as a 65th post)."""
+        pad = f"echo {'x' * 300_000}; "
+        for n, denied in ((ol.POSTS_MAX, False), (ol.POSTS_MAX + 1, True)):
+            with self.subTest(posts=n):
+                post = ol.extract("Bash", {"command": pad + "; ".join(["gh pr comment 1 --body ok"] * n)}, "")
+                v = ol.check_post(post, tracker=False)
+                self.assertEqual(any(x.startswith("too-large") and str(ol.POSTS_MAX) in x for x in v["deny"]), denied, v)
+                self.assertEqual(post["what"].count("gh pr comment"), ol.POSTS_MAX)
+
+    def test_a_cat_substitution_of_a_file_the_command_writes_first_is_not_read_from_disk(self):
+        """`$(cat f)` follows the body-file rule: a file an earlier segment writes is not read from disk (the copy
+        there is stale, so its token is no deny), a heredoc that writes it gives its text (a leak there is denied),
+        and a file the command does not write is read (a leak denied)."""
+        d = self.tmp()
+        (d / "f.md").write_text(f"old {TOKEN}\n", encoding="utf-8")
+        for cmd, want in (
+            ("printf 'fine' > f.md; gh pr comment 1 --body \"$(cat f.md)\"", "warn"),
+            ("echo fine | tee f.md; gh pr comment 1 --body \"$(cat f.md)\"", "warn"),
+            (f"cat > f.md <<'EOF'\nhi\n{TRAILER}\nEOF\ngh pr comment 1 --body \"$(cat f.md)\"", "deny"),
+            ('gh pr comment 1 --body "$(cat f.md)"', "deny"),
+        ):
+            with self.subTest(cmd=cmd[:40]):
+                v = self.verdict(cmd, d)
+                got = "deny" if v["deny"] else "warn" if v["warn"] else "allow"
+                self.assertEqual(got, want, v)
+                if want == "warn":
+                    self.assertTrue(v["unchecked"], v)
+
     def test_past_the_shell_size_a_command_with_more_words_than_words_max_is_denied(self):
         """Each word past SHELL_MAX costs a few microseconds (a million `a;` took 3.5 s, eight 28 s), so a long
         command with more than WORDS_MAX words is not split: denied fast, never a silent pass or a hook timeout.
