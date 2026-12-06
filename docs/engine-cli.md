@@ -1438,7 +1438,7 @@ drifts. Usage: gen_eval_rules.py [--check]  (exit 1 when a prompt would change).
 
 ```text
 usage: swarm.py [-h]
-                {init,add,approve,assign,status,progress,pass,apply,tick,render,resume,grant,watch,decision,hold,budget,show} ...
+                {init,add,approve,assign,status,progress,pass,apply,tick,render,resume,grant,watch,decision,hold,budget,workers,show} ...
 
 swarm.py — an epic's task ledger: one JSON file a session writes, one row per ticket.
 
@@ -1500,6 +1500,7 @@ Every subcommand takes the epic key first:
             writes a pass or a READY head, so a restored row still needs its READY and its verifier (--json)
   grant, watch, decision, hold, budget   the epic's other records. A grant and a change to a cap need a --decision line;
             `budget --spent` records spend, which decides nothing, and needs none
+  workers   `workers <key> --max <n> --decision <line>` changes `max_workers` on an existing ledger; no line, no change
   show      prints the ledger, or one row, as JSON
 
 The file is `<content root>/state/swarm/<key>.json`. Times are UTC, `YYYY-MM-DDTHH:MM:SSZ`; ticket keys are strings:
@@ -1540,7 +1541,7 @@ Config, defaults here: `swarm.stall_minutes` 90, `swarm.max_workers` 4, `swarm.b
 Exit codes: 0 ok; 1 no such ledger or ticket; 2 bad usage, a malformed line, a failed read; 3 refused by a rule. Stdlib only.
 
 positional arguments:
-  {init,add,approve,assign,status,progress,pass,apply,tick,render,resume,grant,watch,decision,hold,budget,show}
+  {init,add,approve,assign,status,progress,pass,apply,tick,render,resume,grant,watch,decision,hold,budget,workers,show}
     init                create the ledger
     add                 add a ticket's row (--update changes one)
     approve             the owner's go on the plan
@@ -1564,6 +1565,8 @@ positional arguments:
     hold                record a HOLD, or --release it
     budget              change a cap, on the owner's decision line; or record
                         the epic's spend
+    workers             change max_workers on an existing ledger, on the
+                        owner's decision line
     show                print the ledger, or one row, as JSON
 
 options:

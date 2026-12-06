@@ -614,7 +614,7 @@ class HardStop(BudgetCase):
         self.breach(hard_stop=True)
         self.assertIn("signal 7 kind=spend value=3.00 cap=2.00 action=stopped", self.sweep())
         self.assertIn("signal 7 kind=spend value=3.00 cap=2.00 action=stopped", self.ok(SWARM, "tick", EPIC))
-        self.assertIn("recommended: the STOP stands (swarm.budget.hard_stop)", self.ok(BUDGET, "digest", EPIC))
+        self.assertIn("recommended: a STOP or HOLD that `assign` obeys stands", self.ok(BUDGET, "digest", EPIC))
         plain = self.run_script(SWARM, "assign", EPIC, "8", "--kind", "subagent", "--name", "lane-8", "--branch", "feat/8-x")
         swap = self.run_script(SWARM, "assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b")
         self.assertEqual((plain.returncode, swap.returncode), (3, 3), plain.stderr + swap.stderr)
@@ -622,6 +622,18 @@ class HardStop(BudgetCase):
         self.assertEqual(swap.stderr.replace("7: not assigned", "<t>: not assigned"),
                          plain.stderr.replace("8: not assigned", "<t>: not assigned"))
         self.assertEqual(self.row()["worker"]["name"], "lane-7")
+
+    def test_a_hand_written_stop_with_the_setting_off_makes_the_signal_stopped(self):
+        """DW-3: the signal follows what `assign` obeys, a STOP on the epic whoever wrote it."""
+        self.breach(hard_stop=False)
+        self.assertIn("action=replace-worker", self.ok(SWARM, "tick", EPIC))
+        self.stop_file().write_text("{}", encoding="utf-8")
+        tick = self.ok(SWARM, "tick", EPIC)
+        self.assertIn("signal 7 kind=spend value=3.00 cap=2.00 action=stopped", tick)
+        self.assertNotIn("replace-worker", tick)
+        swap = self.run_script(SWARM, "assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b")
+        self.assertEqual(swap.returncode, 3, swap.stderr)
+        self.assertIn(f"STOP on {EPIC}", swap.stderr)
 
     def test_with_the_stop_off_a_breach_writes_no_file(self):
         self.breach(hard_stop=False)
@@ -1395,17 +1407,19 @@ class CostReportSection(BudgetCase):
 class ConfigKeys(unittest.TestCase):
     """The `swarm.budget` block sits in the template, `kb.blank_config()` and `docs/env-facts.md` with one set of defaults."""
 
-    WANT = {"epic_usd": None, "worker_usd": None, "worker_forks": 4, "worker_minutes": None, "split_turns": 10, "hard_stop": False}
+    WANT = {"epic_usd": None, "worker_usd": None, "worker_forks": 4, "worker_minutes": None, "split_turns": 10,
+            "tokens": 4_000_000, "cache_read": 50_000_000, "hard_stop": False}
 
     def test_template_and_blank_config_carry_the_block(self):
         template = json.loads((KIT / "environment-template" / "config.json").read_text(encoding="utf-8"))
         self.assertEqual(template["swarm"]["budget"], self.WANT)
         self.assertEqual(kb.blank_config()["swarm"]["budget"], self.WANT)
 
-    VOLUME = {"tokens": 4_000_000, "cache_read": 50_000_000}  # config only: no assignment field, not in the template
+    VOLUME = {"tokens": 4_000_000, "cache_read": 50_000_000}  # config only: no assignment field
 
     def test_the_scripts_defaults_are_the_templates(self):
-        self.assertEqual({**swarm_budget.CONFIG_DEFAULTS, "hard_stop": False}, {**self.WANT, **self.VOLUME})
+        self.assertEqual({**swarm_budget.CONFIG_DEFAULTS, "hard_stop": False}, self.WANT)
+        self.assertEqual({k: self.WANT[k] for k in self.VOLUME}, self.VOLUME)
 
     def test_env_facts_names_every_key(self):
         text = (KIT / "docs" / "env-facts.md").read_text(encoding="utf-8")

@@ -59,6 +59,7 @@ Every subcommand takes the epic key first:
             writes a pass or a READY head, so a restored row still needs its READY and its verifier (--json)
   grant, watch, decision, hold, budget   the epic's other records. A grant and a change to a cap need a --decision line;
             `budget --spent` records spend, which decides nothing, and needs none
+  workers   `workers <key> --max <n> --decision <line>` changes `max_workers` on an existing ledger; no line, no change
   show      prints the ledger, or one row, as JSON
 
 The file is `<content root>/state/swarm/<key>.json`. Times are UTC, `YYYY-MM-DDTHH:MM:SSZ`; ticket keys are strings:
@@ -112,6 +113,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import done_when  # noqa: E402 — the one `## Done when` parser
 import swarm_msg  # noqa: E402 — the message grammar; swarm_msg never imports this module
+import session_claims  # noqa: E402 — the reader's repository name rule
 import fsutil  # noqa: E402 — the atomic write, the lock and the `<file | ->` reader
 import kit_profile as profile  # noqa: E402 — the one content-root resolver and config reader
 
@@ -383,6 +385,15 @@ def row_cap(led: dict, row: dict):
     return worker if worker is not None else config("swarm.budget.worker_usd")
 
 
+def canon_ref(ref: str | None) -> str | None:
+    """A worker's ref in one form, so one transcript named two ways is one run: a ref that is a path (it has a separator or
+    starts with `~` or `.`) becomes the absolute resolved path; a bare id (a session or agent id) stays as it is."""
+    ref = (ref or "").strip()
+    if ref and (ref[0] in "~." or "/" in ref or "\\" in ref):
+        return str(Path(ref).expanduser().resolve())
+    return ref or None
+
+
 def run_spent(row: dict) -> float:
     """What this row's present run spent: the row's `spent` less `run_base`, the figure it held when this worker took it. A
     fresh worker starts at zero, so replacing a worker past its cap frees the row; a re-brief keeps the run and its figure."""
@@ -407,16 +418,26 @@ SIGNAL_ACTIONS = {"worker": "replace-worker", "orchestrator": "hand-off", "epic"
 SIGNAL_TEXT = {"replace-worker": "replace the worker with a fresh one; a re-brief of this run is refused",
                "hand-off": "hand off the orchestrator to a fresh session (`session-handoff`) and tell the owner",
                "owner": "the owner raises the epic cap with --decision, or ends the epic",
-               "stopped": "the STOP stands (swarm.budget.hard_stop): nothing spawns, a replacement included; the owner "
-                          "raises the cap with --decision and lifts the STOP with `lease.py go <key>`, or ends the epic"}
+               "stopped": "a STOP or HOLD that `assign` obeys stands: nothing spawns, a replacement included; the owner "
+                          "raises the cap with --decision and lifts it (`lease.py go <key>` for a STOP), or ends the epic"}
 
 
-def mark_stopped(key: str, signals: list[dict]) -> list[dict]:
-    """With `swarm.budget.hard_stop` armed and the epic's STOP written, a worker's signal recommends no replacement: a
-    replacement is a spawn, and the STOP refuses it. The action is the owner's (`stopped`)."""
-    if hard_stop_setting()[0] and key in read_stops():
-        for x in signals:
-            if x["scope"] == "worker":
+def replace_reasons(led: dict, row: dict, lane: str | None = None) -> list[str]:
+    """Why a replacement of this row's worker is refused beyond its own cap: the one check `assign --rebrief --name` and the
+    tick's signal share. The epic's STOP, HOLD and hard-stop cap, a STOP or HOLD on the ticket, the old lane and `lane`."""
+    return hard_reasons(led) + [r for r in row_reasons(led, row, lane=lane) if not r.startswith("worker budget")]
+
+
+def mark_stopped(key: str, signals: list[dict], led: dict | None = None) -> list[dict]:
+    """A worker's signal recommends no replacement when `assign` would refuse one (`replace_reasons`: a STOP or a HOLD, the
+    sweep's or one written by hand, on the epic, the ticket or the lane, the setting aside): a replacement is a spawn.
+    The action is then the owner's (`stopped`)."""
+    workers = [x for x in signals if x["scope"] == "worker"]
+    if workers:
+        led = led or load(key)
+        for x in workers:
+            row = led["tickets"].get(x.get("ticket"))
+            if row is not None and replace_reasons(led, row):
                 x["action"] = "stopped"
     return signals
 
@@ -441,7 +462,7 @@ def spend_signals(led: dict, b: dict | None = None) -> list[dict]:
              "kind": "spend", "value": o["spent"], "cap": o["cap"]} for o in b["over"]]
     for x in out:
         x["action"] = SIGNAL_ACTIONS[x["scope"]]
-    return mark_stopped(led["key"], out)
+    return mark_stopped(led["key"], out, led)
 
 
 def signal_line(x: dict) -> str:
@@ -743,13 +764,15 @@ def claim_rows(existing: str) -> list[str]:
 
 
 def same_pr(a_repo: str, a_pr: str, b_repo: str, b_pr: str) -> bool:
-    """One PR: the same number and the same repository, compared lower-cased; a bare repository name matches the name part."""
-    a, b = a_repo.strip().lower(), b_repo.strip().lower()
+    """One PR: the same number and the same repository, as the reader (`session_claims.norm_repo`) names it: `owner/repo`
+    lower-cased, a bare repository name under `github.org`. With no `github.org` a bare name stays bare and matches only
+    itself, so a claim on another owner's repository is kept."""
     if a_pr.strip() != b_pr.strip():
         return False
-    if "/" in a and "/" in b:
-        return a == b
-    return a.rsplit("/", 1)[-1] == b.rsplit("/", 1)[-1]
+    org = str(profile.get("github.org") or "").strip()
+    a = session_claims.norm_repo(a_repo, org) or a_repo.strip().lower()
+    b = session_claims.norm_repo(b_repo, org) or b_repo.strip().lower()
+    return a == b
 
 
 def prs_tsv(led: dict, existing: str = "") -> str:
@@ -1210,7 +1233,7 @@ def retire_check(ticket: str, row: dict, name: str | None, ref: str | None) -> N
     for gone in row.get("retired") or []:
         if name and name == gone.get("name"):
             raise Refused(f"{ticket}: {name} ran a run replaced past its cap; a replacement is a fresh --name and a fresh --ref")
-        if ref and ref == gone.get("ref"):
+        if ref and canon_ref(ref) == canon_ref(gone.get("ref")):
             raise Refused(f"{ticket}: ref {ref} is a run replaced past its cap; a replacement is a new spawn with its own --ref")
 
 
@@ -1220,7 +1243,7 @@ def take_run(led: dict, ticket: str, row: dict, a, cap: float | None) -> None:
     with `progress --ref` once it exists (`--ref` here when it already does), and a retired or the old ref is refused."""
     old = row["worker"]
     retire_check(ticket, row, a.name, a.ref)
-    if a.ref and old.get("ref") and a.ref == old["ref"]:
+    if a.ref and old.get("ref") and canon_ref(a.ref) == canon_ref(old["ref"]):
         raise Refused(f"{ticket}: --ref {a.ref} is the run being replaced; a replacement is a new spawn with its own --ref")
     past = run_past_caps(led, ticket, row, cap) if old.get("name") else []
     if past:
@@ -1234,7 +1257,7 @@ def replace_worker(led: dict, ticket: str, row: dict, a, cap: float | None) -> N
     check_name(a.name, "worker name")
     if a.branch and a.branch != row["worker"]["branch"]:
         raise Refused(f"{ticket}: a successor on a re-brief keeps the branch {row['worker']['branch']}; a new branch is a new assignment")
-    reasons = hard_reasons(led) + [r for r in row_reasons(led, row, lane=a.name) if not r.startswith("worker budget")]
+    reasons = replace_reasons(led, row, a.name)
     if reasons:  # a replacement is a new run, a spawn: refused as a plain `assign` is, under the epic's STOP and HOLD too
         raise Refused(f"{ticket}: not assigned: {'; '.join(reasons)}")
     old = row["worker"]
@@ -1274,6 +1297,7 @@ def set_cap(led: dict, ticket: str, row: dict, cap: float | None, decision: str 
 
 def cmd_assign(a) -> int:
     ticket = clean_ticket(a.ticket)
+    a.ref = canon_ref(a.ref)
     with edit(a.key) as led:
         row = row_of(led, ticket)
         refuse_dropped(ticket, row)
@@ -1424,6 +1448,7 @@ def carry_read(led: dict, ticket: str, head: str, note: str | None) -> None:
 
 def cmd_progress(a) -> int:
     ticket = clean_ticket(a.ticket)
+    a.ref = canon_ref(a.ref)
     if a.head:
         check_sha(a.head)
     if a.carry_read:
@@ -1580,14 +1605,15 @@ def cmd_render(a) -> int:
         check_name(name, "session name")
         led["session"] = name
         path = profile.context_root() / "sessions" / name / "prs.tsv"
-        try:
-            existing = path.read_text(encoding="utf-8", errors="replace")
-        except FileNotFoundError:
-            existing = ""
-        except OSError as e:
-            raise SwarmError(f"cannot read {path} to keep its claim rows: {e}") from e
-        tsv, table = prs_tsv(led, existing), render_table(led)
-    fsutil.atomic_write(str(path), tsv)
+        with fsutil.locked(str(path)):  # the lock `session.py write_claims` takes: a claim written meanwhile is not lost
+            try:
+                existing = path.read_text(encoding="utf-8", errors="replace")
+            except FileNotFoundError:
+                existing = ""
+            except OSError as e:
+                raise SwarmError(f"cannot read {path} to keep its claim rows: {e}") from e
+            tsv, table = prs_tsv(led, existing), render_table(led)
+            fsutil.atomic_write(str(path), tsv)
     sys.stdout.write(table)
     return 0
 
@@ -1742,6 +1768,19 @@ def cmd_budget(a) -> int:
     return 0
 
 
+def cmd_workers(a) -> int:
+    if a.max < 1:
+        raise SwarmError(f"--max must be at least 1, not {a.max}")
+    if not (a.decision or "").strip():
+        raise Refused("a change to max_workers needs its decision line")
+    with edit(a.key) as led:
+        before = worker_limit(led)
+        led["max_workers"] = a.max
+        log(led, "max-workers", **{"from": before, "to": a.max}, note=a.decision.strip())
+    print(f"{a.key}: max_workers {before} -> {a.max}")
+    return 0
+
+
 def cmd_show(a) -> int:
     led = load(a.key)
     print(json.dumps(row_of(led, clean_ticket(a.ticket)) if a.ticket else led, indent=2, ensure_ascii=False))
@@ -1880,6 +1919,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="a number, or `none` to remove the ledger's cap (the config default, if set, then applies)")
     p.add_argument("--spent", type=float, help="the epic's spend so far, USD; needs no decision line")
     p.add_argument("--decision", help="the decision line; a change to a cap needs it")
+
+    p = command("workers", cmd_workers, "change max_workers on an existing ledger, on the owner's decision line")
+    p.add_argument("--max", type=int, required=True, help="workers that may run at once")
+    p.add_argument("--decision", help="the decision line; the change needs it")
 
     p = command("show", cmd_show, "print the ledger, or one row, as JSON")
     p.add_argument("ticket", nargs="?")

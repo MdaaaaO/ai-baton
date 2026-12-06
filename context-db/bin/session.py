@@ -530,14 +530,18 @@ def _row_role(line: str) -> str:
 def _drop_review_claims(name: str) -> None:
     """Remove the `review`/`watch` rows of `sessions/<name>/prs.tsv` (a restored swept lane holds none of them)."""
     f = os.path.join(SESS_DIR, name, "prs.tsv")
-    try:
-        with open(f, encoding="utf-8") as fh:
-            lines = fh.read().splitlines()
-    except (OSError, UnicodeDecodeError):
+    if not os.path.isfile(f):
         return
-    kept = [ln for ln in lines if ln.startswith("repo\t") or not ln.strip() or _row_role(ln) == "author"]
+    with locked(f):  # the lock `write_claims` and `swarm.py render` take on the same file
+        try:
+            with open(f, encoding="utf-8") as fh:
+                lines = fh.read().splitlines()
+        except (OSError, UnicodeDecodeError):
+            return
+        kept = [ln for ln in lines if ln.startswith("repo\t") or not ln.strip() or _row_role(ln) == "author"]
+        if kept != lines:
+            atomic_write(f, "".join(ln + "\n" for ln in kept))
     if kept != lines:
-        atomic_write(f, "".join(ln + "\n" for ln in kept))
         print(f"dropped {len(lines) - len(kept)} review/watch claim row(s) of the restored {name} (re-claim with CLAIM=)")
 
 
@@ -776,40 +780,41 @@ def write_claims(name: str, claims: list) -> set:
     review, watch). Returns the `(repo, n)` of the claims it skipped.
     Rows match by the reader's normalised name (`owner/repo`, lower-cased; a bare repo takes `github.org`)."""
     f = os.path.join(SESS_DIR, name, "prs.tsv")
-    try:
-        with open(f, encoding="utf-8") as fh:
-            lines = [ln.rstrip("\r\n") for ln in fh if ln.strip()]
-    except FileNotFoundError:
-        lines = []
-    except (OSError, UnicodeDecodeError) as e:
-        sys.exit(f"session: cannot read {f} to add the claim: {e}")
-    if lines and lines[0].startswith("repo\t") and lines[0].count("\t") == 4:
-        lines = [PRS_TSV_HEADER] + [ln + "\t" if ln.count("\t") == 4 else ln for ln in lines[1:]]
-    if not lines:
-        lines = [PRS_TSV_HEADER]
+    with locked(f):  # the lock `swarm.py render` takes on the same file: neither write is lost
+        try:
+            with open(f, encoding="utf-8") as fh:
+                lines = [ln.rstrip("\r\n") for ln in fh if ln.strip()]
+        except FileNotFoundError:
+            lines = []
+        except (OSError, UnicodeDecodeError) as e:
+            sys.exit(f"session: cannot read {f} to add the claim: {e}")
+        if lines and lines[0].startswith("repo\t") and lines[0].count("\t") == 4:
+            lines = [PRS_TSV_HEADER] + [ln + "\t" if ln.count("\t") == 4 else ln for ln in lines[1:]]
+        if not lines:
+            lines = [PRS_TSV_HEADER]
 
-    import session_claims  # the reader's rule: a bare repo name takes `github.org`, names compare lower-cased
-    org = str(profile.get("github.org") or "").strip()
+        import session_claims  # the reader's rule: a bare repo name takes `github.org`, names compare lower-cased
+        org = str(profile.get("github.org") or "").strip()
 
-    def key(ln):
-        c = ln.split("\t")
-        if len(c) < 2 or not c[1].strip().isdigit():
-            return None
-        return (session_claims.norm_repo(c[0], org) or c[0].strip().lower(), int(c[1]))
+        def key(ln):
+            c = ln.split("\t")
+            if len(c) < 2 or not c[1].strip().isdigit():
+                return None
+            return (session_claims.norm_repo(c[0], org) or c[0].strip().lower(), int(c[1]))
 
-    fixed = {key(ln) for ln in lines if key(ln) and not ln.startswith("repo\t") and not (len(ln.split("\t")) >= 6 and ln.split("\t")[5].strip())}
-    todo, skipped = [], set()
-    for r, n, role in claims:
-        if (r, n) in fixed:
-            print(f"session: {r}#{n} is already a row of sessions/{name}/prs.tsv (not a claim row); kept as it is, claim skipped",
-                  file=sys.stderr)
-            skipped.add((r, n))
-            continue
-        todo.append((r, n, role))
-    mine = {(r, n) for r, n, _ in todo}
-    kept = [ln for ln in lines if key(ln) not in mine or ln.startswith("repo\t")]
-    kept += [f"{r}\t{n}\t\tclaimed\t\t{role}" for r, n, role in todo if role != "none"]
-    atomic_write(f, "\n".join(kept) + "\n")
+        fixed = {key(ln) for ln in lines if key(ln) and not ln.startswith("repo\t") and not (len(ln.split("\t")) >= 6 and ln.split("\t")[5].strip())}
+        todo, skipped = [], set()
+        for r, n, role in claims:
+            if (r, n) in fixed:
+                print(f"session: {r}#{n} is already a row of sessions/{name}/prs.tsv (not a claim row); kept as it is, claim skipped",
+                      file=sys.stderr)
+                skipped.add((r, n))
+                continue
+            todo.append((r, n, role))
+        mine = {(r, n) for r, n, _ in todo}
+        kept = [ln for ln in lines if key(ln) not in mine or ln.startswith("repo\t")]
+        kept += [f"{r}\t{n}\t\tclaimed\t\t{role}" for r, n, role in todo if role != "none"]
+        atomic_write(f, "\n".join(kept) + "\n")
     return skipped
 
 

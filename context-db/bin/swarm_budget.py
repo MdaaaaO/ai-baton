@@ -508,7 +508,7 @@ def assess(led: dict, now: datetime | None = None, unread: list[dict] | None = N
         missing.append({"who": "orchestrator", "why": "no reading yet: `swarm_budget.py sweep --session-id` reads it"})
     unread = missing if unread is None else unread
     refuse = [f"budget config: {e}" for e in errors]
-    swarm.mark_stopped(led["key"], breaches)
+    swarm.mark_stopped(led["key"], breaches, led)
     return {"key": led["key"], "now": moment.astimezone(timezone.utc).strftime(swarm.LEDGER_TIME), "budget": budget,
             "workers": workers, "orchestrator": own, "breaches": breaches, "unread": unread, "config_errors": errors,
             "hard_stop": {"on": hard_on, "state": "none", "reason": None, "lines": []}, "task_stops": [], "refuse": refuse}
