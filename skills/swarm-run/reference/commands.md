@@ -17,6 +17,16 @@ the orchestrator's registered name, the `from=` on its lines.
 | 8 | `python3 $E/gates.py status <plan>` · `python3 $E/gates.py sign <plan> VG-<n> --by owner --decision "<line>"` · `… status <key> <t> blocked --reason "…"` · `… status <key> <t> done` |
 | 10 | `python3 $E/swarm.py render <key>` |
 
-A fix request carries its findings inline, never as a file path alone: a scratch file can be lost in a restart.
+**held** (step 2): `swarm_msg.py held --key <key> <worker> - <<'V'` takes a returned run's whole final message on stdin and prints one answer per non-empty line; the exit is the highest per-line code, 2 only for bad usage.
+
+| Answer | Exit | The session |
+|---|---|---|
+| `held` | 0 | drops the line: the outbox holds it (a bare `NEEDS`, `DECISION` or `Assumed:` line by its text) |
+| `absent` | 1 | passes the line to the sweep, as a status or text line |
+| `conflict` | 3 | passes it and treats it as `swarm-inbox` § Steps says: the id is held by another line |
+| `other` | 4 | kept, not a grammar line (free text, a decline): reads it itself, never an error |
+| `empty: nothing to do` | 0 | nothing |
+
+A fix request carries its findings in the worker's assignment file under the store (a path that outlives a restart, never a scratch file); the line holds one sentence in `note`, `reason` and `ran` hold 300 characters at most (`format` and `send` refuse more). The verifier's return line is read with `swarm_msg.py parse-verdict` on stdin, `parse-verdict - <<'V'`, never as an argument (exit 3 empty, 4 a second line, 5 not the grammar, 6 the verifier's `NEEDS`).
 `swarm.py assign` refuses past the caps, before the plan's go, under a `STOP` or `HOLD` and with a dependency not done;
 a refusal is the answer, never a reason to retry around it.

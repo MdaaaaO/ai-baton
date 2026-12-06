@@ -4,7 +4,9 @@ comment, a chat message, a doc comment, a report).
 
 Rules, one list each, so every posting path and every after-the-fact finder reads the same shapes:
   local-path     a workspace path (`.context/`, `.worktrees/`, `.claude/`, a scratchpad, `/tmp/`, `.cache/tmp`,
-                 the kit's temp dirs, `/run/user/`, a home dir, `~/`) — `PATH_SHAPES`, `PATH_RE`
+                 the kit's temp dirs, `/run/user/`, a home dir, `~/`) — `PATH_SHAPES`, `PATH_RE` — in the line as
+                 typed and in the line as GitHub renders it (`rendered`: an entity, a backslash escape, an HTML
+                 tag or comment, a percent-encoded `.` or `/`, an invisible character, an emphasis marker)
   secret         a token or key shape — `leak_shapes.SECRET_SHAPES`, imported as it is; the hit line names the
                  kind only, never the matched text
   attribution    an AI attribution line or trailer — `ATTRIBUTION_RE` (commit_style.py's pattern)
@@ -34,7 +36,8 @@ when it names a FILE the PR changes, read as GitHub renders the text:
      nothing: those split the lint's lines but not the rendered paragraph.
 So `./x`, `../x`, an absolute or URL form, a longer or shorter name, another case, a `previous_filename`, a name
 split by a marker (``.claude/`x` ``, `.claude/x*.y*`) and every other shape (a home dir, `/tmp/`, `~/`) stay
-refused. `PATH_SHAPES` is unchanged. The posting scripts check every exempt path against GitHub's live file list
+refused. A hit only the rendered line holds (`&#46;claude/x`, `.claude\\/x`, `_.claude/x_`) is never exempt: the
+list names the plain spelling only. The posting scripts check every exempt path against GitHub's live file list
 before anything posts (`submit-review.sh`, `reply-threads.sh`).
 
 Posts from a tool call (the PreToolUse hook, `ctx_adapter.py hook pre-tool-use`, and `session_retro.py`):
@@ -70,6 +73,7 @@ Stdlib only.
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import os
 import re
@@ -88,26 +92,32 @@ STRICT_SURFACES = frozenset({"review", "reply"})  # a local path or a bare key b
 
 # Every local-path shape, one entry each: the union of what the four earlier copies refused (the review and reply
 # scripts' jq regexes, the retro's finder, the self-assessment check). The lookbehinds are ASCII-only, so a name
-# glued to a word (`foo.claude/`) stays out while `..claude/` or `\u00e9.context/` is still caught; the store shape
-# ignores case. The home shape is an absolute path whose segment is a home root: it starts at a `/` not glued to a
-# word, `.` or `~` (so `app/users/x.py`, `docs/home/x` and `./home/<user>` pass), `/home/` in any case, `/Users/`
-# as macOS and Windows write it, lowercase `/users/` only under a WSL mount (`/mnt/c/users/`); a `/` after `:` or
-# `/` still counts, so `file:///home/<user>`, `ssh://h/home/<user>` and `C:/Users/<user>` are refused. The one
-# deliberate exemption: a home shape wholly inside an http(s) URL (`https://host/home/x`) is a web path, and
-# `path_hits` drops it.
+# glued to a word (`foo.claude/`) stays out while `..claude/` or `\u00e9.context/` is still caught; the store and
+# the .claude shapes ignore case (`.Claude/` is the same directory on a case-insensitive disk). The home shape is an
+# absolute path whose segment is a home root: it starts at a `/` not glued to a word, `.` or `~` (so
+# `app/users/x.py`, `docs/home/x` and `./home/<user>` pass), `/home/` in any case, `/Users/` as macOS and Windows
+# write it, lowercase `/users/` only under a WSL mount (`/mnt/c/users/`); a `/` after `:` or `/` still counts, so
+# `file:///home/<user>`, `ssh://h/home/<user>` and `C:/Users/<user>` are refused. The one deliberate exemption: a
+# home shape wholly inside an http(s) URL (`https://host/home/x`) is a web path, and `path_hits` drops it. A home
+# root deeper than `HOME_DEPTH` segments after the start is not found (the price of a linear shape).
+# The shapes also run over each line as GitHub renders it (`rendered`, #899), so a path spelled another way is
+# the same hit: see `rendered`.
 PATH_SHAPES: list[tuple[str, str]] = [
     (r"(?<![A-Za-z0-9_])(?i:\.context/)", "the workspace store"),
     (r"(?i:\.worktrees/)", "a worktree dir"),
-    (r"(?<![A-Za-z0-9_])\.claude/", "a .claude dir"),
+    (r"(?<![A-Za-z0-9_])(?i:\.claude/)", "a .claude dir"),
     (r"scratchpad", "a scratchpad"),
     (r"/tmp/", "a temp dir"),
     (r"\.cache/tmp", "a cache temp dir"),
     (r"(?:claude|ai-baton)-kit(?:-\d+)?/", "a kit temp dir"),
     (r"/run/user/", "a runtime dir"),
-    (r"(?P<home>(?<![A-Za-z0-9_.~])/(?:[^\s/]+/)*?(?:(?i:home)|Users|(?<=/mnt/[A-Za-z]/)(?i:users))/)",
+    (r"(?P<home>(?<![A-Za-z0-9_.~])/(?:[^\s/]+/){0,%d}?(?:(?i:home)|Users|(?<=/mnt/[A-Za-z]/)(?i:users))/)",
      "a home dir"),
     (r"(?<![\w/])~/", "a home dir"),
 ]
+HOME_DEPTH = 16  # the most segments before the home root (`/System/Volumes/Data/Users/` is 3): a bound keeps the
+# home shape linear, since an unbounded lazy segment run scans to the end of the token from every `/` (#899)
+PATH_SHAPES = [(rx % HOME_DEPTH if what == "a home dir" and "%d" in rx else rx, what) for rx, what in PATH_SHAPES]
 PATH_RE = re.compile("|".join(f"(?:{rx})" for rx, _ in PATH_SHAPES))
 # The directory shapes a repo can track itself, the only ones `--pr-files` can exempt (see the module doc).
 # `changed_path_at` exempts a hit only when `REPO_DIR_RE.fullmatch` holds for the hit's own text, so a hit of any
@@ -122,6 +132,102 @@ _RIGHT_EDGE_RE = re.compile(r"(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?(?:\]\([^()\s]*
 # The line breaks `str.splitlines` cuts at that Markdown does not (module doc, rule 4).
 _ODD_BREAK_RE = re.compile("[\v\f\x1c\x1d\x1e\x85  ]")
 URL_RE = re.compile(r"https?://[^\s<>()\[\]\"'`,]+", re.I)  # a web URL, cut at a link or list delimiter
+# The line as GitHub renders it (#899). One normalising view closes the class (every spelling that renders as the
+# path), so the shapes above stay as they are and run a second time over the rendered line (`rendered`). Every step
+# is linear in the line: each pattern starts only at the first character of what it removes and never backtracks
+# over a run (the test `test_every_render_step_is_linear` times 200 KB runs of each marker character).
+# Invisible: Unicode's Default_Ignorable_Code_Point list (DerivedCoreProperties.txt), the characters a renderer
+# shows as nothing (zero-width and bidi marks, variation selectors, U+034F, U+180E, tag characters, a soft hyphen).
+# Only the view drops them: the posted text and every printed hit stay as typed.
+_INVISIBLE = ("\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f"
+              "\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3\U0001d173-\U0001d17a"
+              "\U000e0000-\U000e0fff")
+_INVISIBLE_RE = re.compile(f"[{_INVISIBLE}]")
+_BACKTICKS_RE = re.compile(r"`+")  # a code span opens and closes with runs of equal length (`_code_split`)
+# The inline pass, left to right as CommonMark reads it: a backslash escape (an escaped `&` or `<` stays literal),
+# an entity with its `;` and CommonMark's length caps, an HTML tag (removed). The invisible drop runs again after
+# it, so an entity for an invisible character (`&#8203;`, `&shy;`) is dropped like the character typed raw.
+_INLINE_RE = re.compile(r"\\([!-/:-@\[-`{-~])"
+                        r"|(&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{0,31});)"
+                        r"|(</?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?/?>)")
+# A link target (`](…)`): only there is a percent-encoded `.` or `/` decoded, as the browser reads the URL.
+_LINK_TARGET_RE = re.compile(r"\]\(([^()\s]*)\)")
+_PCT_RE = re.compile(r"%2[EeFf]")
+# Emphasis markers: GitHub shows the text between them, so they leave the view. `*` and `~` (strikethrough) work
+# inside a word (`.cla*ude*/x`) and go wherever they stand unescaped, except `~` before `/` (the `~/` home shape);
+# `_` works only at a word's edge (`.cla_ude_/x` shows its underscores), so a run not glued to a word on its left
+# (an opener) goes. A closer glued to a word on its left and not on its right (`_.claude_/x`, `~.claude~/x`) goes
+# only after an opener of the same marker in the line: `.claude_/x` alone shows its underscore. Each alternative
+# starts at a run's first character and its lookarounds look one character past the run, so the step is linear.
+_EMPHASIS_RE = re.compile(r"(?<![\\*])\*+"
+                          r"|(?P<tclose>(?<=[A-Za-z0-9])~+(?=/))|(?<![\\~])~+(?!/)"
+                          r"|(?P<uclose>(?<=[A-Za-z0-9])_+(?![A-Za-z0-9_]))|(?<![A-Za-z0-9_\\])_+")
+_RENDER_HINT_RE = re.compile(f"[&<%\\\\*_~{_INVISIBLE}]")  # a line holding none of these renders as typed
+
+
+def _inline(m: re.Match) -> str:
+    if m.group(1) is not None:
+        return m.group(1)
+    if m.group(2) is not None:
+        return html.unescape(m.group(2))
+    return ""  # an HTML tag
+
+
+def _emphasis(text: str) -> str:
+    """`text` less its emphasis markers (`_EMPHASIS_RE`); a closer goes only after an opener of its marker."""
+    opened: set[str] = set()
+
+    def drop(m: re.Match) -> str:
+        if m.group("tclose") or m.group("uclose"):
+            return "" if m.group(0)[0] in opened else m.group(0)
+        opened.add(m.group(0)[0])
+        return ""
+    return _EMPHASIS_RE.sub(drop, text)
+
+
+def _link_targets(text: str) -> str:
+    return _LINK_TARGET_RE.sub(
+        lambda m: "](" + _PCT_RE.sub(lambda p: chr(int(p.group(0)[1:], 16)), m.group(1)) + ")", text)
+
+
+def _code_split(line: str) -> list[tuple[bool, str]]:
+    """[(is a code span, text)]: a backtick run opens a span only when a later run of the same length closes it
+    (CommonMark); one pass over the runs, right to left, finds each run's closer, so the split is linear."""
+    runs = [(m.start(), m.end()) for m in _BACKTICKS_RE.finditer(line)]
+    if len(runs) < 2:
+        return [(False, line)]
+    closer: list[int | None] = [None] * len(runs)
+    last: dict[int, int] = {}
+    for i in range(len(runs) - 1, -1, -1):
+        n = runs[i][1] - runs[i][0]
+        closer[i] = last.get(n)
+        last[n] = i
+    out, pos, i = [], 0, 0
+    while i < len(runs):
+        j = closer[i]
+        if j is None:
+            i += 1
+            continue
+        out.append((False, line[pos:runs[i][0]]))
+        out.append((True, line[runs[i][0]:runs[j][1]]))
+        pos, i = runs[j][1], j + 1
+    out.append((False, line[pos:]))
+    return out
+
+
+def _drop_comments(text: str) -> str:
+    """`text` less every closed `<!-- … -->`: one `find` per comment, so an unclosed one costs one scan."""
+    out, pos = [], 0
+    while True:
+        a = text.find("<!--", pos)
+        b = text.find("-->", a + 4) if a >= 0 else -1
+        if b < 0:
+            out.append(text[pos:])
+            return "".join(out)
+        out.append(text[pos:a])
+        pos = b + 3
+
+
 SECRET_RES = [(re.compile(rx), what) for rx, what in SECRET_SHAPES]
 
 CHAT_SHAPES: list[tuple[str, re.Pattern]] = [
@@ -131,6 +237,21 @@ CHAT_SHAPES: list[tuple[str, re.Pattern]] = [
     ("chat-url", re.compile(r"(?<![<|\w])https?://[^\s<>|]+")),
 ]
 FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
+# CommonMark's fence: at most three spaces of indent, three or more backticks or tildes; a backtick fence's info
+# string holds no backtick. A closer is the same character, at least as long, then only spaces or tabs.
+_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+
+
+def _fence_step(line: str, block: tuple[str, int] | None) -> tuple[tuple[str, int] | None, bool]:
+    """(the fenced block open after `line`, whether `line` is a fence or a line inside one), as CommonMark reads it."""
+    m = _FENCE_OPEN_RE.match(line)
+    if block is None:
+        if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            return (m.group(1)[0], len(m.group(1))), True
+        return None, False
+    if m and m.group(1)[0] == block[0] and len(m.group(1)) >= block[1] and not m.group(2).strip(" \t"):
+        return None, True
+    return block, True
 CODE_SPAN_RE = re.compile(r"`+[^`]*`+")
 # a link already: a Markdown link, a Slack `<url|label>` / `<url>`, a bare URL — stripped before the key check
 LINK_RE = re.compile(r"\[[^\]]*\]\([^)]*\)|<https?://[^>]*>|https?://[^\s)>]+")
@@ -176,9 +297,44 @@ def _path_matches(line: str) -> list[re.Match]:
             if not (m.group("home") and any(a <= m.start() and m.end() <= b for a, b in urls))]
 
 
+def rendered(line: str, code_block: bool = False) -> str:
+    """`line` as GitHub renders it, a view for the path shapes only. Invisible characters go everywhere, in code
+    too, since a code span or block shows them as nothing as well; a line of a fenced block (`code_block`) and a
+    code span are otherwise shown as typed. Elsewhere, in order: closed HTML comments, emphasis markers, the inline
+    pass (`_INLINE_RE`), a percent-encoded `.` or `/` in a link target, then the invisible drop once more."""
+    if not _RENDER_HINT_RE.search(line):
+        return line
+    line = _INVISIBLE_RE.sub("", line)
+    if code_block:
+        return line
+    return "".join(text if code else
+                   _INVISIBLE_RE.sub("", _link_targets(_INLINE_RE.sub(_inline, _emphasis(_drop_comments(text)))))
+                   for code, text in _code_split(line))
+
+
+def spelled_hits(line: str, raw: list[re.Match], code_block: bool = False) -> list[str]:
+    """The hits the rendered line holds beyond the `raw` matches of the line as typed: a path spelled another way
+    (`&#46;claude/`, `.claude\\/`, `_.claude/x_`, a zero-width character inside it). Counted per hit text, so a
+    path the typed line already shows is not reported twice. Such a hit is never exempt (`lint_text`)."""
+    view = rendered(line, code_block)
+    if view == line:
+        return []
+    left: dict[str, int] = {}
+    for m in raw:
+        left[m.group(0)] = left.get(m.group(0), 0) + 1
+    out = []
+    for m in _path_matches(view):
+        if left.get(m.group(0), 0):
+            left[m.group(0)] -= 1
+        else:
+            out.append(m.group(0))
+    return out
+
+
 def path_hits(line: str) -> list[str]:
-    """The text of every `_path_matches` hit in one line."""
-    return [m.group(0) for m in _path_matches(line)]
+    """The text of every `_path_matches` hit in one line, then every `spelled_hits` hit."""
+    raw = _path_matches(line)
+    return [m.group(0) for m in raw] + spelled_hits(line, raw)
 
 
 def pr_path_set(data) -> frozenset[str]:
@@ -243,6 +399,7 @@ def lint_text(text: str, surface: str, tracker: tuple[re.Pattern, str] | None = 
         pr_paths = frozenset()  # rule 4: a break the renderer does not see could join two lint lines into one path
     hits: list[dict] = []
     fenced = False
+    block = None  # the open fenced code block (`_fence_step`): its lines get the invisible drop only
 
     def add(rule: str, cls: str, n: int, match: str) -> None:
         hits.append({"rule": rule, "cls": cls, "line": n, "match": redact(match)})
@@ -253,12 +410,17 @@ def lint_text(text: str, surface: str, tracker: tuple[re.Pattern, str] | None = 
                 add("secret", "block", n, what)
         for m in ATTRIBUTION_RE.finditer(line):
             add("attribution", "block", n, m.group(0))
-        for m in _path_matches(line):
+        block, code_line = _fence_step(line, block)
+        raw = _path_matches(line)
+        for m in raw:
             own = changed_path_at(line, m, pr_paths) if pr_paths else None
             if own is not None:
                 add("local-path", "exempt", n, own)
             else:
                 add("local-path", "block" if strict else "warn", n, m.group(0))
+        # a rendered-only hit is never exempt: the PR's file list names the plain spelling only
+        for match in spelled_hits(line, raw, code_line):
+            add("local-path", "block" if strict else "warn", n, match)
         if tracker:
             for m in tracker[0].finditer(LINK_RE.sub("", line)):
                 add("tracker-key", "block" if strict else "warn", n,

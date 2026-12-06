@@ -14,6 +14,20 @@ Usage:
       refuses a review request on its own author; a stderr note says so). An owner that is an e-mail address
       cannot be requested: a stderr note, no line.
 
+  codeowners.py slack-cc <owner/repo> <n>
+      The chat mentions for a review ask: one `<@ID>` per person `resolve --pr` gives (the author left out), read
+      from the env fact `slack.user <github login>` (login compared case-blind), printed on ONE line, space-
+      separated. Never a guess and never a typed `@name`. A team owner has no member id and no fact can give
+      one: it is named on a line of its own, `team:<slug>`, after the mention line; the exit stays 0. A person
+      with no row is `NEEDS slack.user <login>` on stdout, one per line, with NO mention line (exit 4: resolve
+      it with `kb.py discover slack.user <login>`, then run again). A row the retired display-name search wrote
+      (provenance `tool:slack_search_users`) is never used: `NEEDS`, plus a stderr line to confirm it. A row older
+      than its ttl is still used; the
+      stale hint goes to stderr, as `kb.py get` prints it. A stored id that is not a Slack member id (`U` or
+      `W`, then 6-20 upper-case letters or digits) and a store that cannot be read (the reader will not import,
+      a broken `slack.md` or a warning on its `## user` table, two rows for one login that differ in case and value) are `FAIL …` on stderr, exit 2,
+      never "no row".
+
   codeowners.py check <owner/repo> --pr <n> [--ignore <login> ...]
       The head-move reminder: prints ONE line, `OWNERS OK …` or `OWNERS CHANGED +<owner> …` (exit 3) naming
       each resolved owner that is neither requested nor satisfied by a review. A user is satisfied by its own
@@ -35,7 +49,8 @@ those are read literally. A matching line with no owners un-owns the path.
 Exit codes: 0 owners printed (resolve) / no owner missing (check); 2 bad usage or a failed read — the repo or
 PR is not readable, or a `gh` call failed (stderr: `FAIL …`) — never "nothing to request"; 3 the repo is
 readable but no CODEOWNERS line owns a changed path or there is no CODEOWNERS file (resolve: nothing to
-request), an owner is missing (check).
+request), an owner is missing (check), no owner to mention (slack-cc); 4 slack-cc only: a person has no
+`slack.user` row (the NEEDS lines on stdout).
 """
 from __future__ import annotations
 
@@ -51,8 +66,10 @@ HERE = Path(__file__).resolve().parent
 KIT = HERE.parents[1]
 sys.path.insert(0, str(KIT / "context-db" / "bin"))
 try:
+    import kb  # type: ignore  # noqa: E402
     import kit_profile  # type: ignore  # noqa: E402
-except Exception:  # env store absent (bare checkout) — gh still runs with the plain environment
+except Exception:
+    kb = None  # type: ignore[assignment]  # env store absent (bare checkout) — gh still runs with the plain environment
     kit_profile = None  # type: ignore[assignment]
 
 LOCATIONS = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
@@ -332,6 +349,102 @@ def cmd_check(a: argparse.Namespace) -> int:
     return 3
 
 
+SLACK_ID = re.compile(r"[UW][A-Z0-9]{6,20}")
+
+
+_WARN_KIND = (re.compile(r"^\S+:\d+: '## (\S+)' has no "), re.compile(r"^\S+:\d+: duplicate row name .* under ## (\S+) \(first at "))
+
+
+def warning_kind(w: str) -> str | None:
+    """The section a `kb.parse_doc` warning is about — its heading taken out of the message whole (`user`, never a
+    prefix of it: `## usernames` is another section), None for a warning in a shape this does not know."""
+    for rx in _WARN_KIND:
+        m = rx.match(w)
+        if m:
+            return m.group(1)
+    return None
+
+
+OLD_SEARCH = "tool:slack_search_users"  # provenance of a row the retired recipe wrote (a search by display name)
+
+
+def lookup_user(login: str) -> str | None:
+    """The stored chat member id of a GitHub login (env fact `slack.user <login>`), compared case-blind; None when
+    the store has no usable row — a blank machine, an empty value, or a row the retired display-name search wrote
+    (never used for a mention: one stderr line says to confirm it, `kb.py set … --from user`). A store that cannot
+    be read is `die` (exit 2), never None: a failed read is not a negative — the reader will not import, the
+    file is not a file, the parser warns about the `## user` table, or two rows that differ only in case hold
+    different ids (whatever case the login is written in). Prints the stale-row hint `kb.py get` prints.
+    The one function a test may replace; the store itself is read through `kb`."""
+    if kb is None:
+        raise die("slack.user: the env store reader (context-db/bin/kb.py) cannot be imported — not read as 'no row'")
+    warn: list[str] = []
+    try:
+        path = kb.doc_path("slack")
+        if path.exists() and not path.is_file():
+            raise OSError(f"{path.name} is not a file")
+        _, facts = kb.parse_doc("slack", warn)
+        rows = kb.kind_rows(facts, "slack", "user")
+        hits = {n: r for n, r in rows.items() if n.lower() == login.lower()}
+    except (SystemExit, Exception) as e:  # noqa: BLE001 — any failed read
+        raise die(f"slack.user: the env store cannot be read ({type(e).__name__}: {e}) — not read as 'no row'")
+    broken = [w for w in warn if warning_kind(w) == "user"]
+    if broken:
+        raise die(f"slack.user: the env store is malformed ({broken[0]}) — not read as 'no row'")
+    if len({r.get("value", "").strip() for r in hits.values()}) > 1:
+        raise die(f"slack.user: rows {sorted(hits)} differ only in case and hold different ids — keep one")
+    if not hits:
+        return None
+    name, row = sorted(hits.items(), key=lambda kv: (kv[0] != login, kv[0]))[0]
+    value = row.get("value", "").strip()
+    if not value:
+        return None
+    if row.get("learned-from", "").strip().startswith(OLD_SEARCH):
+        print(f"codeowners: slack.user '{name}' was filed by the old display-name search, not for a GitHub login — "
+              f"not used; confirm it with the user, then `kb.py set slack.user {login} <id> --from user`",
+              file=sys.stderr)
+        return None
+    try:
+        st = kb.staleness("slack", "user", name, row, cfg=kb.safe_config())
+    except Exception as e:  # noqa: BLE001 — a hint, never a result
+        st = None
+        print(f"codeowners: (stale hint skipped: {e})", file=sys.stderr)
+    if st:
+        age = f"{st['age']}d old" if st["age"] is not None else "undated"
+        print(f"codeowners: slack.user '{name}' is {age} (ttl {st['ttl']}d, {row.get('learned-from', '')}) — still "
+              f"used; re-verify with `kb.py discover slack.user '{name}'`", file=sys.stderr)
+    return value
+
+
+def cmd_slack_cc(a: argparse.Namespace) -> int:
+    owners, _info = resolved_for_pr(a.repo, a.pr)
+    if not owners:
+        print("codeowners: no CODEOWNERS line owns a changed path — nobody to mention", file=sys.stderr)
+        return 3
+    refs: list[str] = []
+    needs: list[str] = []
+    teams = [o for o in owners if o.startswith("team:")]
+    for o in owners:
+        if o.startswith("team:"):
+            continue
+        login = o[5:]
+        member = lookup_user(login)
+        if member is None:
+            needs.append(f"NEEDS slack.user {login}")
+        elif SLACK_ID.fullmatch(member):
+            refs.append(f"<@{member}>")
+        else:
+            raise die(f"slack.user {login} holds {member!r}, not a Slack member id — fix the row")
+    if needs:
+        print("\n".join(needs))
+        return 4
+    if refs:
+        print(" ".join(refs))
+    if teams:
+        print("\n".join(teams))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Resolve a PR's reviewers from the live CODEOWNERS file.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -344,8 +457,11 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("repo", help="<owner>/<repo>")
     c.add_argument("--pr", type=int, required=True)
     c.add_argument("--ignore", action="append", help="a login left out of the extra-request note and the team fallback (e.g. the review bot)")
+    s = sub.add_parser("slack-cc", help="a line of <@ID> mentions then team:<slug> lines, or NEEDS slack.user <login> lines (exit 4)")
+    s.add_argument("repo", help="<owner>/<repo>")
+    s.add_argument("pr", type=int)
     a = ap.parse_args(argv)
-    return cmd_resolve(a) if a.cmd == "resolve" else cmd_check(a)
+    return {"resolve": cmd_resolve, "check": cmd_check, "slack-cc": cmd_slack_cc}[a.cmd](a)
 
 
 if __name__ == "__main__":
