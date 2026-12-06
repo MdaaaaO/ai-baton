@@ -268,6 +268,28 @@ class Resends(BoxCase):
         fresh = self.fmt("READY", "123", SHA, "--from", "worker-a", "--id", "def456")
         self.assertEqual(held(fresh).returncode, 1)                      # the id absent: keep
 
+    def test_held_answers_per_line_for_every_shape_of_a_final_message(self):
+        a = self.fmt("CLAIMED", "123", "feat/x", "--from", "worker-a", "--id", "abc123")
+        self.send("worker-a", a)
+        needs = "NEEDS tracker.repo ai-baton"
+        self.send("worker-a", json.dumps({"word": "NEEDS", "text": needs, "v": "1", "id": "nnn111", "from": "worker-a"}))
+        held = lambda msg: run(self.root, "held", "--key", "e1", "worker-a", "-", stdin=msg)
+        r = held(needs + "\n")
+        self.assertEqual((r.returncode, r.stdout.split("\t")[0]), (0, "held"), r.stderr)
+        for line in ("NEEDS tracker.repo other", "DECISION merge? | yes | no", "Assumed: took one (revisit: review)"):
+            r = held(line + "\n")
+            self.assertEqual((r.returncode, r.stdout.split("\t")[0]), (1, "absent"), line)
+        for line in ("I decline to open the PR; the orchestrator does it", "READY without an id"):
+            r = held(line + "\n")
+            self.assertEqual((r.returncode, r.stdout.split("\t")[0]), (4, "other"), line)
+        r = held("\n  \n")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "empty: nothing to do"))
+        other = self.fmt("READY", "123", SHA, "--from", "worker-a", "--id", "abc123")
+        r = held(f"{a}\n{needs}\n{other}\nfree text\n")
+        self.assertEqual([x.split("\t")[0] for x in r.stdout.splitlines()], ["held", "held", "conflict", "other"])
+        self.assertEqual(r.returncode, 4)   # the highest per-line code
+        self.assertEqual(run(self.root, "held", "--key", "e1").returncode, 2)   # bad usage only
+
     def test_the_same_id_with_another_head_is_refused_naming_both_lines(self):
         a = self.fmt("READY", "123", "aaaaaaa", "--from", "worker-a", "--id", "abc123")
         b = self.fmt("READY", "123", "bbbbbbb", "--from", "worker-a", "--id", "abc123")

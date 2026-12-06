@@ -1668,10 +1668,13 @@ Usage:
       <ids> · <why>`, and prints it as JSON: `verdict`, `ticket`, `head`, `phase`, `ids`, `tail`. Exit 3: nothing on the
       input; 4: a second non-empty line; 5: one line that is not that grammar (`-` only on a FAIL; DW ids at read and merged,
       VG ids at gates); 6: the verifier's `NEEDS <system>.<kind> <name>`; 2: bad usage.
-  swarm_msg.py held --key <key> <worker> <line | ->
-      Is this line (a returned run's final message) already in <worker>'s outbox? Exit 0: the outbox holds the same line
-      (`same_line`), drop it; 1: no record with its id, keep it; 3: the id is held by another line, keep it as a
-      conflict (prints the held line(s)); 2: bad usage or a refused line.
+  swarm_msg.py held --key <key> <worker> <message | ->
+      Which lines of a returned run's final message <worker>'s outbox already holds? Reads the whole message (stdin for `-`)
+      and prints one line per non-empty input line, `<answer>TAB<line>[TAB<held lines>]`. `held`: the outbox holds the same
+      line (`same_line`; a bare NEEDS, DECISION or Assumed: line by its text): drop it. `absent`: not there: keep it.
+      `conflict`: its id is held by another line: keep it, the held lines follow. `other`: no grammar line (free text, a
+      decline): keep it, never an error. An empty message prints `empty: nothing to do`. Exit: the highest per-line code,
+      0 held (or empty), 1 absent, 3 conflict, 4 other; 2 is bad usage only.
   swarm_msg.py drain --key <key> <worker> [--outbox] [--json]
       Prints <worker>'s unread inbox lines (the orchestrator drains an outbox with --outbox) and marks them read; the mark
       is `in.read` / `out.read` beside the file, never in it.

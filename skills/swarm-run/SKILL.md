@@ -36,9 +36,9 @@ its children, their PRs) and the branches. Ledger and branches disagree → `swa
 
 ## 2. Inbox
 
-Run `/swarm-inbox <key> <peer lines…>` (a forked sweep): after the key, only the peer lines the outbox does not hold, one per line:
-`python3 $E/swarm_msg.py held --key <key> <worker> - <<'V'` … `V` (exit 0 the same line is there, drop it; 1 absent, pass it;
-3 the id is held by another line, pass it: a conflict, `swarm-inbox` § Steps). It returns one `ITEM` line per new outbox and inbox
+Run `/swarm-inbox <key> <peer lines…>` (a forked sweep): after the key, only the peer lines the outbox does not hold: a returned run's whole final message goes through
+`python3 $E/swarm_msg.py held --key <key> <worker> - <<'V'` … `V`, one answer per line (`reference/commands.md` § held:
+drop `held`, pass the rest, a `conflict` is `swarm-inbox` § Steps, `other` is kept and read by you). It returns one `ITEM` line per new outbox and inbox
 line, peer line, tracker comment, PR event, chat item where the machine has chat, and due watch; `NO-OP` means nothing
 new. The sweep writes nothing: you act on each item and run its trailers, `MARK`, `SEEN` and `CLOSE-DRAFT`. `MARK`
 moves each read mark to the count the sweep read, so a line that arrived while it read stays unread; never run

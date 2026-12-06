@@ -29,10 +29,13 @@ Usage:
       <ids> · <why>`, and prints it as JSON: `verdict`, `ticket`, `head`, `phase`, `ids`, `tail`. Exit 3: nothing on the
       input; 4: a second non-empty line; 5: one line that is not that grammar (`-` only on a FAIL; DW ids at read and merged,
       VG ids at gates); 6: the verifier's `NEEDS <system>.<kind> <name>`; 2: bad usage.
-  swarm_msg.py held --key <key> <worker> <line | ->
-      Is this line (a returned run's final message) already in <worker>'s outbox? Exit 0: the outbox holds the same line
-      (`same_line`), drop it; 1: no record with its id, keep it; 3: the id is held by another line, keep it as a
-      conflict (prints the held line(s)); 2: bad usage or a refused line.
+  swarm_msg.py held --key <key> <worker> <message | ->
+      Which lines of a returned run's final message <worker>'s outbox already holds? Reads the whole message (stdin for `-`)
+      and prints one line per non-empty input line, `<answer>TAB<line>[TAB<held lines>]`. `held`: the outbox holds the same
+      line (`same_line`; a bare NEEDS, DECISION or Assumed: line by its text): drop it. `absent`: not there: keep it.
+      `conflict`: its id is held by another line: keep it, the held lines follow. `other`: no grammar line (free text, a
+      decline): keep it, never an error. An empty message prints `empty: nothing to do`. Exit: the highest per-line code,
+      0 held (or empty), 1 absent, 3 conflict, 4 other; 2 is bad usage only.
   swarm_msg.py drain --key <key> <worker> [--outbox] [--json]
       Prints <worker>'s unread inbox lines (the orchestrator drains an outbox with --outbox) and marks them read; the mark
       is `in.read` / `out.read` beside the file, never in it.
@@ -89,6 +92,7 @@ FREE_TEXT_FIELDS = ("note", "reason", "ran")
 EXIT_EMPTY, EXIT_TWO_LINES, EXIT_NOT_VERDICT = 3, 4, 5
 EXIT_NEEDS = 6
 EXIT_CONFLICT = 3                  # `held`: the id is in the box with other content
+EXIT_OTHER = 4                     # `held`: not a grammar line, kept
 NEEDS_RE = re.compile(r"NEEDS [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+ \S+")
 # agents/verifier.md § Return: DW ids at read and merged, VG ids at gates; `-` (head, ids) only on a FAIL
 VERDICT_RE = re.compile(r"(PASS|FAIL) (\S+) ([0-9a-f]{7,64}|-) phase=(read|merged|gates) (\S+(?:, \S+)*) · (\S.*)")
@@ -593,18 +597,37 @@ def cmd_parse_verdict(a) -> int:
     return 0
 
 
-def cmd_held(a) -> int:
-    rec = parse_any(literal(a.line))
-    same = [r for r in read_records(box(a.key, lane_dir(a.worker), "out")) if r.get("id") == rec["id"]]
+def held_one(recs: list[dict], text: str) -> tuple[str, int, str]:
+    """(answer, code, detail) for one non-empty line of a final message against the outbox records `recs`."""
+    word = _word(text)
+    if word in TEXT_LINES:   # a bare NEEDS, DECISION or Assumed: line has no id: it is the same line when a record holds its text
+        if any(str(r.get("line") or "").strip() == text for r in recs):
+            return "held", 0, ""
+        return "absent", 1, ""
+    try:
+        rec = parse_line(text)
+    except MsgError:
+        return "other", EXIT_OTHER, ""   # free text, a decline, a line off the grammar: kept, never an error
+    same = [r for r in recs if r.get("id") == rec["id"]]
     if not same:
-        print(f"absent: no record with id {rec['id']} in {lane_dir(a.worker)}/out: keep it")
-        return 1
-    if any(same_line(str(r.get("line") or ""), rec["line"]) for r in same):
-        print(f"held: {lane_dir(a.worker)}/out holds this line: drop it")
+        return "absent", 1, ""
+    if any(same_line(str(r.get("line") or ""), text) for r in same):
+        return "held", 0, ""
+    return "conflict", EXIT_CONFLICT, "; ".join(repr(r.get("line")) for r in same)
+
+
+def cmd_held(a) -> int:
+    recs = read_records(box(a.key, lane_dir(a.worker), "out"))
+    lines = [ln.strip() for ln in literal(a.line).splitlines() if ln.strip()]
+    if not lines:
+        print("empty: nothing to do")
         return 0
-    print(f"conflict: id {rec['id']} is held by another line in {lane_dir(a.worker)}/out, keep this one: "
-          + "; ".join(repr(r.get("line")) for r in same))
-    return EXIT_CONFLICT
+    worst = 0
+    for ln in lines:
+        answer, code, detail = held_one(recs, ln)
+        print("\t".join([answer, ln] + ([detail] if detail else [])))
+        worst = max(worst, code)
+    return worst
 
 
 def cmd_drain(a) -> int:
