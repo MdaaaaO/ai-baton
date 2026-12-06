@@ -1636,7 +1636,7 @@ options:
 
 ```text
 usage: swarm_msg.py [-h]
-                    {format,parse,parse-verdict,send,drain,ack,pending} ...
+                    {format,parse,parse-verdict,held,send,drain,ack,pending} ...
 
 swarm_msg.py — the swarm message grammar of docs/swarm.md § Message grammar as code, and the per-worker inbox and outbox.
 
@@ -1668,6 +1668,10 @@ Usage:
       <ids> · <why>`, and prints it as JSON: `verdict`, `ticket`, `head`, `phase`, `ids`, `tail`. Exit 3: nothing on the
       input; 4: a second non-empty line; 5: one line that is not that grammar (`-` only on a FAIL; DW ids at read and merged,
       VG ids at gates); 6: the verifier's `NEEDS <system>.<kind> <name>`; 2: bad usage.
+  swarm_msg.py held --key <key> <worker> <line | ->
+      Is this line (a returned run's final message) already in <worker>'s outbox? Exit 0: the outbox holds the same line
+      (`same_line`), drop it; 1: no record with its id, keep it; 3: the id is held by another line, keep it as a
+      conflict (prints the held line(s)); 2: bad usage or a refused line.
   swarm_msg.py drain --key <key> <worker> [--outbox] [--json]
       Prints <worker>'s unread inbox lines (the orchestrator drains an outbox with --outbox) and marks them read; the mark
       is `in.read` / `out.read` beside the file, never in it.
@@ -1693,10 +1697,10 @@ was once an orchestrator and later acts as a worker in the same key still reads 
 false `resend`.
 
 Exit codes: 0 ok; 1 absent (`ack`: no such id); 2 bad usage, a refused line or an I/O error;
-`parse-verdict` also 3 (empty input), 4 (a second non-empty line), 5 (one line, not the verdict grammar), 6 (the verifier's own `NEEDS <system>.<kind> <name>` return: a missing fact, not noise). Stdlib only.
+`parse-verdict` also 3 (empty input; `held`: the id is held by another line), 4 (a second non-empty line), 5 (one line, not the verdict grammar), 6 (the verifier's own `NEEDS <system>.<kind> <name>` return: a missing fact, not noise). Stdlib only.
 
 positional arguments:
-  {format,parse,parse-verdict,send,drain,ack,pending}
+  {format,parse,parse-verdict,held,send,drain,ack,pending}
 
 options:
   -h, --help            show this help message and exit

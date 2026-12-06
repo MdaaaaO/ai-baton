@@ -252,6 +252,22 @@ class Resends(BoxCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("acked abc123", r.stdout)
 
+    def test_held_drops_the_same_line_keeps_a_conflict_and_an_absent_id(self):
+        a = self.fmt("CLAIMED", "123", "feat/x", "--from", "worker-a", "--id", "abc123")
+        self.send("worker-a", a)
+        held = lambda line: run(self.root, "held", "--key", "e1", "worker-a", "-", stdin=line + "\n")
+        r = held(a.replace("  ", " ") + "")
+        self.assertEqual(r.returncode, 0, r.stderr)                      # the same line: drop
+        respelled = "CLAIMED 123 feat/x from=worker-a id=abc123 v=1"
+        self.assertEqual(held(respelled).returncode, 0)
+        other = self.fmt("READY", "123", SHA, "--from", "worker-a", "--id", "abc123")
+        r = held(other)
+        self.assertEqual(r.returncode, 3, r.stderr)                      # the id held by another line: keep, flagged
+        self.assertIn("conflict", r.stdout)
+        self.assertIn("CLAIMED", r.stdout)
+        fresh = self.fmt("READY", "123", SHA, "--from", "worker-a", "--id", "def456")
+        self.assertEqual(held(fresh).returncode, 1)                      # the id absent: keep
+
     def test_the_same_id_with_another_head_is_refused_naming_both_lines(self):
         a = self.fmt("READY", "123", "aaaaaaa", "--from", "worker-a", "--id", "abc123")
         b = self.fmt("READY", "123", "bbbbbbb", "--from", "worker-a", "--id", "abc123")

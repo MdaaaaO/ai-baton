@@ -29,6 +29,10 @@ Usage:
       <ids> · <why>`, and prints it as JSON: `verdict`, `ticket`, `head`, `phase`, `ids`, `tail`. Exit 3: nothing on the
       input; 4: a second non-empty line; 5: one line that is not that grammar (`-` only on a FAIL; DW ids at read and merged,
       VG ids at gates); 6: the verifier's `NEEDS <system>.<kind> <name>`; 2: bad usage.
+  swarm_msg.py held --key <key> <worker> <line | ->
+      Is this line (a returned run's final message) already in <worker>'s outbox? Exit 0: the outbox holds the same line
+      (`same_line`), drop it; 1: no record with its id, keep it; 3: the id is held by another line, keep it as a
+      conflict (prints the held line(s)); 2: bad usage or a refused line.
   swarm_msg.py drain --key <key> <worker> [--outbox] [--json]
       Prints <worker>'s unread inbox lines (the orchestrator drains an outbox with --outbox) and marks them read; the mark
       is `in.read` / `out.read` beside the file, never in it.
@@ -54,7 +58,7 @@ was once an orchestrator and later acts as a worker in the same key still reads 
 false `resend`.
 
 Exit codes: 0 ok; 1 absent (`ack`: no such id); 2 bad usage, a refused line or an I/O error;
-`parse-verdict` also 3 (empty input), 4 (a second non-empty line), 5 (one line, not the verdict grammar), 6 (the verifier's own `NEEDS <system>.<kind> <name>` return: a missing fact, not noise). Stdlib only.
+`parse-verdict` also 3 (empty input; `held`: the id is held by another line), 4 (a second non-empty line), 5 (one line, not the verdict grammar), 6 (the verifier's own `NEEDS <system>.<kind> <name>` return: a missing fact, not noise). Stdlib only.
 """
 from __future__ import annotations
 import argparse
@@ -84,6 +88,7 @@ FREE_TEXT_MAX = 300                # `note`, `reason`, `ran`: one sentence; the 
 FREE_TEXT_FIELDS = ("note", "reason", "ran")
 EXIT_EMPTY, EXIT_TWO_LINES, EXIT_NOT_VERDICT = 3, 4, 5
 EXIT_NEEDS = 6
+EXIT_CONFLICT = 3                  # `held`: the id is in the box with other content
 NEEDS_RE = re.compile(r"NEEDS [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+ \S+")
 # agents/verifier.md § Return: DW ids at read and merged, VG ids at gates; `-` (head, ids) only on a FAIL
 VERDICT_RE = re.compile(r"(PASS|FAIL) (\S+) ([0-9a-f]{7,64}|-) phase=(read|merged|gates) (\S+(?:, \S+)*) · (\S.*)")
@@ -576,9 +581,6 @@ def parse_verdict(text: str) -> dict:
     if ids == "-" or head == "-":
         if verdict != "FAIL":
             raise VerdictError(f"`-` as head or ids is only for a FAIL: {line!r}", EXIT_NOT_VERDICT)
-    elif not want.fullmatch(ids):
-        raise VerdictError(f"phase={phase} takes {'VG' if phase == 'gates' else 'DW'}-<n> ids, not {ids!r}: {line!r}",
-                           EXIT_NOT_VERDICT)
     if ids != "-" and not want.fullmatch(ids):
         raise VerdictError(f"phase={phase} takes {'VG' if phase == 'gates' else 'DW'}-<n> ids, not {ids!r}: {line!r}",
                            EXIT_NOT_VERDICT)
@@ -589,6 +591,20 @@ def parse_verdict(text: str) -> dict:
 def cmd_parse_verdict(a) -> int:
     print(json.dumps(parse_verdict(literal(a.text)), ensure_ascii=False))
     return 0
+
+
+def cmd_held(a) -> int:
+    rec = parse_any(literal(a.line))
+    same = [r for r in read_records(box(a.key, lane_dir(a.worker), "out")) if r.get("id") == rec["id"]]
+    if not same:
+        print(f"absent: no record with id {rec['id']} in {lane_dir(a.worker)}/out: keep it")
+        return 1
+    if any(same_line(str(r.get("line") or ""), rec["line"]) for r in same):
+        print(f"held: {lane_dir(a.worker)}/out holds this line: drop it")
+        return 0
+    print(f"conflict: id {rec['id']} is held by another line in {lane_dir(a.worker)}/out, keep this one: "
+          + "; ".join(repr(r.get("line")) for r in same))
+    return EXIT_CONFLICT
 
 
 def cmd_drain(a) -> int:
@@ -718,6 +734,11 @@ def main(argv: list[str]) -> int:
     v = sub.add_parser("parse-verdict")
     v.add_argument("text")
     v.set_defaults(fn=cmd_parse_verdict)
+    h = sub.add_parser("held")
+    h.add_argument("--key", required=True)
+    h.add_argument("worker")
+    h.add_argument("line")
+    h.set_defaults(fn=cmd_held)
     s = sub.add_parser("send")
     s.add_argument("--key", required=True)
     s.add_argument("--inbox", action="store_true")
