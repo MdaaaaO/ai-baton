@@ -210,10 +210,17 @@ class Tree(unittest.TestCase):
             self.assertIn("review-gate --tree: FAIL", out.getvalue())
 
 
-def release(r: "Repo", version: str) -> None:
-    """What kit_release's `chore(release): X.Y.Z` commit writes: VERSION and a CHANGELOG.md heading."""
+def release(r: "Repo", version: str, day: str = TODAY) -> None:
+    """What kit_release's `chore(release): X.Y.Z` commit writes: VERSION and a dated CHANGELOG.md heading."""
     r.write("VERSION", version + "\n")
-    r.write("CHANGELOG.md", f"# Changelog\n\n## {version} (2026-12-05)\n\n- a change\n")
+    r.write("CHANGELOG.md", f"# Changelog\n\n## {version} ({day})\n\n- a change\n")
+
+
+def commit_at(r: "Repo", msg: str, day: str) -> None:
+    """Commit everything with author and committer date `day` (noon UTC)."""
+    sh(r.root, "git", "add", "-A")
+    env = {**hermetic_env(r.root), "GIT_COMMITTER_DATE": f"{day}T12:00:00Z", "GIT_AUTHOR_DATE": f"{day}T12:00:00Z"}
+    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", msg], cwd=r.root, env=env, check=True)
 
 
 class Bumps(unittest.TestCase):
@@ -430,49 +437,55 @@ class ReleasePr(unittest.TestCase):
             self.assert_refused(r, "skills/demo/SKILL.md:1 — release 0.2.0: the base has this unit but the release "
                                    "branch does not; cut the release again from the current base")
 
-    def test_a_bump_rows_updated_date_sits_in_the_window(self):
-        # the window: the base tip's commit date in UTC .. tomorrow in UTC. The unit's own old date, a day before the
-        # tip, past tomorrow, and a value only the YYYY-MM-DD check catches (it sorts inside the window) are refused
-        now = datetime.now(timezone.utc)
-        cut = (now - timedelta(days=3)).date().isoformat()
-        early = (now - timedelta(days=4)).date().isoformat()
-        tomorrow = gate.latest_date()
-        for day, ok in (("2026-09-01", False), (early, False), ("2099-01-01", False), (TODAY + "x", False),
-                        (cut, True), (TODAY, True), (tomorrow, True)):
+    def test_a_bump_rows_updated_must_equal_the_headings_date(self):
+        # one source: the heading's date; the unit's old date, another date, a non-date: refused
+        for day in ("2026-09-01", "2026-12-01", TODAY + "x"):
             with self.subTest(day), tempfile.TemporaryDirectory() as tmp:
                 r = self.released(tmp)
-                sh(r.root, "git", "checkout", "-q", "main")
-                env = {**hermetic_env(r.root), "GIT_COMMITTER_DATE": f"{cut}T12:00:00Z"}
-                subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "tip"], cwd=r.root, env=env, check=True)
-                sh(r.root, "git", "checkout", "-q", "release/v0.2.0"); sh(r.root, "git", "merge", "-q", "main")
-                self.bump(r, cut)
+                self.bump(r)
                 self.assertEqual(r.gate(), [])
                 r.write("skills/demo/SKILL.md", UNIT.format(v="2", u=day, req="", body="")); r.commit(day)
-                if ok:
-                    self.assertEqual(r.gate(), [])
-                else:
-                    self.assert_refused(r, f"skills/demo/SKILL.md:6 — release 0.2.0: `metadata.updated` is {day!r}; the "
-                                           f"bump sets the release date: a YYYY-MM-DD from {cut} (the base tip's commit "
-                                           f"date in UTC) to {tomorrow} (tomorrow in UTC)")
-                    if day == "2099-01-01":
-                        self.assertIn("the cutting machine's clock is ahead: check it first", r.gate()[0])
+                self.assert_refused(r, f"skills/demo/SKILL.md:6 — release 0.2.0: `metadata.updated` is {day!r}; a "
+                                       f"bump sets the release date, {TODAY} (the CHANGELOG.md heading for 0.2.0)")
 
-    def test_a_release_cut_by_a_clock_behind_the_base_tip_passes_its_own_gate(self):
-        # the base tip is committed two days after the cutter's (injected) today; release_units writes the tip's
-        # date and the gate, whose floor is that date, passes it
-        from unittest import mock
-        import release_units
-        with tempfile.TemporaryDirectory() as tmp:
-            r = self.released(tmp)
-            ahead = (datetime.now(timezone.utc) + timedelta(hours=12)).date().isoformat()
-            sh(r.root, "git", "checkout", "-q", "main")
-            env = {**hermetic_env(r.root), "GIT_COMMITTER_DATE": f"{ahead}T00:30:00Z"}
-            subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "tip"], cwd=r.root, env=env, check=True)
-            sh(r.root, "git", "checkout", "-q", "release/v0.2.0"); sh(r.root, "git", "merge", "-q", "main")
-            behind = (datetime.fromisoformat(ahead) - timedelta(days=2)).date().isoformat()
-            with mock.patch.object(release_units, "utc_today", return_value=behind):
-                self.assertIn(f"updated {ahead}", self.bump(r))
-            self.assertEqual(r.gate(), [])
+    def test_the_headings_date_sits_between_the_last_tag_and_tomorrow(self):
+        now = datetime.now(timezone.utc)
+        old = (now - timedelta(days=10)).date().isoformat()
+        far = (now + timedelta(days=3)).date().isoformat()
+        for day, want in ((old, f"the heading's date {old} is before the last tag v0.1.0 ({TODAY}); the heading is stale"),
+                          (far, f"the heading's date {far} is after tomorrow in UTC ({gate.latest_date()}); check the "
+                                "clock of the machine that cut the release"),
+                          ("", "the heading for 0.2.0 carries no date")):
+            with self.subTest(day), tempfile.TemporaryDirectory() as tmp:
+                r = self.released(tmp)
+                self.bump(r, TODAY)
+                r.write("CHANGELOG.md", "# Changelog\n\n## 0.2.0" + (f" ({day})" if day else "") + "\n\n- a change\n")
+                r.commit("heading")
+                f = r.gate()
+                self.assertTrue(any(want in x for x in f), f)
+
+    def test_a_base_that_moves_after_the_cut_does_not_fail_the_release(self):
+        # the verifier's repro: cut on day T-1, a docs commit lands on main on day T; the merge ref still passes, and a
+        # release cut one day and gated three days later passes too (nothing in the rule moves with main or the clock)
+        now = datetime.now(timezone.utc)
+        t4, t3, t1 = ((now - timedelta(days=d)).date().isoformat() for d in (4, 3, 1))
+        for cut, label in ((t1, "a day later"), (t3, "three days later")):
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                r = Repo(tmp)
+                sh(r.root, "git", "checkout", "-q", "main")
+                release(r, "0.1.0", t4); commit_at(r, "chore(release): 0.1.0", t4)
+                sh(r.root, "git", "tag", "v0.1.0")
+                r.write("skills/demo/run.sh", "#!/bin/sh\necho hi\n"); commit_at(r, "feat: demo script", t4)
+                sh(r.root, "git", "checkout", "-q", "-B", "release/v0.2.0", "main")
+                release(r, "0.2.0", cut); commit_at(r, "chore(release): 0.2.0", cut)
+                self.assertIn(f"updated {cut}", self.bump(r))
+                sh(r.root, "git", "checkout", "-q", "main")
+                r.write("docs/later.md", "a docs change after the cut\n"); r.commit("docs: later")
+                sh(r.root, "git", "checkout", "-q", "release/v0.2.0")
+                self.assertEqual(r.gate(), [])                       # the PR head against the moved base
+                sh(r.root, "git", "checkout", "-q", "main")
+                sh(r.root, "git", "merge", "-q", "--no-ff", "-m", "merge ref", "release/v0.2.0")
+                self.assertEqual(gate.run("HEAD^1", "HEAD", cwd=r.root)[0], [])  # the merge ref: base = first parent
 
     def test_a_mode_change_of_the_bumped_unit_file_is_refused(self):
         # the bump row's own file: the right text with an executable bit is still not the planned bump

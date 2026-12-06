@@ -11,7 +11,7 @@ live in `ci.yml` (§ 1). Rules only, here.
 12-digit account ids, org hosts, timezone literals, e-mail addresses, home paths, token shapes — `review_gate.py`,
 shared list `leak_shapes.py`); a PR that changes `metadata.version` or `metadata.updated` of an existing skill or
 agent (the release sets both, once per release, `docs/contributing.md` § Versioning), and a new unit not at
-`version: "1"` or with an `updated` later than tomorrow in UTC (a release PR is judged instead: it carries exactly the planned bumps; a missing, extra or wrong bump, or any other change under a unit, is refused). The
+`version: "1"` or with an `updated` later than tomorrow in UTC (a release PR is judged instead: it carries exactly the planned bumps; a missing, extra or wrong bump, or any other change under a unit, is refused, and each bumped `updated` equals the date of the release's `CHANGELOG.md` heading). The
 `wording` label, `[skip-bump]` and a Dependabot manifest-only diff still reach the gate as `--skip-bump` and no longer
 change its verdict; frontmatter schema, description budget,
 referenced scripts and flags, always-on file budgets, plugin manifests (`kit_verify.py`); the unittest suite;

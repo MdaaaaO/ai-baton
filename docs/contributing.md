@@ -53,7 +53,7 @@ Commits on a branch can be anything — they are squashed away.
 **A pull request never edits an existing unit's `metadata.version` or `metadata.updated`; the release bumps them.**
 `make kit_release` runs `context-db/bin/release_units.py` on the release branch: every skill or agent with a file
 changed since the last tag (README edits do not count) gets its version raised by one and `updated` set to the release
-date, once; a unit already raised above its tagged version is left alone. Two open PRs on one skill therefore never
+date (the date of the `CHANGELOG.md` heading the release commit adds, `## X.Y.Z (YYYY-MM-DD)`), once; a unit already raised above its tagged version is left alone. Two open PRs on one skill therefore never
 conflict on its version line (#906). A new unit starts at `version: "1"` with the date it was written. The review gate
 refuses a PR that changes either line of a unit the base has; the fix is to restore the line from the base. What
 changed is the PR's squash commit, which the generated release log (root `CHANGELOG.md`) lists; what a machine must do
@@ -349,7 +349,7 @@ Three tiers, one rule book — [`docs/REVIEW.md`](REVIEW.md):
   leak shapes plus e-mail, home-path and token shapes, and refuses a PR that changes `metadata.version` or
   `metadata.updated` of a skill or agent the base has (§ Versioning); a new unit needs `version: "1"` and an
   `updated` no later than tomorrow in UTC. The release PR is exempt — it raises `VERSION` and adds that version's
-  `CHANGELOG.md` heading — and is judged instead against the plan the gate computes from the last tag: a release PR carries exactly the planned bumps; a missing, extra or wrong bump, or any other change under a unit, is refused. `ci.yml` still passes `--skip-bump`
+  `CHANGELOG.md` heading — and is judged instead against the plan the gate computes from the last tag: a release PR carries exactly the planned bumps; a missing, extra or wrong bump, or any other change under a unit, is refused. Each bumped `updated` equals the date of the `CHANGELOG.md` heading the release adds for its version, a date no older than the last tag's commit day and no later than tomorrow in UTC. `ci.yml` still passes `--skip-bump`
   for the `wording` label, `[skip-bump]`, or a Dependabot manifest-only diff; the flag is a no-op now.
   Run it yourself: `make -C $BATON/context-db review-gate` (`BASE=`).
   The rest of tier 0 was already there: kit-verify (frontmatter, description budget, referenced scripts, plugin

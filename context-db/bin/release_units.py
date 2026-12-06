@@ -17,8 +17,8 @@ Left as it is:
   release_units.py [--repo DIR] [--since REF] [--date YYYY-MM-DD] [--dry-run]
 
 `--since` defaults to the newest `v[0-9]*` tag reachable from HEAD (`git describe`, the tag lookup conventional-release
-uses). `--date` defaults to the later of today in UTC and the newest commit date (UTC) since the tag: on a release PR the gate
-accepts a bumped unit's `updated` from the base tip's commit date in UTC to tomorrow in UTC (release_day). Prints one line per changed unit (`bump`, `keep`) and a summary.
+uses). `--date` defaults to the date of the CHANGELOG.md heading for the version in VERSION (`## X.Y.Z (YYYY-MM-DD)`, which the
+release commit adds); without such a heading it exits 2. The gate holds each bumped `updated` equal to that date. Prints one line per changed unit (`bump`, `keep`) and a summary.
 Exit 0 done (also when nothing needed a bump), 1 a unit's version or updated line is missing or not an integer
 (nothing is written) or a write failed, 2 a usage error, no release tag, or a failed git call. Stdlib only.
 """
@@ -27,7 +27,7 @@ import argparse
 import re
 import subprocess
 import sys
-from datetime import date, datetime, timezone
+from datetime import date
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -127,36 +127,43 @@ def plan(cwd: Path, since: str, ref: str = "HEAD") -> list[tuple[str, int | None
     return out
 
 
-def utc_today() -> str:
-    """Today in UTC, the gate's clock (a test injects a skewed one here)."""
-    return datetime.now(timezone.utc).date().isoformat()
+def heading_date(changelog: str | None, version: str) -> str | None:
+    """The date of the CHANGELOG.md heading for `version` (`## 0.18.0 (2026-12-06)`, the form kit_release's
+    conventional-release writes), None when there is no such heading or it carries no date. The one source of a
+    release's date: release_units writes it as each bumped unit's `updated`, review_gate holds them equal."""
+    head = re.compile(r"^#{1,3}\s*\[?v?" + re.escape(version) + r"\b[^\n]*?\((\d{4}-\d{2}-\d{2})\)", re.M)
+    m = head.search(changelog or "")
+    return m.group(1) if m else None
 
 
-def release_day(cwd: Path, since: str, today: str) -> str:
-    """The `updated` a bump writes: the later of `today` (UTC) and the newest commit date (UTC) since `since` up to
-    HEAD. The gate's floor is the base tip's commit date (review_gate.commit_day); the base tip is one of these
-    commits, so a cutter whose clock is behind, or who cuts minutes after a merge that landed past UTC midnight,
-    still writes a date the gate accepts. A clock more than a day ahead writes a date the gate refuses as too late,
-    and its message says to check the clock."""
-    stamps = [int(t) for t in git(cwd, "log", "--format=%ct", f"{since}..HEAD").split()]
-    return max([today, *(gate.utc_day(t) for t in stamps)])
+def release_heading_date(cwd: Path) -> str:
+    """The date of the heading for the version in VERSION, read from the working tree (the release branch after
+    conventional-release's commit). No heading, or one without a date: Fail(2) naming the heading looked for."""
+    version = read(cwd / "VERSION").strip() if (cwd / "VERSION").is_file() else ""
+    changelog = read(cwd / "CHANGELOG.md") if (cwd / "CHANGELOG.md").is_file() else None
+    day = heading_date(changelog, version) if version else None
+    if day is None:
+        raise Fail(2, f"no dated CHANGELOG.md heading `## {version or '<VERSION>'} (YYYY-MM-DD)` for the version in "
+                      f"VERSION — run this after the release commit that adds it, or pass --date")
+    return day
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="bump metadata.version/updated of every unit changed since the last release tag")
     ap.add_argument("--repo", type=Path, default=None, help="the kit checkout (default: the working directory's git top level)")
     ap.add_argument("--since", default=None, help="the ref to diff from (default: the newest v[0-9]* tag reachable from HEAD)")
-    ap.add_argument("--date", default=None, help="metadata.updated to set, YYYY-MM-DD (default: the later of today in UTC and the newest commit date since the tag)")
+    ap.add_argument("--date", default=None, help="metadata.updated to set, YYYY-MM-DD (default: the date of the CHANGELOG.md heading for the version in VERSION)")
     ap.add_argument("--dry-run", action="store_true", help="print what would be bumped, write nothing")
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:
         return 0 if e.code == 0 else 2
-    day = a.date if a.date is not None else utc_today()
+    day = a.date
     try:
-        if not DATE.match(day):
+        if day is not None and not DATE.match(day):
             raise ValueError(day)
-        date.fromisoformat(day)
+        if day is not None:
+            date.fromisoformat(day)
     except ValueError:
         print(f"release_units: --date {day!r} is not a YYYY-MM-DD date", file=sys.stderr)
         return 2
@@ -165,8 +172,8 @@ def main(argv: list[str] | None = None) -> int:
         since = a.since or last_tag(cwd)
         git(cwd, "rev-parse", "--verify", "--quiet", f"{since}^{{commit}}")
         rows = plan(cwd, since)
-        if a.date is None:
-            day = release_day(cwd, since, day)
+        if day is None:
+            day = release_heading_date(cwd)
         writes = {}
         for unit, v_tag, _v_head, action in rows:
             if action == "bump":

@@ -81,7 +81,9 @@ claude_sync:
 # release, not whatever main holds when it updates. A failed pin leaves the branch and worktree too.
 # Before the pin, `context-db/bin/release_units.py` bumps metadata.version and sets metadata.updated of every skill or
 # agent changed since the last tag (a PR never does, #906) and commits that on the branch; a failed bump keeps the
-# branch and worktree, prints the command that finishes it and exits 1. kit_release_dry prints what it would bump.
+# branch and worktree, prints the command that finishes it and exits 1. Each bump's `updated` is the date of the
+# CHANGELOG.md heading the release commit adds. kit_release_dry prints what it would bump (dated today in UTC: no
+# heading exists yet).
 #   make kit_release_dry               # the next version and its changelog section (as of origin/main), nothing written
 #   make kit_release [LEVEL=minor]     # branch, commit, push, PR (LEVEL: major|minor|patch|X.Y.Z; default inferred)
 # Below 1.0.0, an inferred major (a `BREAKING CHANGE:`/Machines footer) is cut as a minor instead — every machine
@@ -138,7 +140,7 @@ kit_release_dry kit_release:
 	    exit $$rc; \
 	  fi; \
 	  if [ $$rc -eq 0 ] && [ -z "$$br" ] && [ -n "$(filter kit_release_dry,$@)" ]; then \
-	    ( cd "$(_REL_WT)" && python3 context-db/bin/release_units.py --dry-run ); urc=$$?; \
+	    ( cd "$(_REL_WT)" && python3 context-db/bin/release_units.py --dry-run --date "$$(date -u +%F)" ); urc=$$?; \
 	    if [ $$urc -ne 0 ]; then \
 	      echo "kit_release_dry: release_units.py could not plan the unit bumps (exit $$urc, above)"; \
 	      git -C "$(KIT_CHECKOUT)" worktree remove --force "$(_REL_ABS)"; exit $$urc; \

@@ -285,14 +285,9 @@ def meta_line(text: str, key: str) -> int:
     return 1
 
 
-def commit_day(ref: str, cwd: Path = KIT) -> str:
-    """The UTC date of `ref`'s committer time: the floor of a release's bumped `updated`. The gate reads it at the
-    base tip; release_units.release_day reads the newest of the commits since the tag on the release branch, a set
-    that holds the base tip, so the script never writes a date this floor refuses."""
-    return utc_day(int(git("show", "-s", "--format=%ct", ref, cwd=cwd).strip()))
-
-
-def utc_day(ts: int) -> str:
+def tag_day(tag: str, cwd: Path = KIT) -> str:
+    """The UTC date of the tag's commit: a release's heading date may not be older (the tag does not move)."""
+    ts = int(git("show", "-s", "--format=%ct", f"{tag}^{{commit}}", cwd=cwd).strip())
     return datetime.fromtimestamp(ts, timezone.utc).date().isoformat()
 
 
@@ -322,7 +317,8 @@ def release_findings(base: str, head: str, release: str, cwd: Path, files: dict[
     plan itself — `release_units.plan` against the last `v*` tag reachable from the BASE, over every unit changed on
     the base since that tag — and then holds ONE rule: every file under a unit at the head equals the base's file,
     except that a unit on a bump row has, in its frontmatter only, `metadata.version` at the planned number and
-    `metadata.updated` inside the gate's window (from the base tip's commit date to tomorrow, both in UTC). The
+    `metadata.updated` equal to the date of the CHANGELOG.md heading the PR adds for its version (that date: not
+    before the last tag's commit day, not after tomorrow in UTC). The
     expected text is built with the release script's own `set_meta` on the base text, so writer and judge cannot
     drift. Any other difference — a line, an added, deleted or renamed file, a keep row's unit — is refused. No
     reachable tag, or a plan that cannot be computed: refused. `files` is unused (the rule reads both trees whole)."""
@@ -342,9 +338,19 @@ def release_findings(base: str, head: str, release: str, cwd: Path, files: dict[
     other = ("a release PR carries the planned bumps and nothing else under a unit: restore it from the base (merge "
              "the base in, or cut the release again, if the base changed it after the cut)")
     t_base, t_head = unit_tree(base, cwd), unit_tree(head, cwd)
-    # a bump row's `updated` is the release date: no older than the base tip's commit (UTC), never the unit's old date
-    cut = commit_day(base, cwd)
     out: list[str] = []
+    # the release date: the CHANGELOG.md heading this PR adds for its version, the one date release_units writes
+    day = ru.heading_date(show(head, "CHANGELOG.md", cwd), release)
+    floor = tag_day(tag, cwd)
+    if day is None:
+        out.append(f"[STOP] CHANGELOG.md:1 — release {release}: the heading for {release} carries no date; the release "
+                   f"date is `## {release} (YYYY-MM-DD)`, the form kit_release writes ({RULE_BUMP})")
+    elif day < floor or day > latest_date():
+        out.append(f"[STOP] CHANGELOG.md:1 — release {release}: the heading's date {day} is "
+                   + (f"before the last tag {tag} ({floor}); the heading is stale: cut the release again"
+                      if day < floor else
+                      f"after tomorrow in UTC ({latest_date()}); check the clock of the machine that cut the release")
+                   + f" ({RULE_BUMP})")
     done: set[str] = set()  # paths already refused with a more specific message
     judged = {row[0] for row in planned}
     expected: dict[str, bytes] = {}  # bump rows: the head bytes the plan allows
@@ -365,10 +371,10 @@ def release_findings(base: str, head: str, release: str, cwd: Path, files: dict[
                        f"since {tag} and {what}: `metadata.version` is {v_head!r}, the plan says {want}; {again} ({RULE_BUMP})")
             done.add(unit)
             continue
-        if not ru.DATE.match(u_head or "") or u_head < cut or u_head > latest_date():
+        if day is not None and u_head != day:
             out.append(f"[STOP] {unit}:{meta_line(after, 'updated')} — release {release}: `metadata.updated` is "
-                       f"{u_head!r}; the bump sets the release date: a YYYY-MM-DD from {cut} (the base tip's commit "
-                       f"date in UTC) to {latest_date()} (tomorrow in UTC); {again}; a date past tomorrow means the cutting machine's clock is ahead: check it first ({RULE_BUMP})")
+                       f"{u_head!r}; a bump sets the release date, {day} (the CHANGELOG.md heading for {release}); "
+                       f"{again} ({RULE_BUMP})")
             done.add(unit)
             continue
         try:

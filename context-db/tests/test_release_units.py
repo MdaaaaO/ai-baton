@@ -136,54 +136,38 @@ class ReleaseBumps(unittest.TestCase):
             self.assertEqual(rc, 1); self.assertIn("agents/helper.md: `metadata.version` is missing or not an integer", err)
             self.assertIn('version: "3"', k.text("skills/changed/SKILL.md"))  # nothing written when one unit fails
 
-    def test_cli_from_the_repo_defaults_to_today_in_utc(self):
-        from datetime import datetime, timezone
+    def test_the_date_is_the_changelog_headings_and_a_second_run_changes_nothing(self):
+        # no clock: the bump's `updated` is the date of the heading for the version in VERSION, from the CLI too
         with tempfile.TemporaryDirectory() as tmp:
             k = Kit(tmp)
             k.write("skills/changed/run.sh", "#!/bin/sh\n"); k.commit("feat: x")
+            k.write("VERSION", "0.2.0\n")
+            k.write("CHANGELOG.md", "# Changelog\n\n## 0.2.0 (2026-11-30)\n\n- x\n\n## 0.1.0 (2026-09-01)\n")
+            k.commit("chore(release): 0.2.0")
             p = subprocess.run([sys.executable, str(BIN / "release_units.py")], cwd=k.root, env=hermetic_env(k.root),
                                capture_output=True, text=True)
             self.assertEqual(p.returncode, 0, p.stderr)
-            self.assertIn(f'updated: "{datetime.now(timezone.utc).date().isoformat()}"', k.text("skills/changed/SKILL.md"))
+            self.assertIn("bump  skills/changed/SKILL.md  3 → 4  updated 2026-11-30", p.stdout)
+            self.assertIn('  version: "4"\n  updated: "2026-11-30"\n', k.text("skills/changed/SKILL.md"))
+            k.commit("chore(release): bump changed units")
+            rc, out, _err = k.run()
+            self.assertEqual(rc, 0)
+            self.assertIn("keep  skills/changed/SKILL.md  4 (already 4 > 3 at v0.1.0)", out)
+            self.assertEqual(sh(k.root, "git", "status", "--porcelain"), "")
 
-    def test_a_clock_behind_the_base_tip_writes_the_tips_date_and_a_second_run_changes_nothing(self):
-        # the cutter's clock (injected) is two days behind the newest commit's UTC date: the script writes that
-        # commit's date, the gate's floor, not its own today; the ordinary case is the test below
-        from datetime import datetime, timedelta, timezone
-        from unittest import mock
-        import review_gate as gate
-        with tempfile.TemporaryDirectory() as tmp:
-            k = Kit(tmp)
-            k.write("skills/changed/run.sh", "#!/bin/sh\n"); k.commit("feat: x")
-            tip = gate.commit_day("HEAD", k.root)
-            behind = (datetime.fromisoformat(tip) - timedelta(days=2)).date().isoformat()
-            with mock.patch.object(release_units, "utc_today", return_value=behind):
-                rc, out, err = k.run()
-                self.assertEqual((rc, err), (0, ""), out)
-                self.assertIn(f"bump  skills/changed/SKILL.md  3 → 4  updated {tip}", out)
-                k.commit("chore(release): bump changed units")
-                before = k.text("skills/changed/SKILL.md")
-                rc, out, _err = k.run()
-                self.assertEqual(rc, 0)
-                self.assertIn("keep  skills/changed/SKILL.md  4 (already 4 > 3 at v0.1.0)", out)
-                self.assertEqual(k.text("skills/changed/SKILL.md"), before)
-                self.assertEqual(sh(k.root, "git", "status", "--porcelain"), "")
-
-    def test_the_default_date_is_utc_today_and_inside_the_gates_window(self):
-        # the gate's window for a bump row: the base tip's commit date in UTC .. tomorrow in UTC; the script writes
-        # UTC today, which is never before a commit already made nor past tomorrow
-        from datetime import datetime, timezone
-        import review_gate as gate
-        with tempfile.TemporaryDirectory() as tmp:
-            k = Kit(tmp)
-            k.write("skills/changed/run.sh", "#!/bin/sh\n"); k.commit("feat: x")
-            rc, out, err = k.run()
-            self.assertEqual((rc, err), (0, ""), out)
-            today = datetime.now(timezone.utc).date().isoformat()
-            self.assertIn(f"bump  skills/changed/SKILL.md  3 → 4  updated {today}", out)
-            self.assertLessEqual(today, gate.latest_date())
-            tip = int(sh(k.root, "git", "show", "-s", "--format=%ct", "HEAD"))
-            self.assertGreaterEqual(today, datetime.fromtimestamp(tip, timezone.utc).date().isoformat())
+    def test_no_dated_heading_for_the_version_exits_2_naming_it(self):
+        for changelog in (None, "# Changelog\n\n## 0.1.0 (2026-09-01)\n", "# Changelog\n\n## 0.2.0\n"):
+            with self.subTest(changelog), tempfile.TemporaryDirectory() as tmp:
+                k = Kit(tmp)
+                k.write("skills/changed/run.sh", "#!/bin/sh\n")
+                k.write("VERSION", "0.2.0\n")
+                if changelog:
+                    k.write("CHANGELOG.md", changelog)
+                k.commit("feat: x")
+                rc, _out, err = k.run()
+                self.assertEqual(rc, 2, err)
+                self.assertIn("no dated CHANGELOG.md heading `## 0.2.0 (YYYY-MM-DD)`", err)
+                self.assertIn('version: "3"', k.text("skills/changed/SKILL.md"))
 
 
 if __name__ == "__main__":

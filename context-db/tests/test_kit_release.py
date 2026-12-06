@@ -159,9 +159,10 @@ class KitReleaseMarketplaceRef(unittest.TestCase):
             'if [ "$1" = "release" ] && [ "$2" != "--dry-run" ]; then\n'
             "  git checkout -q -b release/v0.2.0\n"
             '  printf "0.2.0\\n" > VERSION\n'
+            '  printf "# Changelog\\n\\n## 0.2.0 (%s)\\n" "$(date -u +%F)" > CHANGELOG.md\n'
             "  python3 -c \"import json,pathlib; p=pathlib.Path('.claude-plugin/plugin.json'); "
             "d=json.loads(p.read_text()); d['version']='0.2.0'; p.write_text(json.dumps(d))\"\n"
-            "  git add VERSION .claude-plugin/plugin.json\n"
+            "  git add VERSION CHANGELOG.md .claude-plugin/plugin.json\n"
             '  git commit -q -m "chore(release): 0.2.0"\n'
             "  git push -q origin release/v0.2.0  # no upstream, like a tool that pushes a refspec\n"
             '  echo "https://github.com/o/x/pull/1"\n'
