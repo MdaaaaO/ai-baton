@@ -615,7 +615,7 @@ class RenderedSpellings(unittest.TestCase):
             "a zero-width character inside the name": ".cl​" + "aude" + SL + "x",
             "a zero-width character before the slash": "." + "claude​" + SL + "x",
             "an entity in the store": "&#46;" + "context" + SL + "x",
-            "a home dir of entities": "&#47;home&#47;" + "u&#47;x",
+            "a home dir of entities": "&#" + "47;home&#" + "47;u&#" + "47;x",
             "a home dir in emphasis": "_" + home + "u" + SL + "x_",
             "an upper-case store": "." + "CONTEXT" + SL + "x",
         }
