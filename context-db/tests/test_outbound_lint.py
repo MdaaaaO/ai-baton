@@ -752,6 +752,13 @@ class LinearInTheText(unittest.TestCase):
         self.assertGreater(ns["growth"](quadratic, small, large, 100, floor=0.0), self.GROWTH_BOUND)
         self.assertLess(ns["growth"](linear, small, large, self.GROWTH_BOUND, floor=0.0), self.GROWTH_BOUND)
 
+    def test_dw1_a_quadratic_path_fails_the_relative_bound(self):
+        """The relative bound of the size tests: a made-up quadratic path is over it, a linear one under it."""
+        n = 4000
+        base = best_time(lambda: sum(1 for _ in range(n)), 2)
+        self.assertGreater(best_time(lambda: sum(1 for _ in range(n * n)), 1), relative_bound(base, 10))
+        self.assertLess(best_time(lambda: sum(1 for _ in range(n * 3)), 1), relative_bound(base, 10))
+
     def test_dw1_every_shape_grows_in_proportion_to_the_text(self):
         """Every rule: review with a tracker rule and a PR file list runs the deny checks, the path shapes in
         both views, the exemption and the tracker key, at 64 KB and 200 KB; the chat surface adds its own rules,
@@ -932,6 +939,25 @@ def join_continuations_by_character(cmd: str) -> str:
     return "".join(out)
 
 
+def best_time(fn, tries=3, limit=None):
+    """The best of up to `tries` timings of `fn()`; stops early once one is under `limit`. A busy runner stretches a
+    timing, never the best of several, and a bound is judged against a baseline timed in the same run."""
+    best = float("inf")
+    for _ in range(tries):
+        began = time.perf_counter()
+        fn()
+        best = min(best, time.perf_counter() - began)
+        if limit is not None and best < limit:
+            break
+    return best
+
+
+def relative_bound(base, factor):
+    """What a timing may cost against a baseline of the same size timed in the same run (the constant absorbs
+    timer noise on a small baseline)."""
+    return factor * base + 0.25
+
+
 class SizePolicy(unittest.TestCase):
     """The owner's decision of 2026-12-05: past `LINT_MAX` the secret and attribution checks still read all of
     the text and the result names the checks it skipped; nothing a GitHub body can hold is ever skipped."""
@@ -1051,16 +1077,22 @@ class SizePolicy(unittest.TestCase):
 
     def test_the_shell_size_is_one_budget_over_every_script_of_a_command(self):
         """Twelve `bash <<X` scripts, each just under SHELL_MAX, once cost a second each to split; the budget is
-        one count over the whole command, so past it the linear reader splits the rest: under 5 s, every post read
-        (a token in the last script denied)."""
+        one count over the whole command, so past it the linear reader splits the rest: within three times the cost of
+        one such script (the split of 12 would cost 12 times), every post read (a token in the last script denied)."""
         script = "gh pr comment 1 --body ok\necho " + "y" * 261_000 + "\n"  # one long word: what shlex is slow on
         self.assertLess(len(script), ol.SHELL_MAX)
         cmd = "".join(f"bash <<'X{i}'\n{script}X{i}\n" for i in range(12))
         cmd += f"bash <<'Z'\ngh pr comment 1 --body 'key {TOKEN}'\nZ\n"
-        start = time.perf_counter()
-        post = ol.extract("Bash", {"command": cmd}, "")
-        v = ol.check_post(post, tracker=False, chat_send="deny")
-        self.assertLess(time.perf_counter() - start, 5)
+        one = f"bash <<'X0'\n{script}X0\n" + "bash <<'Z'\ngh pr comment 1 --body 'ok'\nZ\n"
+        base = best_time(lambda: ol.check_post(ol.extract("Bash", {"command": one}, ""), tracker=False, chat_send="deny"), 2)
+        out = {}
+
+        def run():
+            out["post"] = ol.extract("Bash", {"command": cmd}, "")
+            out["v"] = ol.check_post(out["post"], tracker=False, chat_send="deny")
+        secs = best_time(run, limit=relative_bound(base, 3))
+        post, v = out["post"], out["v"]
+        self.assertLess(secs, relative_bound(base, 3), f"12 scripts {secs:.2f} s, one script {base:.2f} s")
         self.assertEqual(post["what"], " + ".join(["gh pr comment"] * 13))
         self.assertTrue(any(x.startswith("secret") for x in v["deny"]), v)
 
@@ -1108,9 +1140,13 @@ class SizePolicy(unittest.TestCase):
         A long command of few words is read, and one that is no post stays none."""
         many = "gh pr comment 1 --body ok; echo " + "a;" * (ol.WORDS_MAX + 10)
         self.assertGreater(len(many), ol.SHELL_MAX)
-        start = time.perf_counter()
-        v = ol.check_post(ol.extract("Bash", {"command": many}, ""), tracker=False)
-        self.assertLess(time.perf_counter() - start, 2)
+        ordinary = "gh pr comment 1 --body ok; echo " + "a" * (len(many) - 32)  # the same size, few words
+        base = best_time(lambda: ol.check_post(ol.extract("Bash", {"command": ordinary}, ""), tracker=False), 2)
+        out = {}
+        secs = best_time(lambda: out.update(v=ol.check_post(ol.extract("Bash", {"command": many}, ""), tracker=False)),
+                         limit=relative_bound(base, 10))
+        v = out["v"]
+        self.assertLess(secs, relative_bound(base, 10), f"denied in {secs:.2f} s, ordinary command {base:.3f} s")
         self.assertTrue(any(x.startswith("too-large") and str(ol.WORDS_MAX) in x for x in v["deny"]), v)
         self.assertIsNone(ol.extract("Bash", {"command": "echo " + "a;" * (ol.WORDS_MAX + 10)}, ""))
         few = f"echo {'x' * 300_000} && gh pr comment 1 --body ok"
