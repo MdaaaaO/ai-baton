@@ -113,7 +113,7 @@ For each `integrate` entry (a `READY` with no PR) or a peer's `PR` line, in this
    which the digest's Decisions block shows. Where the repo's auto-merge would still take it,
    stop at `NEEDS owner` before `gh pr ready`: marking it ready arms that merge.
 4. **Review:** the `review-runner` overview (`model: sonnet` for a diff of 20 changed lines or fewer, by `git diff
-   --shortstat`) and the miss check (`docs/miss-check.md`). Findings → findings → the findings into the worker's assignment file under the store, then `ASSIGN <t> <file> rebrief=1` with one
+   --shortstat`) and the miss check (`docs/miss-check.md`). Findings → the findings into the worker's assignment file under the store, then `ASSIGN <t> <file> rebrief=1` with one
    sentence in `note="…"` (300 characters at most) naming them, then resume that worker. A clean review needs no wake. After `swarm.fix_rounds`
    (default 2) re-briefs with findings, only a `BLOCK`, a failed check or a finding that loses or exposes data starts
    another; the rest is answered in the thread and listed as follow-ups in the close comment and the digest.
@@ -135,7 +135,8 @@ For each `integrate` entry (a `READY` with no PR) or a peer's `PR` line, in this
 
 ## 8. Verify
 
-Each `READY` head before its merge → a fresh `verifier`, `PHASE: read` (`reference/integrate.md` has the line): `FAIL` → a
+Read each verifier return with `swarm_msg.py parse-verdict` (`reference/integrate.md` § The return, read): exit 0 is a
+verdict; 3, 4 or 5 is no verdict, so re-run the verifier; 6 is its `NEEDS`, resolve the fact first. Each `READY` head before its merge → a fresh `verifier`, `PHASE: read` (`reference/integrate.md` has the line): `FAIL` → a
 re-brief; `PASS` opens step 7's gate for that head only, at the next tick. Each merged PR → a fresh `verifier`, `PHASE:
 merged`; it alone calls `swarm.py pass`. A `FAIL` → `swarm.py status <key> <t> blocked --reason "…"`, and the fix is a new
 assignment on a new branch. All passed → `ticket-close`, then `swarm.py status <key> <t> done`. Gate runs (`docs/swarm.md`

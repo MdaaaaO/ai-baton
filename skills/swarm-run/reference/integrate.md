@@ -71,6 +71,8 @@ names only the gates still open. After the run, post the plan file back: `gh iss
 
 ## The return, read
 
+Pass the line to `swarm_msg.py parse-verdict` first: exit 0 = a verdict (JSON), 3 empty, 4 a second line, 5 off the grammar (none is a verdict: run the verifier again), 6 `NEEDS <system>.<kind> <name>` (resolve the fact, then re-run).
+
 | Return | Step |
 |---|---|
 | `PASS <t> <head> phase=read` | opens the merge gate for that head at the next tick; a newer `READY` voids it |

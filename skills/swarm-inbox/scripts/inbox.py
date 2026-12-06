@@ -12,7 +12,7 @@ comment (any other human comment), pr-event, watch (a ledger watch that is due),
 draft-pending, draft-gone (the user said the draft is gone: src=user, else refused). A STOP or HOLD line sorts first, then oldest first. `NO-OP` when there is nothing.
 
 Usage:
-  inbox.py local <key> [--now <iso>]       (no item for an `ACK` record; one item per id, a repeat dropped) unread lines of orchestrator/in.ndjson and every worker's out.ndjson (past the
+  inbox.py local <key> [--now <iso>]       (no item for an `ACK` record; an identical repeat of an id in a box is dropped, a same-id record with other content is an item with `ref=<id>!conflict`: surface it, never apply it blind) unread lines of orchestrator/in.ndjson and every worker's out.ndjson (past the
                                            `.read` mark, which it never moves), plus the ledger's due watches. Writes nothing.
                                            Ends with `READ-TO <lane>/<in|out>=<n> ...`: the record count it read each box to
   inbox.py mark <key> <lane>/<in|out>=<n>...  moves each `.read` mark to n records, never back: only what the sweep read,
@@ -102,7 +102,6 @@ def read_mark(path, which: str) -> int:
 
 def local_items(key: str, now: datetime, offsets: dict | None = None) -> list[dict]:
     out = []
-    taken: set[str] = set()   # ids already given as an item: a repeat (a `resent` copy) is the same line
     base = swarm_msg.swarm_dir(key)
     boxes = [("orchestrator", "in")]
     if base.is_dir():
@@ -110,6 +109,12 @@ def local_items(key: str, now: datetime, offsets: dict | None = None) -> list[di
     for lane, which in boxes:
         path = swarm_msg.box(key, lane, which)
         recs = swarm_msg.read_records(path)
+        # per box, as `send` refuses an id: an id names one line there. An identical repeat (a `resent` copy) is the same
+        # line and gives no item; a record on a seen id with other content (a box written before `send` refused it) is its
+        # own item, its ref marked `!conflict`, never dropped. The count of the box includes every record.
+        seen: dict[str, set[str]] = {}
+        for rec in recs[: read_mark(path, which)]:
+            seen.setdefault(str(rec.get("id") or ""), set()).add(str(rec.get("line") or rec.get("text") or ""))
         if offsets is not None and len(recs) > read_mark(path, which):
             offsets[f"{lane}/{which}"] = len(recs)
         for rec in recs[read_mark(path, which):]:
@@ -117,13 +122,17 @@ def local_items(key: str, now: datetime, offsets: dict | None = None) -> list[di
             if rec.get("word") == "ACK":
                 continue
             rid = str(rec.get("id") or "")
-            if rid:
-                if rid in taken:
-                    continue
-                taken.add(rid)
             line = rec.get("text") or rec.get("line") or ""
+            ref = str(rec.get("id") or "-")
+            if rid:
+                held = seen.setdefault(rid, set())
+                if line in held:
+                    continue
+                if held:
+                    ref = f"{rid}!conflict"
+                held.add(line)
             src = "orchestrator-in" if lane == "orchestrator" else f"out:{lane}"
-            out.append(item("line", str(rec.get("scope") or rec.get("ticket") or "-"), src, str(rec.get("id") or "-"),
+            out.append(item("line", str(rec.get("scope") or rec.get("ticket") or "-"), src, ref,
                             str(rec.get("at") or "-"), line))
     try:
         led = swarm.load(key)

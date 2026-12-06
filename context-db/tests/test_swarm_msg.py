@@ -181,9 +181,52 @@ class Verdict(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)["ids"], [])
         self.assertEqual(run(Path("."), "parse-verdict", "  ").returncode, 3)
-        for bad in ("NEEDS tracker.repo x", "PASS 811 a1b2c3d phase=other DW-1 · x", "PASS 811 a1b2c3d phase=read DW-1",
+        for bad in ("PASS 811 a1b2c3d phase=other DW-1 · x", "PASS 811 a1b2c3d phase=read DW-1",
                     "MAYBE 811 a1b2c3d phase=read DW-1 · x"):
             self.assertEqual(run(Path("."), "parse-verdict", bad).returncode, 5, bad)
+
+
+    def test_exit_3_5_and_6_each_have_a_named_case(self):
+        P = Path(".")
+        self.assertEqual(run(P, "parse-verdict", "").returncode, 3)
+        self.assertEqual(run(P, "parse-verdict", "PASS now").returncode, 5)
+        r = run(P, "parse-verdict", "NEEDS swarm.ci_command owner/repo")
+        self.assertEqual(r.returncode, 6, r.stderr)
+        self.assertIn("needs a fact", r.stderr)
+
+    def test_the_grammar_is_exact_on_ids_and_dashes(self):
+        P = Path(".")
+        for bad in ("PASS 1 a1b2c3d phase=gates DW-1 · x", "PASS 1 a1b2c3d phase=read VG-1 · x",
+                    "PASS 1 - phase=read DW-1 · x", "PASS 1 a1b2c3d phase=read - · x", "FAIL 1 a1b2c3d phase=merged VG-2 · x"):
+            self.assertEqual(run(P, "parse-verdict", bad).returncode, 5, bad)
+        for good in ("PASS 9 a1b2c3d phase=gates VG-1, VG-2 · x", "FAIL 1 - phase=read - · moved", "FAIL 1 a1b2c3d phase=merged DW-3 · x"):
+            self.assertEqual(run(P, "parse-verdict", good).returncode, 0, good)
+
+
+class Resends(BoxCase):
+    def test_a_400_char_record_in_the_box_is_resent_not_capped(self):
+        line = f'ASSIGN 123 brief.md v=1 id=abc123 from=orchestrator note={"n" * 400}'
+        d = self.root / "state" / "swarm" / "e1" / "worker-a"
+        d.mkdir(parents=True)
+        rec = {"word": "ASSIGN", "ticket": "123", "line": line, "id": "abc123", "from": "orchestrator", "to": "worker-a",
+               "at": "2020-01-01T00:00:00Z"}
+        (d / "in.ndjson").write_text(json.dumps(rec) + "\n")
+        self.assertTrue(self.pending()[0].endswith("resend"))
+        self.assertIn("resent", self.send("worker-a", line, "--inbox").stdout)
+        self.assertEqual(len(self.box("worker-a", "in")), 2)
+        self.assertEqual(run(self.root, "send", "--key", "e1", "--inbox", "worker-a",
+                             line.replace("abc123", "abc124")).returncode, 2)  # a new 400-char line is still refused
+
+    def test_the_same_id_with_another_head_is_refused_naming_both_lines(self):
+        a = self.fmt("READY", "123", "aaaaaaa", "--from", "worker-a", "--id", "abc123")
+        b = self.fmt("READY", "123", "bbbbbbb", "--from", "worker-a", "--id", "abc123")
+        self.send("worker-a", a)
+        r = run(self.root, "send", "--key", "e1", "worker-a", b)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("aaaaaaa", r.stderr)
+        self.assertIn("bbbbbbb", r.stderr)
+        self.assertEqual(len(self.box("worker-a", "out")), 1)
+        self.assertIn("resent", self.send("worker-a", a).stdout)
 
 
 class Boxes(BoxCase):

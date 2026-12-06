@@ -1656,14 +1656,15 @@ Usage:
       word, a missing field and a grammar version it does not read are refused (exit 2), naming what is accepted.
   swarm_msg.py send --key <key> <worker> <line | record | -> [--inbox]
       Appends one validated record to <worker>'s outbox, or with --inbox to its inbox.
-      A line whose id that box already holds for another word is refused, naming both words.
+      An id names one line: a line whose id that box already holds with other content is refused, naming both lines.
       `note`, `reason` and `ran` hold 300 characters at most, checked by `format` and `send`; a longer one already in a
-      box is read as it stands. A second send of an id that box already holds appends one copy, marked `resent`, with a fresh `at`; a further one
+      box is read as it stands, and a re-send of a record the box holds is never capped. A second send of an id that box already holds appends one copy, marked `resent`, with a fresh `at`; a further one
       changes nothing. The copy sits after the read mark, so `drain` shows the line again.
   swarm_msg.py parse-verdict <line | ->
       Reads the verifier's one return line (`agents/verifier.md` § Return), `PASS|FAIL <ticket> <head> phase=read|merged|gates
       <ids> · <why>`, and prints it as JSON: `verdict`, `ticket`, `head`, `phase`, `ids`, `tail`. Exit 3: nothing on the
-      input; 4: a second non-empty line; 5: one line that is not that grammar; 2: bad usage.
+      input; 4: a second non-empty line; 5: one line that is not that grammar (`-` only on a FAIL; DW ids at read and merged,
+      VG ids at gates); 6: the verifier's `NEEDS <system>.<kind> <name>`; 2: bad usage.
   swarm_msg.py drain --key <key> <worker> [--outbox] [--json]
       Prints <worker>'s unread inbox lines (the orchestrator drains an outbox with --outbox) and marks them read; the mark
       is `in.read` / `out.read` beside the file, never in it.
@@ -1689,7 +1690,7 @@ was once an orchestrator and later acts as a worker in the same key still reads 
 false `resend`.
 
 Exit codes: 0 ok; 1 absent (`ack`: no such id); 2 bad usage, a refused line or an I/O error;
-`parse-verdict` also 3 (empty input), 4 (a second non-empty line), 5 (one line, not the verdict grammar). Stdlib only.
+`parse-verdict` also 3 (empty input), 4 (a second non-empty line), 5 (one line, not the verdict grammar), 6 (the verifier's own `NEEDS <system>.<kind> <name>` return: a missing fact, not noise). Stdlib only.
 
 positional arguments:
   {format,parse,parse-verdict,send,drain,ack,pending}

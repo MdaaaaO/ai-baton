@@ -158,6 +158,19 @@ class Local(Case):
         self.assertFalse([x for x in items if "ACK" in x or "ref=ccc" in x], items)
         self.assertEqual(out[-1], "READ-TO lane-7/out=3 orchestrator/in=2")
 
+    def test_a_legacy_box_with_two_lines_on_one_id_yields_both_the_second_marked(self):
+        """A box written before `send` refused it: CLAIMED and READY on one id. Neither is lost."""
+        c = self.rec("CLAIMED", "7", "2026-11-01T08:00:00Z", "bbb1")
+        r = self.rec("READY", "7", "2026-11-01T09:00:00Z", "bbb1")
+        self.box("lane-7", "out", c, r, dict(r, resent=True))
+        out = self.out("local", KEY).splitlines()
+        items = [x for x in out if x.startswith("ITEM")]
+        self.assertEqual(len(items), 2, items)
+        self.assertIn("ref=bbb1 ", items[0])
+        self.assertIn("ref=bbb1!conflict", items[1])
+        self.assertIn("READY 7", items[1])
+        self.assertEqual(out[-1], "READ-TO lane-7/out=3")
+
     def test_only_acks_unread_is_no_op_but_the_mark_still_moves(self):
         self.box("orchestrator", "in", self.rec("ACK", "5", "2026-11-01T10:00:00Z", "ccc1"))
         out = self.out("local", KEY).splitlines()

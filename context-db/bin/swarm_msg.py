@@ -17,14 +17,15 @@ Usage:
       word, a missing field and a grammar version it does not read are refused (exit 2), naming what is accepted.
   swarm_msg.py send --key <key> <worker> <line | record | -> [--inbox]
       Appends one validated record to <worker>'s outbox, or with --inbox to its inbox.
-      A line whose id that box already holds for another word is refused, naming both words.
+      An id names one line: a line whose id that box already holds with other content is refused, naming both lines.
       `note`, `reason` and `ran` hold 300 characters at most, checked by `format` and `send`; a longer one already in a
-      box is read as it stands. A second send of an id that box already holds appends one copy, marked `resent`, with a fresh `at`; a further one
+      box is read as it stands, and a re-send of a record the box holds is never capped. A second send of an id that box already holds appends one copy, marked `resent`, with a fresh `at`; a further one
       changes nothing. The copy sits after the read mark, so `drain` shows the line again.
   swarm_msg.py parse-verdict <line | ->
       Reads the verifier's one return line (`agents/verifier.md` § Return), `PASS|FAIL <ticket> <head> phase=read|merged|gates
       <ids> · <why>`, and prints it as JSON: `verdict`, `ticket`, `head`, `phase`, `ids`, `tail`. Exit 3: nothing on the
-      input; 4: a second non-empty line; 5: one line that is not that grammar; 2: bad usage.
+      input; 4: a second non-empty line; 5: one line that is not that grammar (`-` only on a FAIL; DW ids at read and merged,
+      VG ids at gates); 6: the verifier's `NEEDS <system>.<kind> <name>`; 2: bad usage.
   swarm_msg.py drain --key <key> <worker> [--outbox] [--json]
       Prints <worker>'s unread inbox lines (the orchestrator drains an outbox with --outbox) and marks them read; the mark
       is `in.read` / `out.read` beside the file, never in it.
@@ -50,7 +51,7 @@ was once an orchestrator and later acts as a worker in the same key still reads 
 false `resend`.
 
 Exit codes: 0 ok; 1 absent (`ack`: no such id); 2 bad usage, a refused line or an I/O error;
-`parse-verdict` also 3 (empty input), 4 (a second non-empty line), 5 (one line, not the verdict grammar). Stdlib only.
+`parse-verdict` also 3 (empty input), 4 (a second non-empty line), 5 (one line, not the verdict grammar), 6 (the verifier's own `NEEDS <system>.<kind> <name>` return: a missing fact, not noise). Stdlib only.
 """
 from __future__ import annotations
 import argparse
@@ -79,8 +80,12 @@ KEY_VALUE_RE = re.compile(r"([a-z_]+)=(.*)", re.S)
 FREE_TEXT_MAX = 300                # `note`, `reason`, `ran`: one sentence; the findings live in the assignment file
 FREE_TEXT_FIELDS = ("note", "reason", "ran")
 EXIT_EMPTY, EXIT_TWO_LINES, EXIT_NOT_VERDICT = 3, 4, 5
-VERDICT_RE = re.compile(r"(PASS|FAIL) (\S+) ([0-9a-f]{7,64}|-) phase=(read|merged|gates) "
-                        r"((?:DW|VG)-\d+(?:, (?:DW|VG)-\d+)*|-) · (\S.*)")
+EXIT_NEEDS = 6
+NEEDS_RE = re.compile(r"NEEDS [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+ \S+")
+# agents/verifier.md § Return: DW ids at read and merged, VG ids at gates; `-` (head, ids) only on a FAIL
+VERDICT_RE = re.compile(r"(PASS|FAIL) (\S+) ([0-9a-f]{7,64}|-) phase=(read|merged|gates) (\S+(?:, \S+)*) · (\S.*)")
+DW_IDS_RE = re.compile(r"DW-\d+(?:, DW-\d+)*")
+VG_IDS_RE = re.compile(r"VG-\d+(?:, VG-\d+)*")
 BLOCKED_REASONS = ("budget", "stop", "lease", "scope", "input")
 
 
@@ -447,9 +452,10 @@ def append(key: str, worker: str, which: str, rec: dict, to: str) -> str:
     with locked(str(path)):
         held = [r for r in read_records(path) if r.get("id") == rec["id"]]
         for r in held:
-            if r.get("word") != rec["word"]:
-                raise MsgError(f"id {rec['id']} is already {r.get('word')} in {worker}/{which}, so {rec['word']} cannot "
-                               "take it: give each line a fresh id (format without --id)")
+            if r.get("line") != rec["line"]:
+                raise MsgError(f"id {rec['id']} already names {r.get('word')} line {r.get('line')!r} in {worker}/{which}, "
+                               f"so {rec['word']} line {rec['line']!r} cannot take it: give each line a fresh id "
+                               "(format without --id)")
         if len(held) > 1:
             return "no change"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -514,8 +520,10 @@ def cmd_parse(a) -> int:
 
 def cmd_send(a) -> int:
     rec = parse_any(literal(a.line))
-    check_caps(rec)
     which, to = ("in", lane_dir(a.worker)) if a.inbox else ("out", ORCHESTRATOR)
+    path = box(a.key, lane_dir(a.worker), which)
+    if not any(r.get("id") == rec["id"] and r.get("line") == rec["line"] for r in read_records(path)):
+        check_caps(rec)   # a new line is capped; a re-send of a record the box holds never is
     result = append(a.key, lane_dir(a.worker), which, rec, to)
     note = f"no change: id {rec['id']} was sent twice already" if result == "no change" else result
     print(f"{note} {rec['id']} -> {lane_dir(a.worker)}/{which}")
@@ -529,6 +537,8 @@ def parse_verdict(text: str) -> dict:
     if len(lines) > 1:
         raise VerdictError(f"a verdict is exactly one line, got {len(lines)} non-empty lines", EXIT_TWO_LINES)
     line = lines[0].strip()
+    if NEEDS_RE.fullmatch(line):
+        raise VerdictError(f"the verifier needs a fact, it gave no verdict: {line}", EXIT_NEEDS)
     m = VERDICT_RE.fullmatch(line)
     if not m:
         raise VerdictError("not `PASS|FAIL <ticket> <head> phase=read|merged|gates <ids> · <why>` "
@@ -536,6 +546,16 @@ def parse_verdict(text: str) -> dict:
     verdict, ticket, head, phase, ids, tail = m.groups()
     if not NAME_RE.fullmatch(ticket.lstrip("#")):
         raise VerdictError(f"bad ticket {ticket!r} in the verdict: {line!r}", EXIT_NOT_VERDICT)
+    want = VG_IDS_RE if phase == "gates" else DW_IDS_RE
+    if ids == "-" or head == "-":
+        if verdict != "FAIL":
+            raise VerdictError(f"`-` as head or ids is only for a FAIL: {line!r}", EXIT_NOT_VERDICT)
+    elif not want.fullmatch(ids):
+        raise VerdictError(f"phase={phase} takes {'VG' if phase == 'gates' else 'DW'}-<n> ids, not {ids!r}: {line!r}",
+                           EXIT_NOT_VERDICT)
+    if ids != "-" and not want.fullmatch(ids):
+        raise VerdictError(f"phase={phase} takes {'VG' if phase == 'gates' else 'DW'}-<n> ids, not {ids!r}: {line!r}",
+                           EXIT_NOT_VERDICT)
     return {"verdict": verdict, "ticket": ticket.lstrip("#"), "head": head, "phase": phase,
             "ids": [] if ids == "-" else ids.split(", "), "tail": tail}
 
