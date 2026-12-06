@@ -19,6 +19,10 @@ Rules, one list each, so every posting path and every after-the-fact finder read
 Classes: `secret` and `attribution` are `block` on every surface; `local-path` and `tracker-key` are `block` on
 `review` and `reply` and `warn` elsewhere; the chat rules are `warn`.
 
+Size: every check is linear in the text. A text past `LINT_MAX` (262,144 characters; GitHub takes 65,536 in
+a body, 125,000 in release notes) gets `secret` and `attribution` on all of it and one `skipped` hit, line 0, that
+names the rules it did not run (`block` on `review` and `reply`, `warn` elsewhere; the hook shows it as a warning).
+
 The one exemption on `review` and `reply` (owner decision 2026-12-03: these two surfaces only, never the
 hook; this paragraph is the rule's one home): with `--pr-files <files.json>` (the PR's file list at the reviewed
 head, GitHub's `pulls/<n>/files` shape), a `.claude/`, `.context/` or `.worktrees/` hit passes as `exempt` only
@@ -47,13 +51,17 @@ Posts from a tool call (the PreToolUse hook, `ctx_adapter.py hook pre-tool-use`,
   a GitHub MCP write, a chat send or draft (a Slack MCP tool told by its name) — or None. `scan()` reads the command
   whole (continuations, heredocs, stdin, `$(cat <<'EOF' …)`, wrappers, `bash -c`). A text it cannot read is None in
   the post's texts: "not checked", never clean — a value holding `$X`/`$(…)`/a backtick, stdin from a program, a
-  missing body file or one the command writes first, a command the candidate test (`POST_CANDIDATE_RE`, the one
-  list of posting forms) matches whose quotes do not parse or whose post form sits on no command word
-  (`ssh h gh pr comment …`; `_unexplained`). Only a call that is positively no post is None: a read, a post form that
-  types no text, a mention.
+  missing body file or one the command writes first, a command the candidate test
+  (`POST_CANDIDATE_RE`, the one list of posting forms) matches whose quotes do not parse or whose post form sits on
+  no command word (`ssh h gh pr comment …`; `_unexplained`). Only a call that is positively no post is None: a read,
+  a post form that types no text, a mention. Shell words past `SHELL_MAX` (262,144 characters, = `LINT_MAX`),
+  summed over every script the command holds, are split by a linear reader that gives shlex's words, so the verdict
+  is the same; such a command is read up to `POSTS_MAX` (64) posts and `WORDS_MAX` words, and past either denied. A text, file or
+  command past `BODY_MAX` (8 MiB) is not read and is denied for its size. A `$(cat f)` in a value adds the file.
   `check_post(post)` is the hook's verdict: `secret` and `attribution` deny (a commit message is checked for those
-  two only); a chat send that is not a draft is denied unless the env store's `outbound.chat_send` is `allow`;
-  every other hit, a missing session footer on a new PR and a text it could not read are warnings.
+  two only), as does `too-large`; a chat send that is not a draft is denied unless the env store's
+  `outbound.chat_send` is `allow`; every other hit, a missing session footer on a new PR and a text it could not
+  read are warnings.
 
 Usage:
   outbound_lint.py <file | -> --surface review|reply|pr|comment|chat|doc-comment|report [--items] [--json]
@@ -63,6 +71,7 @@ Usage:
       by their index); each hit names its item. `--json`: one JSON array of hit objects instead.
       `--pr-files <files.json>` (review and reply only; any other surface is a bad flag): the exemption above;
       each exempt path prints as `exempt local-path [<item>] line <n>: <path>` and leaves the exit as it was.
+      A text past `LINT_MAX` prints `<class> skipped [<item>] line 0: <the rules not run>` (see Size).
       Exit 0 clean, 1 only `warn` hits, 2 a `block` hit, 3 not checked (unreadable input, a bad flag, an
       unreadable env store, a `tracker.key_regex` that does not compile cleanly, a POSIX class included, a
       `--pr-files` that is unreadable or not a JSON array of `{filename}` objects or strings).
@@ -73,7 +82,9 @@ Stdlib only.
 from __future__ import annotations
 
 import argparse
+import bisect
 import html
+import itertools
 import json
 import os
 import re
@@ -255,6 +266,9 @@ def _fence_step(line: str, block: tuple[str, int] | None) -> tuple[tuple[str, in
 CODE_SPAN_RE = re.compile(r"`+[^`]*`+")
 # a link already: a Markdown link, a Slack `<url|label>` / `<url>`, a bare URL — stripped before the key check
 LINK_RE = re.compile(r"\[[^\]]*\]\([^)]*\)|<https?://[^>]*>|https?://[^\s)>]+")
+# `LINK_RE` as `_strip_links` reads it: where an alternative can start, and the third alternative from its start
+_LINK_START_RE = re.compile(r"\[|<(?=https?://)|https?://")
+_URL_TAIL_RE = re.compile(r"https?://[^\s)>]+")
 
 
 class NotChecked(Exception):
@@ -291,10 +305,21 @@ def tracker_rule() -> tuple[re.Pattern, str] | None:
 
 def _path_matches(line: str) -> list[re.Match]:
     """Every local-path match in one line, minus a home shape wholly inside a web URL (the one exemption, see
-    PATH_SHAPES): a match that runs past the URL (`(https://e.com)/home/<user>`) is still a hit."""
-    urls = [m.span() for m in URL_RE.finditer(line)]
-    return [m for m in PATH_RE.finditer(line)
-            if not (m.group("home") and any(a <= m.start() and m.end() <= b for a, b in urls))]
+    PATH_SHAPES): a match that runs past the URL (`(https://e.com)/home/<user>`) is still a hit. The URLs do not
+    overlap and come in order, so the one URL that could hold a match is the last to start at or before it: one
+    bisect per match, never a scan of every URL."""
+    starts, ends = [], []
+    for u in URL_RE.finditer(line):
+        starts.append(u.start())
+        ends.append(u.end())
+    out = []
+    for m in PATH_RE.finditer(line):
+        if m.group("home") and starts:
+            i = bisect.bisect_right(starts, m.start()) - 1
+            if i >= 0 and m.end() <= ends[i]:
+                continue
+        out.append(m)
+    return out
 
 
 def rendered(line: str, code_block: bool = False) -> str:
@@ -331,10 +356,15 @@ def spelled_hits(line: str, raw: list[re.Match], code_block: bool = False) -> li
     return out
 
 
-def path_hits(line: str) -> list[str]:
-    """The text of every `_path_matches` hit in one line, then every `spelled_hits` hit."""
-    raw = _path_matches(line)
-    return [m.group(0) for m in raw] + spelled_hits(line, raw)
+def _path_lines(lines: list[str]):
+    """Yield (line number, line, its `_path_matches`, its `spelled_hits`) for every line of one text, the fenced
+    block state carried from line to line by `_fence_step`: the one reader of local paths, so `lint_text` and
+    `path_hit` give the same answer on fenced text."""
+    block = None
+    for n, line in enumerate(lines, 1):
+        block, code_line = _fence_step(line, block)
+        raw = _path_matches(line)
+        yield n, line, raw, spelled_hits(line, raw, code_line)
 
 
 def pr_path_set(data) -> frozenset[str]:
@@ -351,31 +381,61 @@ def pr_path_set(data) -> frozenset[str]:
     return frozenset(out)
 
 
-def changed_path_at(line: str, m: re.Match, pr_paths: frozenset[str]) -> str | None:
+_TOKEN_RE = re.compile("[^" + re.escape("".join(sorted(_PATH_STOP))) + "]+")  # the runs `_PATH_STOP` does not cut
+_LEFT_EDGE_CHARS = frozenset("`*([{\"'")  # what `_LEFT_EDGE_RE` lets stand between the edge and the token
+
+
+class _LineTokens:
+    """The tokens of one line (module doc, rule 1) and each one's verdict, worked out once per token: a line of many
+    hits in one long token costs one pass over the line, never one per hit."""
+
+    def __init__(self, line: str):
+        self.line = line
+        self.spans = [m.span() for m in _TOKEN_RE.finditer(line)]
+        self.starts = [a for a, _ in self.spans]
+        self.seen: dict[int, str | None] = {}
+
+    def changed_path(self, at: int, pr_paths: frozenset[str]) -> str | None:
+        i = bisect.bisect_right(self.starts, at) - 1
+        if i < 0 or not (self.spans[i][0] <= at < self.spans[i][1]):
+            return None
+        a, b = self.spans[i]
+        if a not in self.seen:
+            self.seen[a] = self._verdict(a, b, pr_paths)
+        return self.seen[a]
+
+    def _verdict(self, a: int, b: int, pr_paths: frozenset[str]) -> str | None:
+        line = self.line
+        j = a
+        while j > 0 and line[j - 1] in _LEFT_EDGE_CHARS:
+            j -= 1
+        if j > 0 and line[j - 1] not in " \t":  # `_LEFT_EDGE_RE` on `line[:a]`, without the copy
+            return None
+        tok = line[a:b]
+        for cand in dict.fromkeys((tok, tok.rstrip(".,!?:"), _LINE_SUFFIX_RE.sub("", tok.rstrip(".,!?:")))):
+            if cand in pr_paths and _RIGHT_EDGE_RE.match(line, a + len(cand)):
+                return cand
+        return None
+
+
+def changed_path_at(line: str, m: re.Match, pr_paths: frozenset[str],
+                    tokens: _LineTokens | None = None) -> str | None:
     """The file a `REPO_DIR_RE` hit sits in when it is one the PR changes, standing alone in the rendered text
-    (the module doc's rules 1-3), else None."""
+    (the module doc's rules 1-3), else None. `tokens` (the line's `_LineTokens`) lets the hits of one line share
+    the work."""
     if not pr_paths or not REPO_DIR_RE.fullmatch(m.group(0)):
         return None
-    a, b = m.start(), m.end()
-    while a > 0 and line[a - 1] not in _PATH_STOP:
-        a -= 1
-    while b < len(line) and line[b] not in _PATH_STOP:
-        b += 1
-    if not _LEFT_EDGE_RE.search(line[:a]):
-        return None
-    tok = line[a:b]
-    for cand in dict.fromkeys((tok, tok.rstrip(".,!?:"), _LINE_SUFFIX_RE.sub("", tok.rstrip(".,!?:")))):
-        if cand in pr_paths and _RIGHT_EDGE_RE.match(line, a + len(cand)):
-            return cand
-    return None
+    return (tokens or _LineTokens(line)).changed_path(m.start(), pr_paths)
 
 
 def path_hit(text: str) -> str | None:
-    """The first local-path shape in `text`, or None — what the retro and the self-assessment check import."""
-    for line in (text or "").splitlines():
-        hits = path_hits(line)
-        if hits:
-            return hits[0]
+    """The first local-path shape in `text`, or None — what the retro and the self-assessment check import. It reads
+    the text the way `lint_text` does (`_path_lines`), fenced blocks included."""
+    for _, _, raw, spelled in _path_lines((text or "").splitlines()):
+        if raw:
+            return raw[0].group(0)
+        if spelled:
+            return spelled[0]
     return None
 
 
@@ -386,43 +446,172 @@ def redact(text: str) -> str:
     return text
 
 
+# ── the deny checks, linear in the text ──────────────────────────────────────────────────────────────────
+# A secret or attribution hit is per line, as `lint_text` has always counted it. Each secret shape runs once over
+# the whole text instead of once per line (a text of a million empty lines is a million calls otherwise); no shape
+# can cross a line break, and one that does falls back to the line-by-line search. The attribution pattern runs
+# only on the lines that hold one of its two openings (`_ATTR_START_RE`).
+_BREAKS = "\n\r\v\f\x1c\x1d\x1e\x85  "  # where `str.splitlines` cuts
+_BREAK_RE = re.compile(f"[{_BREAKS}]")
+# Every alternative of `ATTRIBUTION_RE` (commit_style.py) opens with one of these, under the same flag; a test holds
+# the pattern to the one this reading was worked out on, so a change there comes back here.
+_ATTR_START_RE = re.compile(r"Co-Authored-By:|Generated with \[Claude Code\]", re.I)
+_ATTR_ALT1_LEN = len("Generated with [Claude ") + len("Code]")  # alternative 1, typed in two parts
+_ATTR_DIRECT = 8  # a line with at most this many openings runs `ATTRIBUTION_RE.finditer` as it is
+
+
+def _positions(s: str, ch: str) -> list[int]:
+    out, i = [], s.find(ch)
+    while i >= 0:
+        out.append(i)
+        i = s.find(ch, i + 1)
+    return out
+
+
+def _attribution(line: str) -> list[str]:
+    """`ATTRIBUTION_RE.finditer(line)`'s matches, in linear time. Up to `_ATTR_DIRECT` openings it is that call. Past
+    it each opening runs the pattern on a window that cannot cut its match: a match from opening `s` ends at the
+    first `>` after the first `<` after `s` (alternatives 2 and 3) or is the fixed opening (alternative 1), and with
+    no such `>` only alternative 1 can match. The openings before one `<` share alternative 3's outcome (it reads
+    only the text at that `<`), and alternative 2 needs nothing but space and a model name between its opening and
+    that `<`; so once an opening before a `<` failed on the full window, every later one before it but the last
+    gets the short window. Each stretch of the line is scanned a bounded number of times."""
+    starts = [m.start() for m in _ATTR_START_RE.finditer(line)]
+    if len(starts) <= _ATTR_DIRECT:
+        return [m.group(0) for m in ATTRIBUTION_RE.finditer(line)]
+    lts, gts = _positions(line, "<"), _positions(line, ">")
+    out: list[str] = []
+    pos, dead = 0, -1  # `dead`: a `<` whose alternative 3 has failed
+    for k, s in enumerate(starts):
+        if s < pos:
+            continue
+        i = bisect.bisect_left(lts, s)
+        lt = lts[i] if i < len(lts) else -1
+        j = bisect.bisect_left(gts, lt) if lt >= 0 else len(gts)
+        gt = gts[j] if j < len(gts) else -1
+        last = k + 1 == len(starts) or starts[k + 1] > lt
+        full = gt >= 0 and (lt != dead or last)
+        m = ATTRIBUTION_RE.match(line, s, gt + 1 if full else min(len(line), s + _ATTR_ALT1_LEN))
+        if m:
+            out.append(m.group(0))
+            pos = m.end()
+        elif full and line[s] in "Cc":
+            dead = lt
+    return out
+
+
+def _deny_hits(text: str, lines: list[str]) -> dict[int, list[tuple[str, str]]]:
+    """{line number: [(rule, match)]} for the deny rules on all of `text`, in the order `lint_text` reports them:
+    the secret shapes in `SECRET_RES` order (one hit per shape and line, the kind as its match), then each
+    attribution match."""
+    starts = list(itertools.accumulate((len(x) for x in text.splitlines(True)), initial=0))
+
+    def line_of(at: int) -> int:
+        return bisect.bisect_right(starts, at)
+
+    out: dict[int, list[tuple[str, str]]] = {}
+    for rx, what in SECRET_RES:
+        found: set[int] = set()
+        for m in rx.finditer(text):
+            if _BREAK_RE.search(m.group(0)):  # a shape that crosses a line: read it line by line, as before
+                found = {n for n, line in enumerate(lines, 1) if rx.search(line)}
+                break
+            found.add(line_of(m.start()))
+        for n in sorted(found):
+            out.setdefault(n, []).append(("secret", what))
+    for n in sorted({line_of(m.start()) for m in _ATTR_START_RE.finditer(text)}):
+        for match in _attribution(lines[n - 1]):
+            out.setdefault(n, []).append(("attribution", match))
+    return out
+
+
+def _strip_links(line: str) -> str:
+    """`LINK_RE.sub("", line)` in linear time: the candidates in order, each settled by a lookup of the next `]`,
+    `)` or `>` instead of a scan from every `[` or `<` (a line of `[` was quadratic). A test holds the two equal."""
+    rb, rp, gt = _positions(line, "]"), _positions(line, ")"), _positions(line, ">")
+
+    def after(ps: list[int], at: int) -> int:
+        i = bisect.bisect_left(ps, at)
+        return ps[i] if i < len(ps) else -1
+
+    out, pos = [], 0
+    for m in _LINK_START_RE.finditer(line):
+        s = m.start()
+        if s < pos:
+            continue
+        end = -1
+        if line[s] == "[":
+            r = after(rb, s + 1)
+            if r >= 0 and line.startswith("(", r + 1):
+                q = after(rp, r + 2)
+                end = q + 1 if q >= 0 else -1
+        elif line[s] == "<":
+            q = after(gt, s + 1)
+            end = q + 1 if q >= 0 else -1
+        else:
+            u = _URL_TAIL_RE.match(line, s)
+            end = u.end() if u else -1
+        if end >= 0:
+            out.append(line[pos:s])
+            pos = end
+    out.append(line[pos:])
+    return "".join(out)
+
+
+# The size policy (the owner's decision of 2026-12-05). A text longer than LINT_MAX characters gets the deny
+# checks (`secret`, `attribution`) on all of it, as every text does, and the other rules are skipped: one `skipped`
+# hit names them. GitHub takes at most 65,536 characters in an issue, PR or comment body and 125,000 in release
+# notes, so no text a real post carries is ever skipped. The bound is the hook's: every check is linear, and on a
+# text of this size the slowest input measured (one line per character) lints in well under a second, so the
+# whole hook stays under half of its 10 s limit (the PR that set the size has the table).
+LINT_MAX = 1 << 18
+
+
 def lint_text(text: str, surface: str, tracker: tuple[re.Pattern, str] | None = None,
               pr_paths: frozenset[str] | None = None) -> list[dict]:
     """Every hit in one text: {rule, cls, line, match}. A secret's `match` is its kind, and every other match has
     its secret shapes replaced by their kind, so no hit carries a token. `pr_paths` (the PR's changed paths) turns
     a hit on a path the PR changes into cls `exempt`, on `review` and `reply` only (ValueError elsewhere); None,
-    the default and what the hook passes, exempts nothing."""
+    the default and what the hook passes, exempts nothing. A text past `LINT_MAX` gets the deny rules and one
+    `skipped` hit (line 0, cls `block` on `review` and `reply`, `warn` elsewhere) naming the rules it did not run."""
     strict = surface in STRICT_SURFACES
     if pr_paths is not None and not strict:
         raise ValueError(f"pr_paths exempts on review and reply only, not on {surface}")
     if pr_paths and _ODD_BREAK_RE.search(text):
         pr_paths = frozenset()  # rule 4: a break the renderer does not see could join two lint lines into one path
     hits: list[dict] = []
-    fenced = False
-    block = None  # the open fenced code block (`_fence_step`): its lines get the invisible drop only
 
     def add(rule: str, cls: str, n: int, match: str) -> None:
         hits.append({"rule": rule, "cls": cls, "line": n, "match": redact(match)})
 
-    for n, line in enumerate(text.splitlines() or [""], 1):
-        for rx, what in SECRET_RES:
-            if rx.search(line):
-                add("secret", "block", n, what)
-        for m in ATTRIBUTION_RE.finditer(line):
-            add("attribution", "block", n, m.group(0))
-        block, code_line = _fence_step(line, block)
-        raw = _path_matches(line)
+    lines = text.splitlines() or [""]
+    deny = _deny_hits(text, lines)
+    if len(text) > LINT_MAX:
+        for n in sorted(deny):
+            for rule, match in deny[n]:
+                add(rule, "block", n, match)
+        skipped = ["local-path"] + (["tracker-key"] if tracker else []) + (
+            [rule for rule, _ in CHAT_SHAPES] if surface == "chat" else [])
+        add("skipped", "block" if strict else "warn", 0,
+            f"{', '.join(skipped)} not checked: the text is {len(text)} characters, past the {LINT_MAX} a full lint "
+            "reads (LINT_MAX); the secret and attribution checks ran on all of it")
+        return hits
+    fenced = False  # the chat rules' own fence toggle (`FENCE_RE`)
+    for n, line, raw, spelled in _path_lines(lines):
+        for rule, match in deny.get(n, ()):
+            add(rule, "block", n, match)
+        tokens = _LineTokens(line) if pr_paths and raw else None
         for m in raw:
-            own = changed_path_at(line, m, pr_paths) if pr_paths else None
+            own = changed_path_at(line, m, pr_paths, tokens) if pr_paths else None
             if own is not None:
                 add("local-path", "exempt", n, own)
             else:
                 add("local-path", "block" if strict else "warn", n, m.group(0))
         # a rendered-only hit is never exempt: the PR's file list names the plain spelling only
-        for match in spelled_hits(line, raw, code_line):
+        for match in spelled:
             add("local-path", "block" if strict else "warn", n, match)
         if tracker:
-            for m in tracker[0].finditer(LINK_RE.sub("", line)):
+            for m in tracker[0].finditer(_strip_links(line)):
                 add("tracker-key", "block" if strict else "warn", n,
                     f"{m.group(0)} (a bare tracker key — link it: {tracker[1] or '<tracker.url_template>'})")
         if surface == "chat":  # a fenced block and a code span are literal text: the chat rules skip them
@@ -457,17 +646,52 @@ EXPAND_RE = re.compile(r"(?<!\\)(?:\$(?:[A-Za-z_{(]|[0-9@*#?$!])|`)")  # `\$`, `
 _WRITE_BEFORE_RE = re.compile(r"(?:^|[\s;&|(])(?:cat\s*>>?\s*(\S+)|tee\s+(?:-a\s+)?([^\s<>|;&-]\S*))\s*$")
 _WRITE_AFTER_RE = re.compile(r"^\s*>>?\s*(\S+)")
 FOOTER_RE = re.compile(r"session `[^`\n]+`")  # the self-identifier `kit_profile.py footer` prints
-BODY_MAX = 1 << 20  # a body file past 1 MiB is not read: not checked
+# Past BODY_MAX nothing is read, so nothing is checked: a body file, a stdin file, a command or a text that large
+# makes the hook DENY the call and name the size (the owner's decision of 2026-12-06; a deny check must never be
+# the part that is dropped, so the hook does not fail open there). Up to it a text gets the deny checks on all of
+# it however large (`LINT_MAX` decides what else runs), and they stay linear: through the whole hook 8 MiB of the
+# slowest input measured takes about 2 s.
+BODY_MAX = 8 << 20
+TOO_LARGE = "past BODY_MAX"  # in a "not checked" label: the text was not read for its size, so `check_post` denies
+TOO_MANY = "left unread past SHELL_MAX"  # in a "not checked" label: part of a long command was not read: it denies
+# SHELL_MAX bounds the shell words (heredoc and `$(cat <<…)` bodies cut out) one command splits into words, summed
+# over every script it holds (`bash -c`, `eval`, `bash <<EOF`): `shlex` builds a long word one character at a time,
+# quadratic in its length (1 MB took 16 s), and twelve scripts each under the bound still cost a second each.
+# Past it the words are split by `_fast_tokens`, the same split in linear time, and the command is read as any
+# other: each post, its values and its body files (quotes, `cd`, a heredoc that writes the file), so the verdict is
+# the one a shorter command gets. A post GitHub takes fits many times over.
+SHELL_MAX = LINT_MAX
+# Past SHELL_MAX each post costs a look through the whole command (is a value single-quoted?) and each word a few
+# microseconds of reading, so a long command is read up to POSTS_MAX posts and WORDS_MAX words (word breaks
+# and operators, as `_fast_tokens` gives them); past either the call is denied, as no real command holds that many.
+POSTS_MAX = 64
+WORDS_MAX = 1 << 17
 DENY_RULES = ("secret", "attribution")
 CHAT_SEND_VALUES = ("deny", "allow")
-# The fast path's candidate test (ctx_adapter.py `_post_candidate` holds the same pattern, kept import-free; a test
-# holds the two equal). Run on the command with its line continuations joined. A call it matches either is a
-# post `extract` reads, or is positively no post, or is "not checked" — never a silent pass.
+# The candidate test, run on the command with its line continuations joined. A call it matches either is a post
+# `extract` reads, or is positively no post, or is "not checked" — never a silent pass. ctx_adapter.py's fast path
+# holds the same pattern (kept import-free: a call that is no post imports nothing; a test holds the two equal).
+# It reads in linear time: each scan that starts at a `gh api`, `gh pr|issue` or `git` stops at the next start of
+# the same kind, which finds whatever the first would have found, and a whitespace run is taken whole. The plain
+# pattern it replaced (a test holds the answers equal) scanned a line of `git ` or `gh api ` to its end once per
+# word (64 KB: 9 s).
+_GH_API_AT = r"(?<![\w.-])gh\s+api\b"
+_GH_PR_AT = r"(?<![\w.-])gh\s+(?:pr|issue)\s"
+_GIT_AT = r"(?<![\w.-])git\b"
 POST_CANDIDATE_RE = re.compile(
-    r"(?<![\w.-])gh\s+(?:api\b[^\n]*?(?:\s-[fFX]|\s--(?:field|raw-field|input|method)\b|\bgraphql\b)"
-    r"|(?:pr|issue)\s+(?:[^\n;&|]*\s)?(?:create|comment|edit|review|merge|close|reopen)\b"
+    r"(?<![\w.-])gh\s+(?!\s)(?:api\b(?:(?!" + _GH_API_AT + r")[^\n])*?"
+    r"(?:\s-[fFX]|\s--(?:field|raw-field|input|method)\b|\bgraphql\b)"
+    r"|(?:pr|issue)\s+(?!\s)(?:(?:(?!" + _GH_PR_AT + r")[^\n;&|])*\s)?"
+    r"(?:create|comment|edit|review|merge|close|reopen)\b"
     r"|release\s+(?:create|edit)\b)"
-    r"|(?<![\w.-])git\b[^\n]*?\bcommit\b")
+    r"|" + _GIT_AT + r"(?:(?!" + _GIT_AT + r")[^\n])*?\bcommit\b")
+
+
+def post_candidate(text: str) -> bool:
+    """`POST_CANDIDATE_RE.search(text)` as a yes or no."""
+    return bool(POST_CANDIDATE_RE.search(text))
+
+
 # an MCP tool that writes: its last name part holds one of these words (`get_issue`, `search_*`, `list_*` do not)
 MCP_WRITE_RE = re.compile(r"(?:^|_)(?:create|add|update|submit|send|post|reply|push|merge|schedule|comment|edit|"
                           r"write|draft|review)(?:_|$)")
@@ -507,29 +731,43 @@ def value_flags(kind: str, verb: str) -> frozenset:
     return _GH_TEXT_VALUES
 
 
+_JOIN_STOP_RE = re.compile(r"[\\'\"]")  # the characters `join_continuations` acts on
+
+
 def join_continuations(cmd: str) -> str:
-    """`cmd` with every backslash-newline outside single quotes removed, as the shell reads it."""
-    out, i, n, sq, dq = [], 0, len(cmd), False, False
+    """`cmd` with every backslash-newline outside single quotes removed, as the shell reads it. It jumps from one
+    backslash or quote to the next and over a single-quoted run whole, so a long command is not a loop per
+    character."""
+    if "\\\n" not in cmd:
+        return cmd
+    out, i, n, dq = [], 0, len(cmd), False
     while i < n:
-        c = cmd[i]
-        if sq:
-            out.append(c)
-            sq = c != "'"
-            i += 1
-            continue
-        if c == "\\" and i + 1 < n:
-            if cmd[i + 1] == "\n":
-                i += 2
+        m = _JOIN_STOP_RE.search(cmd, i)
+        if not m:
+            out.append(cmd[i:])
+            break
+        j = m.start()
+        out.append(cmd[i:j])
+        c = cmd[j]
+        if c == "\\":
+            if cmd.startswith("\n", j + 1):
+                i = j + 2
                 continue
-            out.append(cmd[i:i + 2])
-            i += 2
+            out.append(cmd[j:j + 2])  # an escaped character, or a backslash at the very end
+            i = j + 2
             continue
         if c == "'" and not dq:
-            sq = True
-        elif c == '"':
+            k = cmd.find("'", j + 1)
+            if k < 0:
+                out.append(cmd[j:])
+                break
+            out.append(cmd[j:k + 1])
+            i = k + 1
+            continue
+        if c == '"':
             dq = not dq
         out.append(c)
-        i += 1
+        i = j + 1
     return "".join(out)
 
 
@@ -552,6 +790,97 @@ def _raw_tokens(cmd: str) -> list[str]:
     lx.whitespace = " \t\r"
     lx.whitespace_split = True
     return [op for t in lx for op in _split_ops(t)]
+
+
+# `_raw_tokens` read in linear time, for a command past SHELL_MAX: the words shlex gives in the same setup (posix,
+# `_PUNCT` as punctuation, " \t\r" as whitespace, `#` opens a comment to the line end), a test holds the two equal.
+# shlex grows each word one character at a time (`self.token += c`), quadratic in the word's length; here a run of
+# plain words is split by one pattern and every other piece is taken by a pattern or a `find`.
+_FAST_WS_RE = re.compile(r"[ \t\r]+")
+_FAST_PLAIN_RE = re.compile(r"(?:[^ \t\r\n#'\"\\();<>|&]+[ \t\r]+)+")
+_FAST_WORD_RE = re.compile(r"[^ \t\r\n#'\"\\();<>|&]+")
+_FAST_PUNCT_RE = re.compile(r"[();<>|&\n]+")
+_FAST_DQ_RE = re.compile(r'[^"\\]*')
+
+
+class _Crowded(Exception):
+    """More words than `_fast_tokens` was asked to split."""
+
+
+def _fast_tokens(cmd: str, limit: int | None = None) -> list[str]:
+    """`_raw_tokens(cmd)` in linear time; raises ValueError where it does (an open quote, a `\\` at the end), and
+    `_Crowded` once it has more than `limit` words."""
+    s = join_continuations(cmd)
+    n, i = len(s), 0
+    out: list[str] = []
+    while i < n:
+        if limit is not None and len(out) > limit:
+            raise _Crowded
+        c = s[i]
+        if c in " \t\r":
+            i = _FAST_WS_RE.match(s, i).end()
+            continue
+        if c == "#":  # a comment: to and with the line end
+            j = s.find("\n", i)
+            i = n if j < 0 else j + 1
+            continue
+        if c in _PUNCT:
+            m = _FAST_PUNCT_RE.match(s, i)
+            out.extend(_split_ops(m.group(0)))
+            i = m.end()
+            continue
+        m = _FAST_PLAIN_RE.match(s, i)
+        if m:  # whole words, each ended by whitespace
+            out.extend(_FAST_WORD_RE.findall(s, i, m.end()))
+            i = m.end()
+            continue
+        parts: list[str] = []
+        quoted = False
+        while i < n:
+            c = s[i]
+            if c in " \t\r" or c in _PUNCT:
+                break
+            if c == "#":  # a comment ends the word too
+                j = s.find("\n", i)
+                i = n if j < 0 else j + 1
+                break
+            if c == "'":
+                j = s.find("'", i + 1)
+                if j < 0:
+                    raise ValueError("No closing quotation")
+                parts.append(s[i + 1:j])
+                quoted, i = True, j + 1
+            elif c == '"':
+                quoted, i = True, i + 1
+                while True:
+                    m = _FAST_DQ_RE.match(s, i)
+                    parts.append(m.group(0))
+                    i = m.end()
+                    if i >= n:
+                        raise ValueError("No closing quotation")
+                    if s[i] == '"':
+                        i += 1
+                        break
+                    if i + 1 >= n:  # `\\` then the end, inside the quotes
+                        raise ValueError("No closing quotation")
+                    k = s[i + 1]
+                    parts.append(k if k in '"\\' else "\\" + k)
+                    i += 2
+            elif c == "\\":
+                if i + 1 >= n:
+                    raise ValueError("No escaped character")
+                parts.append(s[i + 1])
+                i += 2
+            else:
+                m = _FAST_WORD_RE.match(s, i)
+                parts.append(m.group(0))
+                i = m.end()
+        word = "".join(parts)
+        if word or quoted:
+            out.extend(_split_ops(word))  # a quoted `&|` is split as shlex's glued punctuation is
+    if limit is not None and len(out) > limit:
+        raise _Crowded
+    return out
 
 
 def _tokens(cmd: str) -> list[str]:
@@ -624,10 +953,27 @@ def _opts(args: list[str], values: frozenset | set = frozenset()) -> dict[str, l
     return o
 
 
+_UNHEREDOC_HEAD_RE = re.compile(r"\s*\$\(\s*cat\s*<<-?\s*['\"]?(\w+)['\"]?\n")
+
+
 def _unheredoc(v: str) -> str:
-    """`$(cat <<'EOF'\\n…\\nEOF\\n)` (the usual commit / body idiom) → the text between the markers."""
-    m = re.match(r"\s*\$\(\s*cat\s*<<-?\s*['\"]?(\w+)['\"]?\n(.*?)\n\s*\1\s*\n?\s*\)\s*$", v, re.S)
-    return m.group(2) if m else v
+    """`$(cat <<'EOF'\\n…\\nEOF\\n)` (the usual commit / body idiom) → the text between the markers, else `v`.
+    After the body comes a newline, space, the tag, space, `)` and space to the end, so the body ends at the first
+    newline of the space run before the last word: no lazy scan, which cost one pass per newline of a blank-line
+    run. A test holds it equal to the pattern it replaces."""
+    h = _UNHEREDOC_HEAD_RE.match(v)
+    if not h:
+        return v
+    tag = h.group(1)
+    t = v.rstrip()
+    if not t.endswith(")"):
+        return v
+    t = t[:-1].rstrip()
+    if not t.endswith(tag):
+        return v
+    k = len(t) - len(tag)
+    p = v.find("\n", max(len(t[:k].rstrip()), h.end()), k)
+    return v[h.end():p] if p >= 0 else v
 
 
 def _command_at(seg: list[str]) -> int | None:
@@ -687,6 +1033,92 @@ def _git_commit(seg: list[str]) -> tuple[list[str], list[str]] | None:
     return None
 
 
+class _Found:
+    """A match found without its regex: `start()`, `end()` and `group(1…)`, what the callers of `_heredocs` and
+    `_cut_substs` read."""
+
+    def __init__(self, start: int, end: int, groups: tuple[str, ...]):
+        self._span, self._groups = (start, end), groups
+
+    def start(self) -> int:
+        return self._span[0]
+
+    def end(self) -> int:
+        return self._span[1]
+
+    def group(self, i: int) -> str:
+        return self._groups[i - 1]
+
+
+# `HEREDOC_RE` and `SUBST_RE` read in linear time. Their lazy bodies scanned to the end of the command from
+# every opening that has no closing line (64 KB of `x <<A` lines: 5 to 20 s). Here each closing line is indexed
+# once and each opening looks its tag up; a test holds the results equal to the patterns'.
+_HEREDOC_HEAD_RE = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1")
+_HEREDOC_LINE_RE = re.compile(r"^[ \t]*(\w+)[ \t]*$", re.M)
+_SUBST_HEAD_RE = re.compile(r"\$\(\s*cat\s*<<-?[ \t]*(['\"]?)(\w+)\1[ \t]*\n")
+_SUBST_TAIL_RE = re.compile(r"\n[ \t]*(\w+)\s*\)")
+# An unquoted tag may also close on a prefix of itself (the pattern backtracks into `(\w+)`); prefixes are looked up
+# to this length, so a closing line that is a longer prefix of a longer word (no shell reads it so) is not seen.
+_TAG_PREFIX_MAX = 64
+
+
+def _heredocs(cmd: str):
+    """`HEREDOC_RE.finditer(cmd)`: per opening, the first line at or after the body that holds only the tag (the
+    whole word, then its shorter prefixes when unquoted)."""
+    m = _HEREDOC_HEAD_RE.search(cmd)
+    if not m:
+        return
+    nls = _positions(cmd, "\n")
+    index: dict[str, list[int]] = {}
+    for t in _HEREDOC_LINE_RE.finditer(cmd):
+        index.setdefault(t.group(1), []).append(t.start())
+    lens = sorted({len(k) for k in index if len(k) <= _TAG_PREFIX_MAX}, reverse=True)
+    while m:
+        i = bisect.bisect_left(nls, m.end())
+        if i == len(nls):
+            return  # no newline after this opening, nor after any later one
+        nl, quote, word = nls[i], m.group(1), m.group(2)
+        found = None
+        for k in [len(word)] + ([] if quote else [n for n in lens if n < len(word)]):
+            at = index.get(word[:k], ())
+            j = bisect.bisect_left(at, nl + 1)
+            if j < len(at):
+                found = (k, at[j])
+                break
+        if found is None:
+            m = _HEREDOC_HEAD_RE.search(cmd, m.start() + 1)
+            continue
+        k, line = found
+        e = cmd.find("\n", line)
+        e = len(cmd) if e < 0 else e
+        yield _Found(m.start(), e, (quote, word[:k], cmd[m.start(2) + k + len(quote):nl], cmd[nl + 1:line]))
+        m = _HEREDOC_HEAD_RE.search(cmd, e)
+
+
+def _cut_substs(cmd: str, repl) -> str:
+    """`SUBST_RE.sub(repl, cmd)`: per opening, the first `\\n<tag>…)` closing at or after the body."""
+    m = _SUBST_HEAD_RE.search(cmd)
+    if not m:
+        return cmd
+    index: dict[str, list[tuple[int, int]]] = {}
+    for t in _SUBST_TAIL_RE.finditer(cmd):
+        index.setdefault(t.group(1), []).append(t.span())
+    out, pos = [], 0
+    while m:
+        at = index.get(m.group(2), ())
+        j = bisect.bisect_left(at, (m.end(), -1))
+        if j == len(at):
+            m = _SUBST_HEAD_RE.search(cmd, m.start() + 1)
+            continue
+        p, e = at[j]
+        out.append(cmd[pos:m.start()])
+        out.append(repl(_Found(m.start(), e, (m.group(1), m.group(2), cmd[m.end():p]))))
+        pos = e
+        m = _SUBST_HEAD_RE.search(cmd, e)
+    out.append(cmd[pos:])
+    return "".join(out)
+
+
 def split_heredocs(cmd: str, docs: list | None = None) -> tuple[str, dict[str, str]]:
     """(the command with every top-level heredoc body cut out, {path: body} for each heredoc that writes a file —
     `cat > f <<EOF`, `cat <<EOF > f`, `tee f <<EOF`). Each cut heredoc leaves `<< <mark>` in the command; with
@@ -694,9 +1126,7 @@ def split_heredocs(cmd: str, docs: list | None = None) -> tuple[str, dict[str, s
     reads. A heredoc inside `$(…)` on its own line stays in the command (see `scan` for the `$(cat <<…)` idiom)."""
     writes: dict[str, str] = {}
     out, pos = [], 0
-    for m in HEREDOC_RE.finditer(cmd):
-        if m.start() < pos:
-            continue
+    for m in _heredocs(cmd):
         line_start = cmd.rfind("\n", 0, m.start()) + 1
         before = cmd[line_start:m.start()]
         if "$(" in before:
@@ -744,29 +1174,59 @@ def read_body(path: str, writes: dict[str, str], cwd: str = "") -> str | None:
         return None
 
 
+def body_size(path: str, writes: dict[str, str], cwd: str = "") -> int | None:
+    """The size in bytes of a body file on disk when it is past `BODY_MAX` (what `read_body` refuses to read for
+    its size), else None: a heredoc that writes it, stdin, a missing file or one within the bound."""
+    if not path or path == "-" or path in writes or any(_resolve(p, cwd) == _resolve(path, cwd) for p in writes):
+        return None
+    try:
+        size = os.path.getsize(_resolve(path, cwd))
+    except OSError:
+        return None
+    return size if size > BODY_MAX else None
+
+
+def _too_large(label: str, size: int) -> tuple[str, None]:
+    return (f"{label} ({size} bytes, {TOO_LARGE}: {BODY_MAX} is the most a lint reads)", None)
+
+
 def _is_redir(t: str) -> bool:
     return bool(t) and set(t) <= set("<>&|") and ("<" in t or ">" in t)
 
 
 class Scan:
     """One command read whole: `segments` [(args, separator before, redirections [(op, target)])], `writes` (a
-    heredoc that writes a file), `ok` False when the words do not parse (unbalanced quotes)."""
+    heredoc that writes a file), `ok` False when the words do not parse (unbalanced quotes). `long` is True when the
+    shell words ran past SHELL_MAX, or past what is left of `budget` (`extract`'s one count over every script of a
+    command): they were split by `_fast_tokens`, not shlex. `big` lists each (path, size) it did not read for its
+    size; `cwd` is the directory the segment being read runs in."""
 
-    def __init__(self, cmd: str):
+    def __init__(self, cmd: str, budget: list[int] | None = None):
         self.subs: list[tuple[str, bool]] = []
         self.docs: list[tuple[str, bool]] = []
+        self.big: list[tuple[str, int]] = []
+        self.cwd, self.at = "", 0  # the directory and index of the segment being read (set by `_bash_posts`)
+        self.crowded = False  # past SHELL_MAX and WORDS_MAX: not split, so not read
+        self._gen: tuple[str, int, set[str]] | None = None
 
         def cut(m: re.Match) -> str:
             self.subs.append((m.group(3), bool(m.group(1))))
             return _MARK.format("S", len(self.subs) - 1)
 
-        flat, self.writes = split_heredocs(SUBST_RE.sub(cut, cmd), self.docs)
+        flat, self.writes = split_heredocs(_cut_substs(cmd, cut), self.docs)
         self.writes = {p: self.expand(b) for p, b in self.writes.items()}
         self.flat = join_continuations(flat)
+        if budget is None:
+            self.long = len(self.flat) > SHELL_MAX
+        else:
+            budget[0] -= len(self.flat)
+            self.long = budget[0] < 0
         try:
-            toks, self.ok = _raw_tokens(self.flat), True
+            toks, self.ok = (_fast_tokens(self.flat, WORDS_MAX) if self.long else _raw_tokens(self.flat)), True
         except ValueError:
             toks, self.ok = [], False
+        except _Crowded:
+            toks, self.ok, self.crowded = [], False, True
         self.segments: list[tuple[list[str], str, list[tuple[str, str]]]] = []
         self.full = _segments(toks)  # each segment's words, redirections kept: what the retro reads
         for seg, sep in _segments_sep(toks):
@@ -799,6 +1259,15 @@ class Scan:
         """Each segment's words, redirections kept, with every cut body put back (what the retro reads)."""
         return [[self.expand(t) for t in seg] for seg in self.full]
 
+    def read(self, path: str, cwd: str) -> str | None:
+        """`read_body`, and a file not read for its size goes on `big`."""
+        text = read_body(path, self.writes, cwd)
+        if text is None:
+            size = body_size(path, self.writes, cwd)
+            if size is not None:
+                self.big.append((path, size))
+        return text
+
     def stdin(self, i: int, cwd: str) -> str | None:
         """The text segment `i` reads on stdin: its heredoc, `<<< word`, `< file`, or a `cat`/`echo`/`printf` piped
         into it; None when stdin comes from elsewhere (a program's output, the terminal)."""
@@ -810,7 +1279,7 @@ class Scan:
             if op == "<<<":
                 return self.expand(target) + "\n"
             if op == "<":
-                return read_body(target, self.writes, cwd)
+                return self.read(target, cwd)
         if sep != "|" or i == 0:
             return None
         prev = self.segments[i - 1][0]
@@ -822,7 +1291,7 @@ class Scan:
             files = [t for t in rest if not t.startswith("-") or t == "-"]
             if not files or files == ["-"]:
                 return self.stdin(i - 1, cwd)
-            parts = [read_body(f, self.writes, cwd) for f in files]
+            parts = [self.read(f, cwd) for f in files]
             return None if any(p is None for p in parts) else "".join(parts)
         if word == "echo":
             while rest and re.fullmatch(r"-[neE]+", rest[0]):
@@ -833,9 +1302,12 @@ class Scan:
         return None
 
     def generated(self, upto: int, cwd: str) -> set[str]:
-        """The paths segments before `upto` write (`>`, `>>`, `tee`, a `cp`/`mv` target), resolved."""
-        out: set[str] = set()
-        for args, _, redirs in self.segments[:upto]:
+        """The paths segments before `upto` write (`>`, `>>`, `tee`, a `cp`/`mv` target), resolved. Kept between
+        calls with the same `cwd`, so each segment is read once however many posts ask (the set is not a copy)."""
+        start, out = (self._gen[1], self._gen[2]) if self._gen and self._gen[0] == cwd and self._gen[1] <= upto \
+            else (0, set())
+        self._gen = (cwd, upto, out)
+        for args, _, redirs in self.segments[start:upto]:
             for op, target in redirs:
                 if ">" in op and target and not target.isdigit():
                     out.add(_resolve(self.expand(target), cwd))
@@ -911,7 +1383,10 @@ def extract(tool_name: str, tool_input: dict, cwd: str = "") -> dict | None:
     cmd = tool_input.get("command")
     if not isinstance(cmd, str) or not cmd.strip():
         return None
-    return _merge(_bash_posts(cmd, cwd, 0))
+    if len(cmd) > BODY_MAX:  # not read: a post candidate is denied for its size (BODY_MAX)
+        return (_post("comment", "a post command", [_too_large("command", len(cmd.encode("utf-8", "replace")))])
+                if post_candidate(join_continuations(cmd)) else None)
+    return _merge(_bash_posts(cmd, cwd, 0, [SHELL_MAX, POSTS_MAX]))
 
 
 def _merge(posts: list[dict]) -> dict | None:
@@ -929,40 +1404,59 @@ def _unparsed(why: str) -> dict:
     return _post("comment", "a post command", [(f"command ({why})", None)])
 
 
-def _bash_posts(cmd: str, cwd: str, depth: int) -> list[dict]:
-    candidate = bool(POST_CANDIDATE_RE.search(join_continuations(cmd)))
+def _too_many_posts() -> dict:
+    return _post("comment", "a post command", [(
+        f"command (more than {POSTS_MAX} posts past SHELL_MAX: the rest {TOO_MANY})", None)])
+
+
+def _bash_posts(cmd: str, cwd: str, depth: int, budget: list[int] | None = None) -> list[dict]:
+    """The posts in one command or script. `budget` is [the shell words left of SHELL_MAX, the posts left of
+    POSTS_MAX], one count over the whole command: past the first, words are split by `_fast_tokens`; there each
+    post counts against the second, and past it the rest of the command is not read and denies."""
+    budget = budget if budget is not None else [SHELL_MAX, POSTS_MAX]
+    candidate = post_candidate(join_continuations(cmd))
     if depth > 3:
         return [_unparsed("nested too deep")] if candidate else []
-    sc = Scan(cmd)
+    sc = Scan(cmd, budget)
+    if sc.crowded:
+        return [_post("comment", "a post command", [(
+            f"command (more than {WORDS_MAX} words past SHELL_MAX: {TOO_MANY})", None)])] if candidate else []
     if not sc.ok:
         return [_unparsed("its quotes do not parse")] if candidate else []
     posts: list[dict] = []
     for i, (args, _, _) in enumerate(sc.segments):
+        if sc.long and budget[1] < 0:  # a nested script went past POSTS_MAX
+            return posts + [_too_many_posts()]
         if args[0] == "cd" and len(args) > 1:  # later segments of this command run there
             cwd = _resolve(sc.expand(args[1]), cwd)
             continue
+        sc.cwd, sc.at = cwd, i
         at = _command_at(args)
         if at is not None and os.path.basename(args[at]) in SHELLS and at + 1 < len(args):
             c = next((k for k in range(at + 1, len(args)) if re.fullmatch(r"-[a-z]*c[a-z]*", args[k])), None)
             if c is not None and c + 1 < len(args):  # `bash -c '…'`: the string is a command of its own
-                posts += _bash_posts(sc.expand(args[c + 1]), cwd, depth + 1)
+                posts += _bash_posts(sc.expand(args[c + 1]), cwd, depth + 1, budget)
                 continue
         if at is not None and args[at] == "eval":
-            posts += _bash_posts(" ".join(sc.expand(t) for t in args[at + 1:]), cwd, depth + 1)
+            posts += _bash_posts(" ".join(sc.expand(t) for t in args[at + 1:]), cwd, depth + 1, budget)
             continue
         p = _bash_post(sc, i, cwd)
         if p:
             posts.append(p)
+            if sc.long:
+                budget[1] -= 1
+                if budget[1] < 0:  # this was post POSTS_MAX + 1: up to POSTS_MAX posts are read
+                    return posts[:-1] + [_too_many_posts()]
         if at is not None and os.path.basename(args[at]) in SHELLS and all(t.startswith("-") for t in args[at + 1:]):
             text = sc.stdin(i, cwd)  # `bash <<'EOF' … EOF`, `echo '…' | sh`: the script is the stdin
-            if text and POST_CANDIDATE_RE.search(text):
-                posts += _bash_posts(text, cwd, depth + 1)
+            if text and post_candidate(text):
+                posts += _bash_posts(text, cwd, depth + 1, budget)
                 continue
         for t in args:  # `"$(gh pr create …)"`, `` `git commit …` ``: a post inside a quoted command substitution
             live = re.sub(r"\\[`$]", "", t)  # `\`` and `\$` are literal, and so is a single-quoted word
-            if ("$(" in live or "`" in live) and f"'{t}'" not in sc.flat and POST_CANDIDATE_RE.search(live):
+            if ("$(" in live or "`" in live) and post_candidate(live) and f"'{t}'" not in sc.flat:
                 inner = re.findall(r"\$\((.*)\)|`([^`]*)`", live, re.S)
-                posts += [q for a, b in inner for q in _bash_posts(a or b, cwd, depth + 1)]  # each level: the rule below
+                posts += [q for a, b in inner for q in _bash_posts(a or b, cwd, depth + 1, budget)]  # each level: the rule below
     if candidate and not posts and _unexplained(sc):
         return [_unparsed("a post form the parser did not place")]
     return posts
@@ -990,20 +1484,39 @@ def _unexplained(sc: Scan) -> bool:
                 words[at] = "_"
             elif word in TEXT_COMMANDS:
                 words[at + 1:] = []
-        rest.append(" ".join("_" if POST_CANDIDATE_RE.search(w) else w for w in words))
-    return bool(POST_CANDIDATE_RE.search("\n".join(rest)))
+        rest.append(" ".join("_" if post_candidate(w) else w for w in words))
+    return post_candidate("\n".join(rest))
+
+
+# `$(cat f)` inside a value: the file it reads, as typed (no quote, `$`, backtick or operator in the path)
+_CAT_SUBST_RE = re.compile(r"\$\(\s*cat\s+([^\s()$`'\";&|<>]+)\s*\)")
 
 
 def _value(sc: Scan, label: str, v: str) -> list[tuple[str, str | None]]:
     """The text a flag's value stands for, and a "not checked" entry beside it when it holds a shell expansion: the
-    literal text is still linted (a token typed beside `$X` still leaves)."""
+    literal text is still linted (a token typed beside `$X` still leaves). A `$(cat f)` in it adds the file's text
+    (from the directory the segment runs in), so a leak in the file is denied as in a body file; as in
+    `_body_file`, a file an earlier segment of this command writes is not read from disk (the copy is stale), unless
+    a heredoc of this command gives its text."""
     text = _unheredoc(sc.expand(v))
     bare = MARK_RE.sub("", v)
     # in double quotes the shell drops the `\` of `\$` and `` \` ``; shlex keeps it
     if f"'{bare}'" not in sc.flat and not MARK_RE.search(v):
         text = re.sub(r"\\([$`])", r"\1", text)
     if sc.dynamic(v):
-        return [(label, text), (f"{label} (holds an unexpanded `$…` or backtick)", None)]
+        out: list[tuple[str, str | None]] = [(label, text), (f"{label} (holds an unexpanded `$…` or backtick)", None)]
+        for path in dict.fromkeys(_CAT_SUBST_RE.findall(bare)):
+            in_writes = path in sc.writes or any(_resolve(p, sc.cwd) == _resolve(path, sc.cwd) for p in sc.writes)
+            if not in_writes and _resolve(path, sc.cwd) in sc.generated(sc.at, sc.cwd):
+                out.append((f"{label} (the file `$(cat {path})` reads: a file this command writes first)", None))
+                continue
+            body = read_body(path, sc.writes, sc.cwd)
+            size = None if body is not None else body_size(path, sc.writes, sc.cwd)
+            if body is not None:
+                out.append((f"{label} (the file `$(cat {path})` reads)", body))
+            elif size is not None:
+                out.append(_too_large(f"{label} (the file `$(cat {path})` reads)", size))
+        return out
     return [(label, text)]
 
 
@@ -1013,13 +1526,16 @@ def _body_file(sc: Scan, i: int, label: str, path: str, cwd: str) -> list[tuple[
     path = sc.expand(path)
     if path in ("-", "/dev/stdin"):
         text = sc.stdin(i, cwd)
+        if text is None and sc.big:
+            return [_too_large(f"{label} (stdin from {p})", n) for p, n in sc.big]
         return [(label, text)] if text is not None else [(f"{label} (stdin from another program)", None)]
     in_writes = path in sc.writes or any(_resolve(p, cwd) == _resolve(path, cwd) for p in sc.writes)
     if not in_writes and _resolve(path, cwd) in sc.generated(i, cwd):
         return [(f"{label} (a file this command writes first)", None)]
     text = read_body(path, sc.writes, cwd)
     if text is None:
-        return [(f"{label} (a missing or unreadable file)", None)]
+        size = body_size(path, sc.writes, cwd)
+        return [_too_large(label, size) if size is not None else (f"{label} (a missing or unreadable file)", None)]
     if in_writes and any(sc.docs[k][0] == text and not sc.docs[k][1] and EXPAND_RE.search(text)
                          for k in range(len(sc.docs))):
         return [(label, text), (f"{label} (holds an unexpanded `$…` or backtick)", None)]
@@ -1167,6 +1683,12 @@ def check_post(post: dict, tracker=None, chat_send: str | None = None) -> dict:
                             "user sends it — set `outbound.chat_send` to `allow` in the env store to let sends through")
     lint_surface = {"commit": "comment"}.get(post["surface"], post["surface"])
     for label, text in post["texts"]:
+        if text is not None and len(text) > BODY_MAX:
+            label, text = _too_large(label, len(text.encode("utf-8", "replace")))
+        if text is None and (TOO_LARGE in label or TOO_MANY in label):
+            deny.append(f"too-large: the {label} of `{what}` was not read, so nothing in it was checked — post a "
+                        "shorter text, or split the command")
+            continue
         if text is None:
             unchecked.append(label)
             warn.append(f"not checked: the {label} of `{what}` could not be read, so it was not linted — lint "
@@ -1175,7 +1697,8 @@ def check_post(post: dict, tracker=None, chat_send: str | None = None) -> dict:
         for h in lint_text(text, lint_surface, tracker if post["surface"] != "commit" else None):
             if post["surface"] == "commit" and h["rule"] not in DENY_RULES:
                 continue
-            line = f"{h['rule']} in the {label} line {h['line']}: {h['match']}"
+            line = (f"skipped in the {label}: {h['match']}" if h["rule"] == "skipped"
+                    else f"{h['rule']} in the {label} line {h['line']}: {h['match']}")
             (deny if h["rule"] in DENY_RULES else warn).append(line)
     if post.get("footer"):
         bodies = [t for lab, t in post["texts"] if lab.endswith("body") and "merge" not in lab and t is not None]
