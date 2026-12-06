@@ -205,5 +205,28 @@ class CommonWordKinds(unittest.TestCase):
         self.assertEqual(leak_shapes.common_word_kinds({}), set())
 
 
+class SlackReviewVenueKind(unittest.TestCase):
+    """The shipped slack manifest flags `slack.review-venue` as a common-word kind (#912): its value is a channel
+    name that may be an ordinary word a kit file also uses; the `slack.channel` id stays scanned."""
+
+    def common(self):
+        import kb
+        return leak_shapes.common_word_kinds(kb.load_manifests())
+
+    def test_ordinary_word_review_venue_gives_no_hit(self):
+        word = "plat" + "form"   # an ordinary word the kit text also contains
+        facts = {"slack": {"review-venue": {"owner/repo": {"value": word}}}}
+        pats, errors = leak_shapes.configured_values({}, facts, common=self.common())
+        self.assertEqual(errors, [])
+        self.assertEqual(leak_shapes.scan("the " + word + " team reviews", pats), [])
+
+    def test_channel_id_is_still_a_hit(self):
+        facts = {"slack": {"channel": {"eng": {"value": CH1}}}}
+        pats, errors = leak_shapes.configured_values({}, facts, common=self.common())
+        self.assertEqual(errors, [])
+        hits = leak_shapes.scan("posted to " + CH1 + " earlier", pats)
+        self.assertTrue(any(h == CH1 for _n, _w, h in hits))
+
+
 if __name__ == "__main__":
     unittest.main()
