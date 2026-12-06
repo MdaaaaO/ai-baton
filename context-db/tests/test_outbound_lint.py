@@ -723,23 +723,26 @@ class LinearInTheText(unittest.TestCase):
                "@", "#", "\t", " "]
     SMALL, LARGE = 65536, 204800
     # A linear shape grows about 3.1 times from 64 KB to 200 KB, a quadratic one about 9.8 times: the bound sits
-    # between. A busy runner stretches one timing, not the growth of the best of several, so a shape over the bound
-    # is timed again (twice at most, keeping each size's best) before it counts.
+    # between. A busy runner can stretch one timing, and a burst of load can hit one size and not the other, so the
+    # two sizes are timed in turn (small, large, small, large, ...) and a shape is judged by its lowest growth: the
+    # ratio of any one round, or of the per-size bests over the rounds so far. A round is added (six at most) only
+    # while that lowest growth is over the bound; a quadratic shape stays near 9.8 in every round and fails.
     GROWTH_BOUND = 6
     GROWTH_SRC = (
-        "def growth(fn, small, large, bound, floor=0.002, tries=3):\n"
+        "def growth(fn, small, large, bound, floor=0.002, rounds=6):\n"
         "    def t(x):\n"
         "        s = time.perf_counter(); fn(x); return time.perf_counter() - s\n"
-        "    a, b = t(small), t(large)\n"
-        "    for _ in range(tries - 1):\n"
-        "        if b / max(a, floor) < bound:\n"
+        "    a, b, best = [], [], float('inf')\n"
+        "    for _ in range(rounds):\n"
+        "        a.append(t(small)); b.append(t(large))\n"
+        "        best = min(best, b[-1] / max(a[-1], floor), min(b) / max(min(a), floor))\n"
+        "        if best < bound:\n"
         "            break\n"
-        "        a, b = min(a, t(small)), min(b, t(large))\n"
-        "    return b / max(a, floor)\n")  # the floor only keeps a timer tick from inflating the ratio
+        "    return best\n")  # the floor only keeps a timer tick from inflating the ratio
 
     def test_dw1_a_quadratic_shape_fails_the_growth_check(self):
         """The check itself, with the real bound, floor and retry: a made-up function whose cost grows with the
-        square of the text is over the bound, a linear one under it."""
+        square of the text is over the bound in every round (up to the six the check takes), a linear one under it."""
         ns = {"time": time}
         exec(self.GROWTH_SRC, ns)
         small, large = "x" * 600, "x" * 1860  # the same 3.1 times as 64 KB to 200 KB, at a cost that stays small
