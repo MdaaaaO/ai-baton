@@ -161,6 +161,7 @@ class FreshBundle(unittest.TestCase):
         self.assertTrue((out / "bundle.json").exists())
         for c in self.h.counters.glob("*"):
             c.unlink()   # the blob fetch of the first run must not count as the second run's
+        (self.h.tmp / "bin" / "sleep").unlink()   # this test needs the stub gh's real 30 s sleep, to stop it mid-build
         env = self.fetch_env([row("a.py")], {"STUB_PR_JSON": moved_head(), "STUB_SLEEP": "30"})
         proc = subprocess.Popen(["bash", str(base_tests.FETCH), base_tests.REPO, base_tests.PR, "--out", str(out)], env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
