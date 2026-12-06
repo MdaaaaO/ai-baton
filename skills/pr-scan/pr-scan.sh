@@ -106,9 +106,8 @@ dead_key(){ # <key> <default> <max> -> the value, or exit 2
 }
 AUTOC_DEAD=$(dead_key dead_runner_ticks 3 100) || exit 2
 AUTOC_DEADMIN=$(dead_key dead_runner_minutes 60 10080) || exit 2
-# the clock: PR_SCAN_NOW (whole epoch seconds) stands in for `date` so a test needs no sleep; anything else is a usage error
-NOW_EPOCH=${PR_SCAN_NOW:-$(date -u +%s)}
-[[ $NOW_EPOCH =~ ^[0-9]{1,12}$ ]] || { echo "pr-scan: PR_SCAN_NOW must be whole epoch seconds, got '$NOW_EPOCH'" >&2; exit 2; }
+# the clock: `--now EPOCH` (whole seconds, for tests: no sleep) stands in for `date`; anything else is a usage error
+NOW_EPOCH=""
 TRIVIAL=$(dirname "$0")/../pr-review/scripts/trivial-check.py
 ROW_STATE=$(dirname "$0")/row-state.py
 eval "$(python3 "$KIT/context-db/bin/kit_profile.py" gh-env)"  # github.sandbox_token_prefix, if any
@@ -117,12 +116,15 @@ while IFS= read -r _repo; do REPOS+=("$_repo"); done < <(jq -r '.sweep_repos[]' 
 MARK_ONLY=0; NO_CACHE=0; QUIET=0; MARK_RUN=""; REPO_OVERRIDE=(); BRIEF=0; MARK=0; PR_KEYS=()
 while [ $# -gt 0 ]; do case $1 in
   --days) DAYS=$2; shift 2;; --limit) CAP=$2; shift 2;; --repo) REPO_OVERRIDE+=("$2"); shift 2;;
+  --now) [ $# -ge 2 ] || { echo "pr-scan: --now needs a value (epoch seconds)" >&2; exit 2; }; NOW_EPOCH=$2; shift 2;;
   --mark-only) MARK_ONLY=1; shift;; --run) MARK_RUN=$2; shift 2;; --quiet) QUIET=1; shift;; --no-cache) NO_CACHE=1; shift;;
   --brief) BRIEF=1; QUIET=1; shift;; --mark) MARK=1; shift;;
   --pr) [ $# -ge 2 ] || { echo "pr-scan: --pr needs a value (owner/name#n)" >&2; exit 2; }
     [[ $2 =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*#[1-9][0-9]{0,8}$ ]] || { echo "pr-scan: --pr needs owner/name#n, got '$2'" >&2; exit 2; }
     PR_KEYS+=("$2"); shift 2;;
-  *) echo "usage: pr-scan.sh [--days N] [--limit N] [--repo o/r]... [--pr o/r#n]... [--quiet] [--no-cache] [--brief [--mark]] | pr-scan.sh --mark-only --run <dir>" >&2; exit 2;; esac; done
+  *) echo "usage: pr-scan.sh [--days N] [--limit N] [--repo o/r]... [--pr o/r#n]... [--quiet] [--no-cache] [--now EPOCH] [--brief [--mark]] | pr-scan.sh --mark-only --run <dir>" >&2; exit 2;; esac; done
+[ -n "$NOW_EPOCH" ] || NOW_EPOCH=$(date -u +%s)
+[[ $NOW_EPOCH =~ ^[0-9]{1,12}$ ]] || { echo "pr-scan: --now must be whole epoch seconds, got '$NOW_EPOCH'" >&2; exit 2; }
 [ ${#REPO_OVERRIDE[@]} -gt 0 ] && REPOS=("${REPO_OVERRIDE[@]}")
 [ "$MARK" = 1 ] && [ "$BRIEF" = 0 ] && { echo "pr-scan: --mark only goes with --brief (it marks the rows the brief printed)" >&2; exit 2; }
 [ "${#PR_KEYS[@]}" -gt 0 ] && [ "$MARK_ONLY" = 1 ] && { echo "pr-scan: --pr narrows a sweep; --mark-only never sweeps — pick one" >&2; exit 2; }

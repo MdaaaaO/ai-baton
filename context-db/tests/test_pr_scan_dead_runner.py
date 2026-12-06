@@ -2,7 +2,7 @@
 
 `--mark` appends one `handed` ledger row per printed C-eligible row. A row is DEAD when `dead_runner_ticks` of them stand on
 its head since the head's last real status AND the first is `dead_runner_minutes` old by its `ts`. The clock is the
-`PR_SCAN_NOW` epoch, so no test sleeps. The tests drive the real pr-scan.sh (and the monitor) over a stub `gh`. Stdlib unittest."""
+`--now EPOCH` flag, so no test sleeps. The tests drive the real pr-scan.sh (and the monitor) over a stub `gh`. Stdlib unittest."""
 from __future__ import annotations
 import calendar
 import json
@@ -35,6 +35,11 @@ class DeadRunner(ScanHarness, unittest.TestCase):
         for n, a, _, h in prs:
             kw[f"STUB_PR_{n}_JSON"] = json.dumps(pr_json(n, a, h)); kw[f"STUB_REVIEWS_{n}_JSON"] = "[]"
         return self.env(**kw)
+
+    def run_scan(self, env, *args):
+        """The clock goes in as `--now` (the test's own epoch), never a sleep."""
+        extra = ["--now", env["PR_SCAN_NOW"]] if "PR_SCAN_NOW" in env and "--mark-only" not in args else []
+        return super().run_scan(env, *extra, *args)
 
     def brief(self, env):
         """One `--brief --mark` tick, the way the loop runs it."""
@@ -172,7 +177,7 @@ class DeadRunner(ScanHarness, unittest.TestCase):
         self.brief(self.env_for(OLD, now=T0 + 3 * MIN))
         env = self.env_for(OLD, now=self.late())
         env["PR_REVIEW_HOME"] = str(self.state_dir)
-        r = subprocess.run(["bash", str(MONITOR), "--once", "--every", "60"], env=env, capture_output=True, text=True, timeout=90)
+        r = subprocess.run(["bash", str(MONITOR), "--once", "--every", "60", "--now", env["PR_SCAN_NOW"]], env=env, capture_output=True, text=True, timeout=90)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertRegex(r.stdout, r"^PR QUEUE: 0 new · pending_auto=0 · runner_died=1 · errors=0 ")
         self.assertEqual(self.count("runner_dead"), 1)
@@ -206,7 +211,7 @@ class DeadRunner(ScanHarness, unittest.TestCase):
         self.cfg()
         r = self.run_scan(self.env_for(OLD, now="yesterday"))
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        self.assertIn("PR_SCAN_NOW", r.stderr)
+        self.assertIn("--now", r.stderr)
 
 
 if __name__ == "__main__":
