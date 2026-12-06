@@ -2,11 +2,11 @@
 name: pr-review
 description: "Reviews another's PR as the user: snapshot, trap KB, Opus pass, walks findings, posts one review, replies in threads, writes notes back to the KB and self-assessment; a trivial PR auto-approves via Sonnet. Use when reviewing a PR pr-scan surfaces or the user names; the user's own only on their explicit ask."
 metadata:
-  version: "78"
-  updated: "2026-12-05"
+  version: "79"
+  updated: "2026-12-06"
   reviewed: "2026-11-04"
   facts: "systems.jira,systems.datalake,systems.slack,tracker.mcp_tools.search,datalake.mcp_tools.probe"
-argument-hint: "<owner/repo> <pr> [--deep] [--post] [--dive-all] [--local]"
+argument-hint: "<owner/repo> <pr> [--deep] [--post] [--dive-all] [--local] [--self]"
 ---
 
 # pr-review — review a PR, post it as the user, grow the repo KB
@@ -86,6 +86,13 @@ never an archive move; what it could not write it prints (exit 12), and those ar
    `Write`/`Edit` of a `.context/` doc is denied.
 4. A fast follow that needs a ticket → offer `ticket-open` (the backlog convention `environment.md` § Rules names, if any);
    never assign it. **Re-review watch** (`pr-scan-monitor.sh --pr`): after a COMMENT or REQUEST_CHANGES with a posted finding, offer it once; `reference/walk.md` § 5c holds the rest.
+
+## `--self` — review your own PR and fix the findings *(main session)*
+The PR must be the user's own (`gh pr view` author = the review login); otherwise stop with one line. Steps 0-4 run unchanged.
+Step 5 becomes a fix list: one `AskUserQuestion` per 4 findings, **Fix** · **Deep dive** · **Skip**; a Fix is applied to the
+working tree only: no commit, no push. The session never calls `submit-review.sh` or `reply-threads.sh` and posts nothing
+(steps 6-7 do not run). Step 8's flush runs as above, minus the `kb_flush` row. The run ends with one ledger row,
+`{"status":"self_reviewed","repo","pr","head","fixed","skipped"}`, through `scripts/ledger-append.sh`; `pr-scan.sh` reads it as no decision on the head.
 
 ## Auto-approve path for trivial PRs *(`auto-runner` + main session)*
 Docs-only PRs and dependency patch bumps that pass `scripts/trivial-check.py` skip steps 3–5 (`pr-scan` flags them `A`). The

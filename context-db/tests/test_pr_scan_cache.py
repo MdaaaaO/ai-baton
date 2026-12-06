@@ -269,6 +269,17 @@ class EnrichmentCache(unittest.TestCase):
                 self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
                 self.assertGreaterEqual(len(self.api_calls()), 3, self.api_calls())
 
+    def test_a_self_reviewed_ledger_row_does_not_stop_the_sweep(self):
+        # #870: `/pr-review --self` ends with one `self_reviewed` row, written through ledger-append.sh
+        row = json.dumps({"status": "self_reviewed", "repo": REPO, "pr": PR_NUM, "head": HEAD,
+                          "ts": "2026-01-03T00:00:00Z", "fixed": 2, "skipped": 1})
+        ap = subprocess.run(["bash", str(KIT / "skills" / "pr-review" / "scripts" / "ledger-append.sh"),
+                             str(self.state_dir / "ledger.jsonl")], input=row + "\n", capture_output=True, text=True, timeout=60)
+        self.assertEqual(ap.returncode, 0, ap.stderr)
+        r = self.run_scan()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.row()["pr"], PR_NUM)
+
     def test_a_row_we_reviewed_or_with_our_open_thread_rereads_its_threads(self):
         reviewed = [{"user": {"login": ME}, "state": "COMMENTED", "body": "", "commit_id": HEAD, "id": 1}]
         self.assertEqual(self.run_scan(T1, False, STUB_REVIEWS_JSON=json.dumps(reviewed),
