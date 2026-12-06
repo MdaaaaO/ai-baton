@@ -1010,6 +1010,15 @@ class Sessions(unittest.TestCase):
         (d / "kit-y.md").write_text("", encoding="utf-8")   # no prs.tsv at all
         self.assertEqual([p["number"] for p in mission.session_open_prs(d / "kit-y.md", prose)], [40])
 
+    def test_a_claim_on_a_pr_the_session_owns_is_listed_once(self):
+        d = Path(tempfile.mkdtemp(prefix="kit-mission-dup-"))
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / "kit-x").mkdir()
+        (d / "kit-x" / "prs.tsv").write_text("repo\tpr\thead7\tstate\tticket\trole\nacme/widgets\t12\tabc1234\tpr\t686\t\n"
+                                             "Acme/Widgets\t12\t\tclaimed\t\treview\nacme/widgets\t13\t\tclaimed\t\twatch\n", encoding="utf-8")
+        got = mission.session_open_prs(d / "kit-x.md", "")
+        self.assertEqual([(e["number"], e.get("claim")) for e in got], [(12, None), (13, "watch")])
+
     def test_a_session_with_prs_tsv_lists_those_prs_in_the_built_data(self):
         tmp = Path(tempfile.mkdtemp(prefix="kit-mission-tsvb-"))
         self.addCleanup(shutil.rmtree, tmp, True)

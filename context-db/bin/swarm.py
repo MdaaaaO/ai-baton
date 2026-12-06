@@ -52,7 +52,8 @@ Every subcommand takes the epic key first:
             a sweep that raises does so always. --session-id names the orchestrator's session; without it this session counts only if its registry
             row says `role: orchestrator` on this epic
   render    prints the `## Swarm` section and writes `sessions/<name>/prs.tsv` (repo, pr, head7, state, ticket; the state
-            is the row's status; the header line alone means no open PR)
+            is the row's status; the five-column header alone means no open PR). It keeps the claim rows the file already
+            holds (a `role` column: author, review, watch; six columns then), except one on a PR the ledger lists too
   resume    compares the ledger with `git ls-remote` and `gh pr list`, prints the difference and what to do with a lost
             worker (drive-to-merge, respawn-in-place, reassign, record-merge, update, ask), writes nothing without --apply. It never
             writes a pass or a READY head, so a restored row still needs its READY and its verifier (--json)
@@ -731,25 +732,38 @@ def render_table(led: dict) -> str:
 
 
 def claim_rows(existing: str) -> list[str]:
-    """The review-claim rows (`role` column `review` or `watch`, written by `session.py register --claim`) of an existing
-    `prs.tsv`: another author's PRs this session claimed, which the ledger does not know and a render must not end."""
+    """The claim rows (any non-empty `role` column: `author`, `review` or `watch`, written by `session.py register --claim`)
+    of an existing `prs.tsv`: PRs this session claimed, which a render must not end."""
     out = []
     for ln in existing.split("\n"):
         c = ln.rstrip("\r").split("\t")
-        if len(c) >= 6 and c[0] != "repo" and c[1].strip().isdigit() and c[5].strip() in ("review", "watch"):
+        if len(c) >= 6 and c[0] != "repo" and c[1].strip().isdigit() and c[5].strip():
             out.append("\t".join(c[:6]))
     return out
 
 
+def same_pr(a_repo: str, a_pr: str, b_repo: str, b_pr: str) -> bool:
+    """One PR: the same number and the same repository, compared lower-cased; a bare repository name matches the name part."""
+    a, b = a_repo.strip().lower(), b_repo.strip().lower()
+    if a_pr.strip() != b_pr.strip():
+        return False
+    if "/" in a and "/" in b:
+        return a == b
+    return a.rsplit("/", 1)[-1] == b.rsplit("/", 1)[-1]
+
+
 def prs_tsv(led: dict, existing: str = "") -> str:
     """The machine-readable open-PR table a successor reads (docs/swarm.md § The swarm tick, step 10). `existing` is the
-    file's text before this render: its review-claim rows are kept, and the file then has the six-column header."""
-    claims = claim_rows(existing)
-    out = [PRS_HEADER + ("\trole" if claims else "")]
+    file's text before this render: its claim rows are kept after the ledger rows, and the file then has the six-column
+    header. A claim row on a PR the ledger lists too is dropped: the ledger row wins, so no PR is listed twice."""
+    rows = []
     for t, r in led["tickets"].items():
         if pr_open(r):
-            out.append("\t".join((r["repo"] or led["repo"] or "", str(r["pr"]), (r["head"] or "")[:7], r["status"], t))
-                       + ("\t" if claims else ""))
+            rows.append(((r["repo"] or led["repo"] or ""), str(r["pr"]), (r["head"] or "")[:7], r["status"], t))
+    claims = [c for c in claim_rows(existing)
+              if not any(same_pr(c.split("\t")[0], c.split("\t")[1], x[0], x[1]) for x in rows)]
+    out = [PRS_HEADER + ("\trole" if claims else "")]
+    out += ["\t".join(x) + ("\t" if claims else "") for x in rows]
     return "\n".join(out + claims) + "\n"
 
 

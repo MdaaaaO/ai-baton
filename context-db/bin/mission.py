@@ -316,7 +316,8 @@ def prs_tsv_entries(path: Path) -> list[dict] | None:
             continue
         text = f"{repo}#{num}" + "".join(f" {x}" for x in c[2:] if x.strip())
         out.append({"repo": repo, "number": num, "url": pr_url(repo, num), "text": text})
-    return out
+    own = {(e["repo"].lower(), e["number"]) for e in out if "claim" not in e}
+    return [e for e in out if "claim" not in e or (e["repo"].lower(), e["number"]) not in own]  # a PR listed once: the own row wins
 
 
 def render_wrote_header_only(path: Path) -> bool:
