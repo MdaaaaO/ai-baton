@@ -13,11 +13,12 @@ turn broke that, and is the `Stop` hook:
 
 A flagged turn is blocked ONCE: Claude Code keeps the session going and hands the model the `reason`, one line
 that names the breach, so the model moves the ask into a carousel in the same turn. The stop after that block
-comes with `stop_hook_active` set, and the hook never blocks it, so it cannot loop. It fails open: a payload
-without `transcript_path` or a boolean `stop_hook_active` (an unknown harness), a transcript it cannot read or any
-other error blocks nothing — it prints nothing on stdout, one line on stderr and exits 1, which the hook
-command's `hooks/log-fail.sh` turns into one hooks.log line (never exit 2: on `Stop` that blocks). It is also
-silent when
+comes with `stop_hook_active` set, and the hook never blocks it, so it cannot loop; nor does it block a turn whose
+transcript already holds its block reason (a second guard, for a harness that sends the flag false after a block).
+It fails open: a payload without `transcript_path` or a boolean `stop_hook_active` (an unknown harness), a
+transcript it cannot read or any other error blocks nothing — it prints nothing on stdout, one line on stderr and
+exits 1, which the hook command's `hooks/log-fail.sh` turns into one hooks.log line (never exit 2: on `Stop` that
+blocks). It is also silent when
 
   - the turn called `AskUserQuestion` (the carousel was used),
   - the reply ends with a numbered `Decisions` block (no prose line after it) (the headless form, `docs/carousel.md` § No tool), or
@@ -38,6 +39,7 @@ import sys
 
 
 CAROUSEL_TOOL = "AskUserQuestion"
+BLOCK_MARK = "carousel check: this reply ends on a prose ask"  # the head of this hook's block reason
 TAIL_BYTES = 4_000_000  # the hook reads only the end of a transcript: the last turn is always near it
 LINES_OFFER, LINES_LIST = 3, 15
 
@@ -122,19 +124,35 @@ def is_user_turn(rec: dict) -> bool:
     return any(b.get("type") != "tool_result" for b in _blocks(rec))
 
 
+def holds_block(rec: dict) -> bool:
+    """A record the harness wrote for this hook's block (the reason it handed the model), in whatever form it saved
+    it: a user message's text, a record's own `content` or an attachment. Assistant text and tool results never
+    count, so a reply or a file read that quotes the reason does not."""
+    if rec.get("type") == "assistant":
+        return False
+    parts = [b.get("text") for b in _blocks(rec) if b.get("type") == "text"]
+    parts.append(rec.get("content") if isinstance(rec.get("content"), str) else "")
+    if isinstance(rec.get("attachment"), dict):
+        parts.append(json.dumps(rec["attachment"], ensure_ascii=False))
+    return any(isinstance(p, str) and BLOCK_MARK in p for p in parts)
+
+
 def turns(recs):
     """Walk a transcript's records; yield one dict per turn: `carousel` (calls of AskUserQuestion), `final` (the text
-    of the reply the turn ended on, '' when it ended on a tool call or no text) and `after_compact` (the turn began
-    after a compaction boundary)."""
+    of the reply the turn ended on, '' when it ended on a tool call or no text), `after_compact` (the turn began
+    after a compaction boundary) and `blocked` (the turn already holds this hook's block reason; that record never
+    starts a turn of its own)."""
     cur = None
     compacted = False
     for rec in recs:
         if rec.get("type") == "system" and rec.get("subtype") == "compact_boundary":
             compacted = True
+        elif cur is not None and holds_block(rec):
+            cur["blocked"] = True
         elif is_user_turn(rec):
             if cur is not None:
                 yield cur
-            cur = {"carousel": 0, "final": "", "after_compact": compacted}
+            cur = {"carousel": 0, "final": "", "after_compact": compacted, "blocked": False}
         elif rec.get("type") == "assistant" and cur is not None and not rec.get("isSidechain"):
             for b in _blocks(rec):
                 if b.get("type") == "tool_use":
@@ -181,13 +199,15 @@ def warn(payload: dict) -> str:
     last = None
     for last in turns(_tail_records(path)):
         pass
-    if last is None or last["carousel"]:
+    # the turn already took this hook's block: a second guard beside stop_hook_active, for a harness that sends
+    # false after a block
+    if last is None or last["carousel"] or last["blocked"]:
         return ""
     text = payload.get("last_assistant_message")
     k = kind(text if isinstance(text, str) and text.strip() else last["final"])
     if not k:
         return ""
-    return (f"carousel check: this reply ends on a prose ask ({k}) and the turn made no {CAROUSEL_TOOL} call. "
+    return (f"{BLOCK_MARK} ({k}) and the turn made no {CAROUSEL_TOOL} call. "
             f"Put the open decision in one {CAROUSEL_TOOL} carousel now (a numbered Decisions block where the tool "
             "is missing), or end without the ask when nothing is open (WORKSPACE.md, Rules, Communication).")
 

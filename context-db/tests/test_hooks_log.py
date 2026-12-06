@@ -3,15 +3,17 @@
 Each command is run the way Claude Code runs it (`sh -c`, the payload on stdin) against a fake `$CLAUDE_PLUGIN_ROOT`
 whose engine scripts all raise: the command still exits 0 with nothing on stdout, and the session's hooks.log gains
 one line naming the command and its exit code, never the payload. `hooks/log-fail.sh`, the wrapper the commands share,
-is also checked on its own: a passing run writes nothing and passes stdin and stdout through, a symlinked log or one
-at its size cap takes no line, and a run with no scratch dir writes nowhere. The first SessionStart command keeps its
-own log (the whole stderr of its three calls, test_hooks_session_start.py); here it is only checked to leave a trace.
+is also checked on its own: a passing run writes nothing and passes stdin and stdout through, `--rc` hands the exit
+code back, `--keep-stderr` keeps a passing run's notes, a symlinked log, a FIFO at the log's path or a log at its size
+cap takes no line (and a FIFO never hangs the hook), and a run with no scratch dir writes nowhere. The first
+SessionStart command runs its three calls through the same wrapper: one line per failing call.
 Stdlib unittest. Run: make -C .claude/context-db test T=test_hooks_log."""
 from __future__ import annotations
 import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -50,9 +52,9 @@ class Fixture(unittest.TestCase):
         self.scratch = self.tmp / "scratch"
         self.log = self.scratch / "hooks.log"
 
-    def run_sh(self, cmd: str, stdin: str = "", **env: str) -> subprocess.CompletedProcess:
+    def run_sh(self, cmd: str, stdin: str = "", timeout: int = 60, **env: str) -> subprocess.CompletedProcess:
         base = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_", "WORKSPACE_"))}
-        return subprocess.run(["sh", "-c", cmd], input=stdin, capture_output=True, text=True, timeout=60,
+        return subprocess.run(["sh", "-c", cmd], input=stdin, capture_output=True, text=True, timeout=timeout,
                               env={**base, "CLAUDE_PLUGIN_ROOT": str(self.root), "KIT_SCRATCH": str(self.scratch), **env})
 
     def lines(self) -> list[str]:
@@ -67,8 +69,9 @@ class EveryCommandLeavesOneLine(Fixture):
         self.assertEqual(len(commands()), 10)
 
     def test_each_wrapped_command_that_raises_leaves_one_line_and_never_fails_the_session(self):
-        wrapped = [(n, c) for n, c in commands() if "log-fail.sh" in c]
-        self.assertEqual(len(wrapped), 9)  # every command but the first SessionStart one, which keeps its own log
+        self.assertTrue(all("log-fail.sh" in c for _, c in commands()))
+        wrapped = [(n, c) for n, c in commands() if "kit_profile.py" not in c]
+        self.assertEqual(len(wrapped), 9)  # the first SessionStart command has a test of its own below
         for name, cmd in wrapped:
             with self.subTest(name):
                 before = len(self.lines())
@@ -82,13 +85,26 @@ class EveryCommandLeavesOneLine(Fixture):
                 self.assertNotIn(SECRET, new[0])
                 self.assertTrue(cmd.rstrip().endswith("|| true"))
 
-    def test_the_first_session_start_command_leaves_its_trace_too(self):
+    def test_the_first_session_start_command_leaves_one_line_per_failing_call(self):
         [(_, cmd)] = [(n, c) for n, c in commands() if "kit_profile.py" in c]
         r = self.run_sh(cmd, "{}", CLAUDE_ENV_FILE=str(self.tmp / "env"))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertIn(f"session-env failed writing to {self.tmp / 'env'} - see {self.log}", r.stdout)
+        self.assertIn("could not load WORKSPACE.md", r.stdout)
+        lines = self.lines()
+        self.assertEqual(len(lines), 3, lines)
+        for line, sub in zip(lines, ("session-env", "workspace-rules", "link-repo-skills")):
+            self.assertRegex(line, rf"^\d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\dZ hook kit_profile\.py {sub}( \S+)? exit 1: "
+                                   rf"RuntimeError: stub kit_profile {sub} failed$")
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "no FIFOs on this platform")
+    def test_a_fifo_at_the_log_path_never_hangs_the_first_command(self):
+        [(_, cmd)] = [(n, c) for n, c in commands() if "kit_profile.py" in c]
+        self.scratch.mkdir()
+        os.mkfifo(self.log)
+        r = self.run_sh(cmd, "{}", timeout=20, CLAUDE_ENV_FILE=str(self.tmp / "env"))
         self.assertEqual(r.returncode, 0)
-        text = self.log.read_text(encoding="utf-8")
-        for sub in ("session-env", "workspace-rules", "link-repo-skills"):
-            self.assertIn(f"stub kit_profile {sub} failed", text)
+        self.assertIn("(no log available)", r.stdout)
 
 
 class Wrapper(Fixture):
@@ -112,6 +128,21 @@ class Wrapper(Fixture):
         self.log.symlink_to(target)
         self.assertEqual(self.wrap("raise SystemExit(1)").returncode, 0)
         self.assertEqual(target.read_text(encoding="utf-8"), "")
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "no FIFOs on this platform")
+    def test_a_fifo_at_the_log_path_takes_no_line_and_never_hangs(self):
+        self.scratch.mkdir()
+        os.mkfifo(self.log)
+        r = self.run_sh(f'sh "{self.root}/hooks/log-fail.sh" python3 -c "raise SystemExit(1)"', timeout=20)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+
+    def test_rc_hands_back_the_exit_code_and_keep_stderr_keeps_a_passing_runs_notes(self):
+        w = f'sh "{self.root}/hooks/log-fail.sh"'
+        self.assertEqual(self.run_sh(f'{w} --rc python3 -c "raise SystemExit(4)"').returncode, 4)
+        self.assertEqual(self.run_sh(f'{w} --rc python3 -c "pass"').returncode, 0)
+        r = self.run_sh(f'{w} --keep-stderr python3 -c "import sys; sys.stderr.write(\'a note\\nsecond\\n\')"')
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(self.lines()[-2:], ["a note", "second"])
 
     def test_a_log_at_its_cap_takes_no_line(self):
         self.scratch.mkdir()

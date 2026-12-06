@@ -141,6 +141,28 @@ class BlocksOnce(unittest.TestCase):
         code, out = hook(turn2)
         self.assertEqual((code, json.loads(out)["decision"]), (0, "block"))
 
+    def test_a_turn_that_holds_the_block_reason_is_not_blocked_again_even_with_the_flag_false(self):
+        turn1 = [user(), says("Done.\nTell me if you want the long version.")]
+        _, out = hook(turn1)
+        reason = json.loads(out)["reason"]
+        for fed_back in (user(reason), {"type": "user", "isMeta": True, "message": {"content": [{"type": "text", "text": "Stop hook feedback:\n" + reason}]}},
+                         {"type": "attachment", "attachment": {"type": "hook_blocking_error", "blockingError": reason}}):
+            with self.subTest(fed_back=fed_back["type"]):
+                again = turn1 + [fed_back, says("Still prose: want me to go on?")]
+                self.assertEqual(hook(again, stop_hook_active=False), (0, ""))
+                # a later, new flagged turn blocks
+                later = again + [user("next"), says("Done.\nShall I merge it?")]
+                code, out = hook(later, stop_hook_active=False)
+                self.assertEqual((code, json.loads(out)["decision"]), (0, "block"))
+
+    def test_a_quoted_reason_in_a_reply_or_a_tool_result_is_no_block_record(self):
+        mark = carousel_check.BLOCK_MARK
+        recs = [user(), says(f"The hook says `{mark}`."),
+                {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": mark}]}]}},
+                says("Done.\nWant me to go on?")]
+        code, out = hook(recs)
+        self.assertEqual((code, json.loads(out)["decision"]), (0, "block"))
+
     def test_the_model_moving_the_ask_into_the_carousel_ends_the_turn_silently(self):
         recs = [user(), says("Done.\nTell me if you want more."), calls("AskUserQuestion"), tool_result(), says("Noted.")]
         self.assertEqual(hook(recs, stop_hook_active=True), (0, ""))
