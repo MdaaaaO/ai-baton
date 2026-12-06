@@ -2,8 +2,8 @@
 name: session-register
 description: "Register this session in the live registry (`.context/SESSION_INDEX.md`), narrate back when paste-started as a successor, re-arm PR-watch, rename, keep heartbeat/stats fresh. Use when starting a session on an epic/feature, when responsibilities change, on every flush, and before ending."
 metadata:
-  version: "48"
-  updated: "2026-12-04"
+  version: "49"
+  updated: "2026-12-05"
   reviewed: "2026-11-05"
 user-invocable: true
 ---
@@ -37,8 +37,10 @@ entries before touching a shared epic, PR or worktree.
    comment, worktree or push (only registration, the heartbeat and re-arming PR watches, steps 3-4
    below, may run first). Check each time-sensitive claim (a PR merged, a draft sent, a ticket
    closed) against the surface before stating it; put anything unverifiable under Not known.
-   Confirm with one carousel (`docs/carousel.md`): Proceed (recommended when nothing drifted) ·
-   Different first step · Stop — a correction is the carousel's free-text answer. No tool available
+   Ask only when a claim drifted from its surface or sits under Not known: one carousel
+   (`docs/carousel.md`) — Proceed · Different first step · Stop, a correction is its free-text
+   answer. When every claim checked clean and Not known is empty, print the five lines and start
+   the First step with no carousel (the handoff prompt is the step the user already agreed). No tool available
    (a headless or scheduled run): print the five lines, log them, and proceed only with the steps
    the handoff prompt marks standing go; the rest waits in a `Decisions` block. Either way, log the
    five lines — joined with ` · ` — as this session's first Session log entry (`ctx_log` on the
