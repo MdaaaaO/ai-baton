@@ -609,34 +609,79 @@ class RenderedSpellings(unittest.TestCase):
             "a zero-padded entity": "&#046;" + "claude" + SL + "x",
             "an escaped dot": "\\." + "claude" + SL + "x",
             "a star": "*" + dot + "x*", "two stars": "**" + dot + "x**", "a strike": "~~" + dot + "x~~",
+            "intraword stars": ".cla**" + "ude**" + SL + "x", "an intraword star": ".cla*" + "ude*" + SL + "x",
+            "an intraword strike": ".cla~~" + "ude~~" + SL + "x",
             "an HTML tag around a part": "<b>." + "claude</b>" + SL + "x",
+            "an HTML comment inside the name": ".cla<!-- -->" + "ude" + SL + "x",
+            "an empty tag pair inside the name": ".cla<b></b>" + "ude" + SL + "x",
+            "a word-break tag inside the name": ".cla<wbr>" + "ude" + SL + "x",
             "a percent-encoded dot in a link target": "[a](%2E" + "claude" + SL + "x)",
             "a percent-encoded slash": "." + "claude%2F" + "x",
-            "a zero-width character inside the name": ".cl​" + "aude" + SL + "x",
-            "a zero-width character before the slash": "." + "claude​" + SL + "x",
             "an entity in the store": "&#46;" + "context" + SL + "x",
             "a home dir of entities": "&#" + "47;home&#" + "47;u&#" + "47;x",
             "a home dir in emphasis": "_" + home + "u" + SL + "x_",
             "an upper-case store": "." + "CONTEXT" + SL + "x",
+            "an escaped path outside a code span": "\\." + "claude\\" + SL + "x",
         }
+        # every Default_Ignorable_Code_Point range GitHub shows as nothing, inside the name and before the slash
+        for ch in ("­", "͏", "؜", "ᅟ", "឴", "᠎", "​", "‍", "‏",
+                   "‪", "‮", "⁠", "⁦", "⁩", "⁯", "ㅤ", "︀", "️",
+                   "﻿", "ﾠ", "￰", "\U0001bca0", "\U0001d173", "\U000e0001", "\U000e0fff"):
+            refused[f"U+{ord(ch):04X} inside the name"] = ".cla" + ch + "ude" + SL + "x"
+            refused[f"U+{ord(ch):04X} before the slash"] = "." + "claude" + ch + SL + "x"
         for what, text in refused.items():
             with self.subTest(what=what):
                 self.assertIn("block", [c for c, _ in self.verdicts(f"see {text} here")])
         passes = {
             # a doubly encoded entity renders as the entity text, not as the path
             "a doubly encoded entity": "&amp;#46;" + "claude" + SL + "x",
+            "an entity without its semicolon": "&#46" + "claude" + SL + "x",  # GitHub shows it as typed
+            "an escaped ampersand": "\\&#46;" + "claude" + SL + "x",
             "a name glued to a word": "foo&#46;" + "claude" + SL + "x",
             "an underscore inside a word": "my_" + dot + "x",
+            "intraword underscores": ".cla_" + "ude_" + SL + "x",  # `_` is no emphasis inside a word
             "a dunder name": "__init__.py",
             "an entity that is no path": "a &amp; b &lt;c&gt; 50%2E",
+            "an accent is visible": ".clá" + "ude" + SL + "x",  # a combining mark (Mn) renders
+            # a code span and a fenced block show their text as typed: an escape or entity there is no path
+            "an escaped regex in a code span": "`\\." + "claude\\" + SL + "`",
+            "an entity in a code span": "`&#46;" + "claude" + SL + "x`",
+            "an entity in a double-backtick span": "``&#46;" + "claude" + SL + "x``",
         }
         for what, text in passes.items():
             with self.subTest(what=what):
                 self.assertEqual(self.verdicts(f"see {text} here"), [])
-        # a named limit: a code span renders an entity or an escape literally, and the lint refuses it all the same
-        self.assertEqual(self.verdicts("see `&#46;" + "claude" + SL + "x` here"), [("block", dot)])
+        fenced = "```\nsee &#46;" + "claude" + SL + "x\n```\nthen &#46;" + "context" + SL + "y"
+        self.assertEqual(self.verdicts(fenced), [("block", ctx)])  # line 4 only, outside the fence
+        # an unclosed backtick is literal text, not a span: the rendered path after it still counts
+        self.assertEqual(self.verdicts("a ` then &#46;" + "claude" + SL + "x"), [("block", dot)])
         # a path the typed line already shows is reported once, not again for its rendered twin
         self.assertEqual(self.verdicts(f"see *{ctx}x*"), [("block", ctx)])
+
+    def test_every_render_step_is_linear(self):
+        """The rendered view runs on every hook call: no step may backtrack over a run of its own markers. Each
+        marker and alternation, repeated to 200 KB on one line, lints within a bound tied to an ordinary 200 KB text
+        (a quadratic step takes minutes there). Run in a child so a regression fails on its timeout, never hangs."""
+        markers = ["*", "_", "~", "\\", "&", "&#", "&#x", "&a", "<", "<a", "<a ", "<!--", "-->", "%", "%2", "`",
+                   "_*~", "*_", "\\*", "~/", "*.", "_.", "~.", "&#46", "<b>", "​", "`*", "\\&", "<!--*"]
+        prog = (
+            "import json, sys, time\n"
+            f"sys.path.insert(0, {str(BIN)!r})\n"
+            "import outbound_lint as ol\n"
+            "n = 200_000\n"
+            "def t(x):\n"
+            "    s = time.perf_counter(); ol.lint_text(x, 'review'); return time.perf_counter() - s\n"
+            f"src = open({str(LINT)!r}, encoding='utf-8').read()\n"
+            "base = min(t((src * (n // len(src) + 1))[:n]) for _ in range(2))\n"
+            f"out = {{m: t((m * (n // len(m) + 1))[:n]) for m in {markers!r}}}\n"
+            "print(json.dumps({'base': base, 'runs': out}))\n")
+        r = subprocess.run([sys.executable, "-c", prog], capture_output=True, text=True, timeout=180)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        bound = 10 * got["base"] + 0.5
+        for m, secs in got["runs"].items():
+            with self.subTest(marker=m):
+                self.assertLess(secs, bound, f"{m!r} x 200 KB took {secs:.2f} s, ordinary text {got['base']:.3f} s")
 
     def test_every_caller_reads_the_spellings(self):
         for what, text in SPELLINGS.items():
