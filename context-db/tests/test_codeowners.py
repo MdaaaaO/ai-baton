@@ -453,6 +453,24 @@ class SlackCc(unittest.TestCase):
         self.assertEqual((rc, out), (2, ""))
         self.assertIn("malformed", err)
 
+    def test_prose_headings_beside_a_good_row_do_not_break_the_store(self):
+        for head in ("## usernames", "## user-notes", "## users we know", "## user groups"):
+            doc = SLACK_DOC.format(rows=user_row("octocat", UID)) + "\n" + head + "\n\nhand-written prose\n"
+            rc, out, err = self.cc([], doc=doc)
+            self.assertEqual((rc, out), (0, "<@" + UID + ">\n"), head)
+            self.assertNotIn("malformed", err)
+
+    def test_malformed_user_table_stays_exit_2_beside_prose_headings(self):
+        doc = ("---\ntype: reference\n---\n\n## usernames\n\nprose\n\n## user\n\n| name | value |\n|---|---|\n"
+               "| octocat | " + UID + " |\n")
+        self.assertEqual(self.cc([], doc=doc)[:2], (2, ""))
+
+    def test_warning_kind_reads_the_whole_heading(self):
+        self.assertEqual(co.warning_kind("slack.md:3: '## usernames' has no |a| table right after it — read as prose"), "usernames")
+        self.assertEqual(co.warning_kind("slack.md:3: '## user' has no |a| table right after it — read as prose"), "user")
+        self.assertEqual(co.warning_kind("slack.md:9: duplicate row name 'x' under ## user (first at line 7) — the later row wins"), "user")
+        self.assertIsNone(co.warning_kind("something else"))
+
     def test_duplicate_row_name_is_exit_2(self):
         rc, out, _ = self.cc([user_row("octocat", UID), user_row("octocat", WID)])
         self.assertEqual((rc, out), (2, ""))

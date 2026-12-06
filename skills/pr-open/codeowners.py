@@ -352,6 +352,19 @@ def cmd_check(a: argparse.Namespace) -> int:
 SLACK_ID = re.compile(r"[UW][A-Z0-9]{6,20}")
 
 
+_WARN_KIND = (re.compile(r"^\S+:\d+: '## (\S+)' has no "), re.compile(r"^\S+:\d+: duplicate row name .* under ## (\S+) \(first at "))
+
+
+def warning_kind(w: str) -> str | None:
+    """The section a `kb.parse_doc` warning is about — its heading taken out of the message whole (`user`, never a
+    prefix of it: `## usernames` is another section), None for a warning in a shape this does not know."""
+    for rx in _WARN_KIND:
+        m = rx.match(w)
+        if m:
+            return m.group(1)
+    return None
+
+
 OLD_SEARCH = "tool:slack_search_users"  # provenance of a row the retired recipe wrote (a search by display name)
 
 
@@ -375,7 +388,7 @@ def lookup_user(login: str) -> str | None:
         hits = {n: r for n, r in rows.items() if n.lower() == login.lower()}
     except (SystemExit, Exception) as e:  # noqa: BLE001 — any failed read
         raise die(f"slack.user: the env store cannot be read ({type(e).__name__}: {e}) — not read as 'no row'")
-    broken = [w for w in warn if "## user" in w]
+    broken = [w for w in warn if warning_kind(w) == "user"]
     if broken:
         raise die(f"slack.user: the env store is malformed ({broken[0]}) — not read as 'no row'")
     if len({r.get("value", "").strip() for r in hits.values()}) > 1:
