@@ -31,8 +31,8 @@ Precedence (first match wins), per row:
       transient rows block nothing: the unattended path tries the head again on a later tick. A person clears a blocked
       head by posting from the interactive walk (submit-review.sh never reads this row, so the post goes through, and its
       posted row, or our review listed on the head, wins over this one); a new head starts clean.
-  5e. the row carries `runner_dead` (pr-scan.sh: handed to a runner `auto_comment.dead_runner_ticks` ticks running with no
-      ledger status on this head) -> needs_you (runner died): it takes no max_per_tick slot, a person looks at it
+  5e. the row carries `runner_dead` (pr-scan.sh: `auto_comment.dead_runner_ticks` hand-overs on this head with no ledger
+      status since, the first older than `auto_comment.dead_runner_minutes`) -> needs_you (runner died): it takes no max_per_tick slot, a person looks at it
   6. an older-head review, or kind == re_review           -> follow-up (auto|manual policy)
   7. otherwise                                            -> new (auto|manual policy)
 

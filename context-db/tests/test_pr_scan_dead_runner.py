@@ -1,128 +1,212 @@
-"""#901: a row handed to a runner in N consecutive ticks with no ledger status on its head takes no
-`max_per_tick` slot on tick N+1 and is reported once. `--mark` (here `--mark-only` on the run dir) appends one
-`handed` ledger row per C-eligible row; the sweep counts them since the head's last real status. A stub `gh`
-(the auto-comment harness) drives the real pr-scan.sh. Stdlib unittest."""
+"""#901: a runner that died without a ledger status stops taking a `max_per_tick` slot.
+
+`--mark` appends one `handed` ledger row per printed C-eligible row. A row is DEAD when `dead_runner_ticks` of them stand on
+its head since the head's last real status AND the first is `dead_runner_minutes` old by its `ts`. The clock is the
+`PR_SCAN_NOW` epoch, so no test sleeps. The tests drive the real pr-scan.sh (and the monitor) over a stub `gh`. Stdlib unittest."""
 from __future__ import annotations
+import calendar
 import json
+import re
 import shutil
+import subprocess
+import time
 import unittest
+from pathlib import Path
 
-from tests.test_pr_scan_auto_comment import REPO, ScanHarness, direct_entry, pr_json
+from tests.test_pr_scan_auto_comment import KIT, REPO, ScanHarness, direct_entry, pr_json
 
+MONITOR = KIT / "skills" / "pr-scan" / "pr-scan-monitor.sh"
 HEAD_A, HEAD_B, HEAD_NEW = "e" * 40, "f" * 40, "d" * 40
-BOUND = 2
+BOUND, MINUTES = 2, 30
+T0 = calendar.timegm(time.strptime("2026-01-02T00:00:00", "%Y-%m-%dT%H:%M:%S"))
+MIN = 60
+OLD = (301, "alice", "2026-01-01T00:00:00Z", HEAD_A)
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
 class DeadRunner(ScanHarness, unittest.TestCase):
-    def env_for(self, *prs):
-        """prs: (number, author, updated, head); the stub lists each as a direct request."""
-        kw = {"STUB_DIRECT_JSON": json.dumps([direct_entry(n, a, u) for n, a, u, _ in prs])}
+    def cfg(self, **kw):
+        base = dict(prios=[1], max_per_tick=1, dead_runner_ticks=BOUND, dead_runner_minutes=MINUTES)
+        base.update(kw)
+        self.write_config(**base)
+
+    def env_for(self, *prs, now=T0):
+        kw = {"STUB_DIRECT_JSON": json.dumps([direct_entry(n, a, u) for n, a, u, _ in prs]), "PR_SCAN_NOW": str(now)}
         for n, a, _, h in prs:
             kw[f"STUB_PR_{n}_JSON"] = json.dumps(pr_json(n, a, h)); kw[f"STUB_REVIEWS_{n}_JSON"] = "[]"
         return self.env(**kw)
 
-    def tick(self, env, expect_rc=0):
-        r = self.run_scan(env)
-        self.assertEqual(r.returncode, expect_rc, r.stdout + r.stderr)
-        m = self.mark_only(env)
-        self.assertEqual(m.returncode, 0, m.stdout + m.stderr)
+    def brief(self, env):
+        """One `--brief --mark` tick, the way the loop runs it."""
+        r = self.run_scan(env, "--brief", "--mark")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return r
+
+    def hand_over(self, prs=(OLD,), ticks=BOUND, start=T0, step=MIN):
+        """`ticks` ticks `step` seconds apart; the first hand-over is at `start`."""
+        for i in range(ticks):
+            r = self.brief(self.env_for(*prs, now=start + i * step))
+            self.assertTrue(self.row(prs[0][0])["auto_comment"]["eligible"], r.stdout)
 
     def ledger(self):
         p = self.state_dir / "ledger.jsonl"
         return [json.loads(x) for x in p.read_text().splitlines() if x.strip()] if p.exists() else []
 
-    def statuses(self, pr, head):
-        return [e["status"] for e in self.ledger() if e["pr"] == pr and e["head"] == head]
+    def count(self, status, pr=301, head=HEAD_A):
+        return [e["status"] for e in self.ledger() if e["pr"] == pr and e["head"] == head].count(status)
 
-    def stuck(self, extra_ledger=()):
-        self.write_config(prios=[1], max_per_tick=1, dead_runner_ticks=BOUND)
-        env = self.env_for((301, "alice", "2026-01-02T00:00:00Z", HEAD_A))
-        for _ in range(BOUND):
-            self.tick(env)
-            self.assertTrue(self.row(301)["auto_comment"]["eligible"])
-        return env
+    def late(self, extra=0):
+        return T0 + (MINUTES + 1 + extra) * MIN + BOUND * MIN
 
-    # DW-1
-    def test_n_ticks_without_a_status_take_no_slot_on_tick_n_plus_1_and_report_once(self):
-        env = self.stuck()
-        self.assertEqual(self.statuses(301, HEAD_A).count("handed"), BOUND)
-        r = self.tick(env)   # tick N+1
+    # DW-1: count and age both reached -> no slot, reported once
+    def test_count_and_age_reached_take_no_slot_and_report_once(self):
+        self.cfg()
+        self.hand_over()
+        self.assertEqual(self.count("handed"), BOUND)
+        r = self.brief(self.env_for(OLD, now=self.late()))   # tick N+1
         row = self.row(301)
         self.assertFalse(row["auto_comment"]["eligible"])
         self.assertEqual(row["auto_comment"]["reason"], "runner died")
         self.assertEqual(row["state_label"], "needs you (runner died)")
-        self.assertIn(" pending_auto=0 ", r.stdout)
-        self.assertEqual(self.statuses(301, HEAD_A).count("runner_dead"), 1)
-        self.tick(env); self.tick(env)   # later ticks: still no slot, no second report, no more handed rows
-        self.assertEqual(self.statuses(301, HEAD_A).count("runner_dead"), 1)
-        self.assertEqual(self.statuses(301, HEAD_A).count("handed"), BOUND)
+        self.assertIn(" pending_auto=0 ", r.stderr)
+        self.assertEqual(self.count("runner_dead"), 1)
+        self.brief(self.env_for(OLD, now=self.late(5)))
+        self.assertEqual(self.count("runner_dead"), 1)
+        self.assertEqual(self.count("handed"), BOUND)
+
+    def test_count_reached_but_too_young_is_not_dead(self):
+        self.cfg()
+        self.hand_over()
+        self.run_scan(self.env_for(OLD, now=T0 + (MINUTES - 1) * MIN))
+        self.assertTrue(self.row(301)["auto_comment"]["eligible"], self.row(301)["auto_comment"])
+
+    def test_old_enough_but_count_not_reached_is_not_dead(self):
+        self.cfg()
+        self.hand_over(ticks=BOUND - 1)
+        self.run_scan(self.env_for(OLD, now=self.late()))
+        self.assertTrue(self.row(301)["auto_comment"]["eligible"], self.row(301)["auto_comment"])
+
+    def test_a_missing_or_unreadable_ts_is_never_dead(self):
+        self.cfg()
+        for bad in ({}, {"ts": "yesterday"}, {"ts": 12}):
+            with self.subTest(bad=bad):
+                self.write_ledger([{"repo": REPO, "pr": 301, "head": HEAD_A, "status": "handed", **bad}] * BOUND)
+                self.run_scan(self.env_for(OLD, now=self.late(1000)))
+                self.assertTrue(self.row(301)["auto_comment"]["eligible"], self.row(301)["auto_comment"])
+                self.assertIsNone(self.row(301)["runner_dead"])
+
+    def test_the_defaults_are_3_ticks_and_60_minutes(self):
+        self.write_config(prios=[1], max_per_tick=1)
+        self.hand_over(ticks=3)
+        self.run_scan(self.env_for(OLD, now=T0 + 59 * MIN))
+        self.assertTrue(self.row(301)["auto_comment"]["eligible"])
+        self.run_scan(self.env_for(OLD, now=T0 + 61 * MIN))
         self.assertEqual(self.row(301)["auto_comment"]["reason"], "runner died")
 
-    def test_below_the_bound_the_row_keeps_its_slot(self):
-        self.write_config(prios=[1], max_per_tick=1, dead_runner_ticks=BOUND)
-        env = self.env_for((301, "alice", "2026-01-02T00:00:00Z", HEAD_A))
-        self.tick(env)
-        self.run_scan(env)
-        self.assertTrue(self.row(301)["auto_comment"]["eligible"])
-
-    # DW-2
+    # DW-2: a status or a new head clears the count
     def test_a_ledger_status_on_the_head_clears_the_count(self):
-        env = self.stuck()
+        self.cfg()
+        self.hand_over()
+        self.run_scan(self.env_for(OLD, now=self.late()))
+        self.assertEqual(self.row(301)["auto_comment"]["reason"], "runner died")   # dead first
         with (self.state_dir / "ledger.jsonl").open("a") as f:
-            f.write(json.dumps({"repo": REPO, "pr": 301, "head": HEAD_A, "status": "shadow_fallback",
-                                "ts": "2026-01-09T00:00:00Z"}) + "\n")
-        self.run_scan(env)
+            f.write(json.dumps({"repo": REPO, "pr": 301, "head": HEAD_A, "status": "shadow_fallback", "ts": "2026-01-09T00:00:00Z"}) + "\n")
+        self.run_scan(self.env_for(OLD, now=self.late()))
         row = self.row(301)
         self.assertTrue(row["auto_comment"]["eligible"], row["auto_comment"])
         self.assertIsNone(row["runner_dead"])
 
     def test_a_new_head_clears_the_count(self):
-        self.stuck()
-        env = self.env_for((301, "alice", "2026-01-05T00:00:00Z", HEAD_NEW))
-        self.run_scan(env)
-        row = self.row(301)
-        self.assertTrue(row["auto_comment"]["eligible"], row["auto_comment"])
+        self.cfg()
+        self.hand_over()
+        self.run_scan(self.env_for(OLD, now=self.late()))
+        self.assertEqual(self.row(301)["auto_comment"]["reason"], "runner died")   # the old head is dead first
+        self.run_scan(self.env_for((301, "alice", "2026-01-05T00:00:00Z", HEAD_NEW), now=self.late()))
+        self.assertTrue(self.row(301)["auto_comment"]["eligible"], self.row(301)["auto_comment"])
 
-    # DW-3
-    def test_stuck_rows_past_the_bound_leave_the_slot_to_a_newer_direct_request(self):
-        self.write_config(prios=[1], max_per_tick=1, dead_runner_ticks=BOUND)
-        old = (301, "alice", "2026-01-01T00:00:00Z", HEAD_A)
-        env = self.env_for(old)
-        for _ in range(BOUND):
-            self.tick(env)
-        env = self.env_for(old, (302, "bob", "2026-01-09T00:00:00Z", HEAD_B))
-        r = self.run_scan(env)
+    # DW-3: a dead row leaves the slot to a newer direct request
+    def test_dead_rows_leave_the_slot_to_a_newer_direct_request(self):
+        self.cfg()
+        self.hand_over()
+        newer = (302, "bob", "2026-01-09T00:00:00Z", HEAD_B)
+        r = self.run_scan(self.env_for(OLD, newer, now=self.late()))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.row(301)["auto_comment"]["reason"], "runner died")
         self.assertTrue(self.row(302)["auto_comment"]["eligible"], self.row(302)["auto_comment"])
 
-    def test_without_the_bound_the_older_stuck_row_keeps_starving_the_newer_one(self):
-        self.write_config(prios=[1], max_per_tick=1, dead_runner_ticks=99)
-        old = (301, "alice", "2026-01-01T00:00:00Z", HEAD_A)
-        for _ in range(BOUND + 1):
-            self.tick(self.env_for(old))
-        self.run_scan(self.env_for(old, (302, "bob", "2026-01-09T00:00:00Z", HEAD_B)))
+    def test_without_the_bound_the_older_stuck_row_keeps_the_slot(self):
+        self.cfg(dead_runner_ticks=100)
+        self.hand_over(ticks=BOUND + 1)
+        self.run_scan(self.env_for(OLD, (302, "bob", "2026-01-09T00:00:00Z", HEAD_B), now=self.late()))
         self.assertTrue(self.row(301)["auto_comment"]["eligible"])
         self.assertEqual(self.row(302)["auto_comment"]["reason"], "max_per_tick reached")
 
-    # config validation
-    def test_a_bad_bound_exits_2_naming_the_key(self):
-        for bad in (0, -1, "3", 1.5, True, None):
-            with self.subTest(bad=bad):
-                self.write_config(prios=[1], dead_runner_ticks=bad)
-                r = self.run_scan(self.env_for((301, "alice", "2026-01-02T00:00:00Z", HEAD_A)))
-                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-                self.assertIn("dead_runner_ticks", r.stderr)
+    # a row the cut hid gets no runner, so no `handed` row and never `runner died`
+    def test_a_row_the_cut_hid_is_never_marked_handed(self):
+        self.cfg(max_per_tick=2)
+        conf = self.state_dir / "config.json"
+        conf.write_text(json.dumps({**json.loads(conf.read_text()), "max_rows": 1}))
+        prs = (OLD, (302, "bob", "2026-01-09T00:00:00Z", HEAD_B))
+        for i in range(BOUND + 1):
+            self.brief(self.env_for(*prs, now=T0 + i * MIN))
+        self.assertEqual(self.count("handed", pr=302, head=HEAD_B), 0, self.ledger())
+        self.run_scan(self.env_for(*prs, now=self.late()))
+        self.assertNotEqual(self.row(302)["auto_comment"].get("reason"), "runner died")
+        self.assertIsNone(self.row(302)["runner_dead"])
 
-    def test_the_default_bound_is_3(self):
-        self.write_config(prios=[1], max_per_tick=1)
-        env = self.env_for((301, "alice", "2026-01-02T00:00:00Z", HEAD_A))
-        for _ in range(3):
-            self.tick(env)
-        self.run_scan(env)
-        self.assertEqual(self.row(301)["auto_comment"]["reason"], "runner died")
+    # "reported once" reaches the user
+    def test_the_brief_shows_the_row_once_when_it_turns_dead_and_is_then_quiet(self):
+        self.cfg()
+        self.hand_over()
+        self.brief(self.env_for(OLD, now=T0 + 3 * MIN))   # a surfaced row, nothing new
+        r = self.brief(self.env_for(OLD, now=self.late()))
+        self.assertIn(" dead_new=1 ", r.stderr)
+        self.assertNotEqual(r.stdout.strip(), "NO-OP")
+        self.assertIn("runner died", r.stdout)
+        r2 = self.brief(self.env_for(OLD, now=self.late(5)))
+        self.assertEqual(r2.stdout.strip(), "NO-OP", r2.stdout)
+
+    def test_the_monitor_path_prints_and_records_it(self):
+        self.cfg()
+        self.hand_over()
+        self.brief(self.env_for(OLD, now=T0 + 3 * MIN))
+        env = self.env_for(OLD, now=self.late())
+        env["PR_REVIEW_HOME"] = str(self.state_dir)
+        r = subprocess.run(["bash", str(MONITOR), "--once", "--every", "60"], env=env, capture_output=True, text=True, timeout=90)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"^PR QUEUE: 0 new · pending_auto=0 · runner_died=1 · errors=0 ")
+        self.assertEqual(self.count("runner_dead"), 1)
+
+    def test_two_marks_run_out_of_order_write_one_report(self):
+        self.cfg()
+        self.hand_over()
+        env = self.env_for(OLD, now=self.late())
+        dirs = []
+        for _ in range(2):   # two sweeps before either is marked (a --fork and a --monitor tick)
+            r = self.run_scan(env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            dirs.append(re.search(r" out=(\S+)", r.stdout).group(1)); time.sleep(1.1)   # run dirs are named by the second
+        self.assertNotEqual(dirs[0], dirs[1])
+        for d in reversed(dirs):
+            m = subprocess.run(["bash", str(KIT / "skills/pr-scan/pr-scan.sh"), "--mark-only", "--run", d, "--quiet"], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(m.returncode, 0, m.stdout + m.stderr)
+        self.assertEqual(self.count("runner_dead"), 1)
+
+    # config and clock validation
+    def test_a_bad_bound_exits_2_naming_the_key(self):
+        for key, bad in [("dead_runner_ticks", v) for v in (0, -1, "3", 1.5, True, None, 101)] + \
+                        [("dead_runner_minutes", v) for v in (0, "60", 2.5, False, 10081)]:
+            with self.subTest(key=key, bad=bad):
+                self.cfg(**{key: bad})
+                r = self.run_scan(self.env_for(OLD))
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(key, r.stderr)
+
+    def test_a_bad_clock_exits_2(self):
+        self.cfg()
+        r = self.run_scan(self.env_for(OLD, now="yesterday"))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("PR_SCAN_NOW", r.stderr)
 
 
 if __name__ == "__main__":

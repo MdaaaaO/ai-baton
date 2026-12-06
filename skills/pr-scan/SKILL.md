@@ -35,7 +35,7 @@ bash $BATON/skills/pr-scan/pr-scan.sh --brief --mark <arguments>
 
 The sweep keeps each candidate's fetched inputs in `enrich-cache.json` in the pr-review state dir, keyed by PR and `updatedAt`. An unchanged PR skips its pull and reviews calls. Four cases still call `gh`: a trivial-PR (A) row re-runs its trivial check; so does a direct/team row that failed only on transient reasons (CI, unresolved threads, a human changes-request) or that has no cached result (first seen as a sweep row); and a row you already reviewed on this head, or with your open thread, re-reads its threads. `--no-cache` forces a full enrichment.
 
-Decide **NO-OP vs brief**: if it prints `NO-OP` and exits 0 (the summary says `new=0` **and** `pending_auto=0`, with `hidden_new=0`: `reference/answer-format.md` § NO-OP holds the rule), answer with the single word `NO-OP` and nothing else. Then by exit code:
+Decide **NO-OP vs brief**: if it prints `NO-OP` and exits 0 (the summary says `new=0` **and** `pending_auto=0`, with `hidden_new=0` and `dead_new=0`: `reference/answer-format.md` § NO-OP holds the rule), answer with the single word `NO-OP` and nothing else. Then by exit code:
 
 - `NO-OP` with exit 1: a `gh` call failed, and a failed call is not an empty queue. Run `head -20 <run>/errors.txt`
   (`out=` in the stderr summary line) and tell the user in one line.
@@ -76,7 +76,7 @@ Each tick runs `pr-scan.sh --brief`, then prints at most one line, then marks th
 
 | Line | What the session does |
 |---|---|
-| `PR QUEUE: <n> new · pending_auto=<k> · errors=<e> — read the brief: cat '<run>/brief.md'` | Read that file and show it to the user as it is. The loop marks the run after this line, so its `MARK` trailer is already done. Rows on the `**AUTO-COMMENT**` line go to `pr-review`'s unattended path. |
+| `PR QUEUE: <n> new · pending_auto=<k> [· runner_died=<d>] · errors=<e> — read the brief: cat '<run>/brief.md'` | Read that file and show it to the user as it is. The loop marks the run after this line, so its `MARK` trailer is already done. Rows on the `**AUTO-COMMENT**` line go to `pr-review`'s unattended path. |
 | `PR SCAN MARK FAILED rc=<n>: … run: bash … --mark-only --run '<run>'` | The brief was announced but not marked. Run that command once. |
 | `PR SCAN ERRORS: <first errors.txt line> — …` | The brief was NO-OP but a `gh` call failed. `head -20 <run>/errors.txt`, tell the user in one line. A failed call is not an empty queue. |
 | `PR SCAN FAILED rc=<n>: <last line>` | The sweep did not finish (exits below). Tell the user; fix the config or ledger the line names. |
