@@ -33,7 +33,8 @@
       "verify": "the picked channel is in the user's channel list (a draft only lands where the user is a member) and its id resolves via slack.channel",
       "ttl_days": 180,
       "purpose": "primary review-request channel for <owner/repo>",
-      "note": "value = the slack.channel handle, not the id; the pick (which team reviews the repo) is the pr-open skill's call — ask once when unsure"
+      "note": "value = the slack.channel handle, not the id; the pick (which team reviews the repo) is the pr-open skill's call — ask once when unsure",
+      "common_word": true
     },
     {
       "key": "slack.user",
