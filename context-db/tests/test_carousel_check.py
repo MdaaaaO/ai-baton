@@ -1,7 +1,9 @@
-"""carousel_check.py — the Stop hook that warns when a turn ends on a prose ask or offer with no AskUserQuestion call.
+"""carousel_check.py — the Stop hook that blocks a turn once when it ends on a prose ask or offer with no AskUserQuestion
+call.
 
-Hook inputs are fixtures piped to the script with invented text: a flagged reply prints one `systemMessage` JSON line;
-a silent case prints nothing; exit is always 0. Also the pattern checks (`kind`), the headless `Decisions` block, the
+Hook inputs are fixtures piped to the script with invented text: a flagged reply prints one `{"decision": "block",
+"reason": …}` JSON line and exits 0; a silent case prints nothing and exits 0; the stop after a block
+(`stop_hook_active`) is never blocked; an input it cannot judge blocks nothing and exits 1 with one stderr line. Also the pattern checks (`kind`), the headless `Decisions` block, the
 turn walker the stats script shares, and the wiring of the hook in hooks.json and settings.json.
 Stdlib unittest. Run: make -C .claude/context-db test T=test_carousel_check."""
 from __future__ import annotations
@@ -42,20 +44,29 @@ COMPACT = {"type": "system", "subtype": "compact_boundary"}
 
 def hook(recs, **extra):
     """Run the hook on a transcript made of `recs`; return (exit code, stdout)."""
+    return hook_run(recs, **extra)[:2]
+
+
+def hook_run(recs, **extra):
+    """Run the hook on a transcript made of `recs`; return (exit code, stdout, stderr)."""
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "t.jsonl"
         path.write_text("".join(json.dumps(r) + "\n" for r in recs), encoding="utf-8")
         payload = {"hook_event_name": "Stop", "transcript_path": str(path), "stop_hook_active": False, **extra}
         r = subprocess.run([sys.executable, str(SCRIPT), "hook"], input=json.dumps(payload), capture_output=True, text=True)
-        return r.returncode, r.stdout
+        return r.returncode, r.stdout, r.stderr
 
 
 class Flagged(unittest.TestCase):
     def assert_flagged(self, recs, **extra):
         code, out = hook(recs, **extra)
         self.assertEqual(code, 0)
-        msg = json.loads(out)["systemMessage"]
+        out = json.loads(out)
+        self.assertEqual(sorted(out), ["decision", "reason"])
+        self.assertEqual(out["decision"], "block")
+        msg = out["reason"]
         self.assertIn("AskUserQuestion", msg)
+        self.assertNotIn("\n", msg)  # one line, the one the model reads
         return msg
 
     def test_an_optional_offer_at_the_end(self):
@@ -114,10 +125,46 @@ class Silent(unittest.TestCase):
     def test_stop_hook_active_is_silent(self):
         self.assert_silent([user(), says("Tell me if you want more.")], stop_hook_active=True)
 
-    def test_bad_input_is_silent_and_exits_zero(self):
-        for raw in ("", "not json", "{}", json.dumps({"transcript_path": "/nonexistent/x.jsonl"}), "[1]"):
-            r = subprocess.run([sys.executable, str(SCRIPT), "hook"], input=raw, capture_output=True, text=True)
-            self.assertEqual((r.returncode, r.stdout), (0, ""), raw)
+
+
+class BlocksOnce(unittest.TestCase):
+    """DW-2: after a flagged turn the model reads one line that names the breach, exactly once."""
+
+    def test_a_flagged_turn_blocks_the_stop_after_the_block_does_not_a_later_flagged_turn_blocks_again(self):
+        turn1 = [user(), says("Done.\nTell me if you want the long version.")]
+        code, out = hook(turn1)
+        self.assertEqual((code, json.loads(out)["decision"]), (0, "block"))
+        # the harness keeps the turn going with the reason; the model answers again and stops with the flag set
+        self.assertEqual(hook(turn1 + [says("Still prose: want me to go on?")], stop_hook_active=True), (0, ""))
+        # a new user turn is a new stop: the flag is clear and a prose ask blocks again
+        turn2 = turn1 + [says("Still prose: want me to go on?"), user("next"), says("Done.\nShall I merge it?")]
+        code, out = hook(turn2)
+        self.assertEqual((code, json.loads(out)["decision"]), (0, "block"))
+
+    def test_the_model_moving_the_ask_into_the_carousel_ends_the_turn_silently(self):
+        recs = [user(), says("Done.\nTell me if you want more."), calls("AskUserQuestion"), tool_result(), says("Noted.")]
+        self.assertEqual(hook(recs, stop_hook_active=True), (0, ""))
+        self.assertEqual(hook(recs), (0, ""))
+
+
+class FailsOpen(unittest.TestCase):
+    """An input the check cannot judge never blocks: no stdout, exit 1 (never 2, which blocks a Stop), one stderr line."""
+
+    def test_bad_input_blocks_nothing_and_says_why_in_one_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            good = Path(tmp) / "t.jsonl"
+            good.write_text(json.dumps(user()) + "\n" + json.dumps(says("Want me to go on?")) + "\n", encoding="utf-8")
+            cases = ("", "not json", "{}", "[1]",
+                     json.dumps({"transcript_path": "/nonexistent/x.jsonl", "stop_hook_active": False}),
+                     json.dumps({"transcript_path": str(good)}),  # no stop_hook_active: an unknown harness
+                     json.dumps({"transcript_path": str(good), "stop_hook_active": "false"}),
+                     json.dumps({"stop_hook_active": False}))
+            for raw in cases:
+                r = subprocess.run([sys.executable, str(SCRIPT), "hook"], input=raw, capture_output=True, text=True)
+                self.assertEqual((r.returncode, r.stdout), (1, ""), raw)
+                self.assertEqual(len(r.stderr.splitlines()), 1, raw)
+                self.assertTrue(r.stderr.startswith("carousel_check.py: "), raw)
+                self.assertLessEqual(len(r.stderr.strip()), 200, raw)
 
 
 class Patterns(unittest.TestCase):
@@ -204,6 +251,10 @@ class Wiring(unittest.TestCase):
         groups = json.loads(path.read_text(encoding="utf-8"))["hooks"]["Stop"]
         return [h["command"] for g in groups for h in g["hooks"]]
 
+    def test_the_plugin_runs_the_check_through_the_failure_log(self):
+        [cmd] = [c for c in self.stop_commands(KIT / "hooks" / "hooks.json") if "carousel_check.py" in c]
+        self.assertTrue(cmd.startswith('sh "${CLAUDE_PLUGIN_ROOT}/hooks/log-fail.sh" python3 '), cmd)
+
     def test_both_install_paths_run_the_check_on_stop_and_never_fail(self):
         for name, root in (("hooks/hooks.json", "${CLAUDE_PLUGIN_ROOT}"), ("settings.json", "${CLAUDE_PROJECT_DIR:-.}/.claude")):
             cmds = [c for c in self.stop_commands(KIT / name) if "carousel_check.py" in c]
@@ -211,9 +262,9 @@ class Wiring(unittest.TestCase):
             self.assertIn(f"{root}/context-db/bin/carousel_check.py\" hook", cmds[0])
             self.assertTrue(cmds[0].rstrip().endswith("|| true"), name)
 
-    def test_the_hook_script_is_not_a_blocking_form(self):
+    def test_the_hook_blocks_by_json_never_by_exit_code_2(self):
         src = SCRIPT.read_text(encoding="utf-8")
-        self.assertNotIn('"decision"', src)
+        self.assertIn('"decision": "block"', src)
         self.assertNotIn("exit(2)", src)
 
 
