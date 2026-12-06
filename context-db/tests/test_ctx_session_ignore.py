@@ -85,8 +85,8 @@ class Validate(unittest.TestCase):
         self.put("sessions/s2/pr.md", WORK)
         r = self.validate()
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
-        self.assertIn("sessions/s2", r.stderr)
-        self.assertIn("sessions/archive/s3", r.stderr)
+        self.assertIn("SCHEMA_VIOLATION sessions/s2", r.stderr)
+        self.assertIn("SCHEMA_VIOLATION sessions/archive/s3", r.stderr)
         self.assertNotIn("sessions/s2/pr", r.stderr)
         self.assertNotIn("reply", r.stderr)
 
