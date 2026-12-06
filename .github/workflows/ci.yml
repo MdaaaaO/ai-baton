@@ -7,9 +7,8 @@ name: ci
 # compiles, every shell script parses. The kit runtime is stdlib only; every job that runs the unittest
 # suite installs one pinned test-only dependency (PyYAML, for the frontmatter cross-check — .github/versions.env).
 # The full suite runs in two parallel jobs: `kit-verify` (the gates and one run) and `test-isolation` (a second run
-# on a throw-away store beside decoy values). The portability legs run only a list: macos the modules of
-# context-db/tests/portability.txt, in two parallel shards; forced-signing those of context-db/tests/signing.txt.
-# python-floor runs the full suite under 3.9.
+# on a throw-away store beside decoy values). The portability legs run the full suite too: macos in three parallel
+# shards, forced-signing in one job; python-floor runs it under 3.9.
 # `make -C .claude/context-db ci` reproduces it locally.
 #
 # Runs on GitHub-hosted runners like every workflow (docs/contributing.md § Where CI runs): a job triggered by a pull
@@ -230,20 +229,12 @@ jobs:
             echo "portability=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # The BSD/macOS fallbacks in skills/_lib/portable.sh (no flock, no setsid, BSD date) are exercised by
-  # PATH-manipulation tests on a Linux runner only — this is the real interpreter those fallbacks are for.
-  # Gated by changed-paths above so an unrelated PR never pays for a macOS minute.
-  # The suite part runs as two parallel shards of the list (`run_parallel.py --shard`, balanced by file size, disjoint,
-  # together every listed module once): one shard took 17 minutes. Each shard is a check-run of its own, named below,
-  # and auto-merge.yml's GATED lists both names. The shell-parse steps run once, in shard 1.
-  macos:
-    name: macos ${{ matrix.shard }}/2 (portable.sh, bash/sh/dash parse)
+  # Shards 2/3 and 3/3 of the macOS leg sit here, before `macos` (shard 1/3: it carries the shell-parse steps and the
+  # explanation); same job shape, same gate.
+  macos-2:
+    name: macos 2/3 (portable.sh, bash/sh/dash parse)
     needs: changed-paths
     if: needs.changed-paths.outputs.portability == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
     # x64, not `macos-latest` (arm64): GitHub's hosted macOS arm64 pool is capacity-constrained (every job gets a
     # "longer queue times" notice) and twice cancelled this leg unrun on main after the 15-minute timeout, which
     # counts the queue wait (#673). The BSD tools and the 3.2 system bash the leg exists for are the same on both
@@ -266,10 +257,79 @@ jobs:
       # on PATH, so `python3` here and inside the ctx shim is the same interpreter.
       - name: Install the pinned ctx-store (end-to-end adapter tests)
         run: python3 context-db/bin/ctx_adapter.py install
-      # Only the modules of context-db/tests/portability.txt: the ones that can differ on this leg, this shard's half.
-      # The full suite runs in kit-verify.
-      - name: Engine tests on macOS (portability list, one shard)
-        run: make -C context-db test TEST_LIST=tests/portability.txt TEST_SHARD=${{ matrix.shard }}/2
+      # The full suite, one third of it (the modules dealt out longest first, balanced by file size).
+      - name: Engine tests on macOS (shard 2 of 3)
+        run: make -C context-db test TEST_SHARD=2/3
+
+  macos-3:
+    name: macos 3/3 (portable.sh, bash/sh/dash parse)
+    needs: changed-paths
+    if: needs.changed-paths.outputs.portability == 'true'
+    # x64, not `macos-latest` (arm64): GitHub's hosted macOS arm64 pool is capacity-constrained (every job gets a
+    # "longer queue times" notice) and twice cancelled this leg unrun on main after the 15-minute timeout, which
+    # counts the queue wait (#673). The BSD tools and the 3.2 system bash the leg exists for are the same on both
+    # architectures. 45 minutes (30 until 2026-12, when a run took 29): queued minutes are not billed, so the budget only outlasts a slow pool.
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # macOS's system python3 is externally managed (PEP 668) — `pip install` straight into it errors
+      # unless you pass --break-system-packages, which this kit doesn't do anywhere else. A venv sidesteps
+      # that without a second pinned Python (no PYTHON_VERSION in versions.env — every other job just uses
+      # the runner's preinstalled python3 too); its bin/ goes on PATH so `make … test` below picks it up.
+      - name: Install PyYAML (frontmatter cross-check)
+        run: |
+          . .github/versions.env
+          python3 -m venv "$RUNNER_TEMP/pyyaml-venv"
+          "$RUNNER_TEMP/pyyaml-venv/bin/pip" install --quiet "PyYAML==$PYYAML_VERSION"
+          echo "$RUNNER_TEMP/pyyaml-venv/bin" >> "$GITHUB_PATH"
+      # The pinned ctx-store for the end-to-end adapter tests (the comment on kit-verify's step); the venv above is
+      # on PATH, so `python3` here and inside the ctx shim is the same interpreter.
+      - name: Install the pinned ctx-store (end-to-end adapter tests)
+        run: python3 context-db/bin/ctx_adapter.py install
+      # The full suite, one third of it (the modules dealt out longest first, balanced by file size).
+      - name: Engine tests on macOS (shard 3 of 3)
+        run: make -C context-db test TEST_SHARD=3/3
+
+  # The BSD/macOS fallbacks in skills/_lib/portable.sh (no flock, no setsid, BSD date) are exercised by
+  # PATH-manipulation tests on a Linux runner only — this is the real interpreter those fallbacks are for.
+  # Gated by changed-paths above so an unrelated PR never pays for a macOS minute.
+  # The full suite runs as three parallel jobs, `macos` (shard 1/3) and `macos-2`, `macos-3` (`run_parallel.py --shard n/3`:
+  # balanced by file size, disjoint, together every module once; one job took 17 minutes). Each shard is a check-run of
+  # its own, named below, and auto-merge.yml's GATED lists the three names. The shell-parse steps run once, in `macos`.
+  # Three jobs and not a matrix, on purpose: a matrix job skipped by a job-level `if:` is skipped before the matrix
+  # expands, so GitHub reports ONE check under the unexpanded name and the per-shard names never report; auto-merge.yml
+  # would then wait for the owner on every PR that touches no shell or test path. A plain job skipped by its `if:`
+  # reports `skipped` under its own name, which the GATED loop accepts beside a successful changed-paths.
+  macos:
+    name: macos 1/3 (portable.sh, bash/sh/dash parse)
+    needs: changed-paths
+    if: needs.changed-paths.outputs.portability == 'true'
+    # x64, not `macos-latest` (arm64): GitHub's hosted macOS arm64 pool is capacity-constrained (every job gets a
+    # "longer queue times" notice) and twice cancelled this leg unrun on main after the 15-minute timeout, which
+    # counts the queue wait (#673). The BSD tools and the 3.2 system bash the leg exists for are the same on both
+    # architectures. 45 minutes (30 until 2026-12, when a run took 29): queued minutes are not billed, so the budget only outlasts a slow pool.
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # macOS's system python3 is externally managed (PEP 668) — `pip install` straight into it errors
+      # unless you pass --break-system-packages, which this kit doesn't do anywhere else. A venv sidesteps
+      # that without a second pinned Python (no PYTHON_VERSION in versions.env — every other job just uses
+      # the runner's preinstalled python3 too); its bin/ goes on PATH so `make … test` below picks it up.
+      - name: Install PyYAML (frontmatter cross-check)
+        run: |
+          . .github/versions.env
+          python3 -m venv "$RUNNER_TEMP/pyyaml-venv"
+          "$RUNNER_TEMP/pyyaml-venv/bin/pip" install --quiet "PyYAML==$PYYAML_VERSION"
+          echo "$RUNNER_TEMP/pyyaml-venv/bin" >> "$GITHUB_PATH"
+      # The pinned ctx-store for the end-to-end adapter tests (the comment on kit-verify's step); the venv above is
+      # on PATH, so `python3` here and inside the ctx shim is the same interpreter.
+      - name: Install the pinned ctx-store (end-to-end adapter tests)
+        run: python3 context-db/bin/ctx_adapter.py install
+      # The full suite, one third of it (the modules dealt out longest first, balanced by file size).
+      - name: Engine tests on macOS (shard 1 of 3)
+        run: make -C context-db test TEST_SHARD=1/3
       # Picked by shebang, like the Linux "Shell scripts parse" + "POSIX scripts parse under dash" steps
       # together: a `#!/usr/bin/env bash` / `#!/bin/bash` script uses bash syntax (`< <(...)`, arrays) that
       # `sh -n`/`dash -n` reject outright — it gets `bash -n` under the macOS SYSTEM bash (3.2, GPLv2-frozen;
@@ -277,7 +337,6 @@ jobs:
       # script or one with no shebang (skills/_lib/portable.sh, sourced — see its own header) is the POSIX
       # surface these legs exist to prove, so it gets `sh -n` and, where installed, `dash -n` too.
       - name: Bash-shebang scripts parse under the macOS system bash (3.2)
-        if: matrix.shard == 1
         run: |
           rc=0
           while IFS= read -r -d '' f; do
@@ -287,7 +346,6 @@ jobs:
           done < <(git ls-files -z '*.sh' hooks/ ':!hooks/*.json')
           exit $rc
       - name: sh/no-shebang scripts parse under sh (and dash, where installed)
-        if: matrix.shard == 1
         run: |
           rc=0
           command -v dash >/dev/null 2>&1 || brew install dash >/dev/null 2>&1 || true
@@ -301,6 +359,7 @@ jobs:
             fi
           done < <(git ls-files -z '*.sh' hooks/ ':!hooks/*.json')
           exit $rc
+
 
   # The hermetic-fixture work (test_hermetic_fixtures.py) checks the tests against a hostile ~/.gitconfig built
   # inside one test, never across a whole suite run whose runner itself has commit.gpgsign=true — a config a
@@ -327,10 +386,9 @@ jobs:
       # The pinned ctx-store for the end-to-end adapter tests (the comment on kit-verify's step)
       - name: Install the pinned ctx-store (end-to-end adapter tests)
         run: python3 context-db/bin/ctx_adapter.py install
-      # The modules whose fixtures commit, tag, push or read git config (context-db/tests/signing.txt); the full suite
-      # runs in kit-verify.
-      - name: Engine tests under forced signing (signing list)
-        run: make -C context-db test TEST_LIST=tests/signing.txt
+      # The full suite, as on main: every module whose fixture commits, tags or pushes must stay green here.
+      - name: Engine tests under forced signing
+        run: make -C context-db test
 
   # The floor the kit declares (kit_profile.py's own guard; docs/contributing.md § Testing): the engine's stdlib
   # code uses zoneinfo, Path.is_relative_to and str.removeprefix, all 3.9+-only, so 3.9 is the oldest interpreter
@@ -357,8 +415,8 @@ jobs:
       # here even in a script no test imports. `-q` prints only errors; the exit status is non-zero on any syntax error.
       - name: Byte-compile every script and test module on the floor
         run: python -m compileall -q context-db skills
-      # The FULL suite, as on main: a runtime-only break of the floor (a 3.10+ call) in code only an off-list test
-      # reaches must still fail here. Only macos and forced-signing run a list (portability.txt, signing.txt).
+      # The FULL suite, as on main: a runtime-only break of the floor (a 3.10+ call) in code only a test off the other legs
+      # reaches must still fail here. Every leg runs the full suite.
       - name: Engine tests on the floor
         run: make -C context-db test
 

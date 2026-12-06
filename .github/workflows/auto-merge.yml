@@ -12,7 +12,7 @@
 #     by hand;
 #   - every check in REQUIRED completed with success on the head (a skipped claude-review — release PRs,
 #     no token — is not success: those PRs wait for the owner);
-#   - every check in GATED (`macos 1/2`, `macos 2/2`, `forced-signing`: path-gated in ci.yml, so they conclude `skipped` on a PR
+#   - every check in GATED (`macos 1/3`, `macos 2/3`, `macos 3/3`, `forced-signing`: path-gated in ci.yml, so they conclude `skipped` on a PR
 #     touching no shell or test path) completed with success on the head, or completed `skipped` beside a
 #     successful `changed-paths` on that same head; a red leg, a leg still running, or a skipped leg without that
 #     `changed-paths` success waits for the owner;
@@ -65,7 +65,7 @@ jobs:
       # comma-separated: a check name may contain spaces (`install-smoke (clone)`, #98)
       REQUIRED: kit-verify,test-isolation,pr-title,pr-issue,claude-review,install-smoke (clone),install-smoke (plugin),python-floor (3.9)
       # ;-separated (a name may contain a comma); path-gated legs of ci.yml, see the header: a skipped one passes only beside a successful changed-paths
-      GATED: macos 1/2 (portable.sh, bash/sh/dash parse);macos 2/2 (portable.sh, bash/sh/dash parse);forced-signing (hostile ambient git config)
+      GATED: macos 1/3 (portable.sh, bash/sh/dash parse);macos 2/3 (portable.sh, bash/sh/dash parse);macos 3/3 (portable.sh, bash/sh/dash parse);forced-signing (hostile ambient git config)
       REVIEWER: github-actions[bot]
     steps:
       - id: token

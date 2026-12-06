@@ -8,16 +8,12 @@ dropped from each child's env, so the test package builds that child its own bla
 and two modules never write one store at the same time.
 
 A module's output prints as one block when it finishes, so blocks never interleave. The longest modules start first
-(file size stands in for run time) so the last one to start is a short one. Exit 0 only when every module passed.
+(file size stands in for run time) so the last one to start is a short one. Exit 0 only when every module passed. Exit 2 is a bad --jobs or --shard.
 
-    python3 tests/run_parallel.py [--jobs N] [--shard I/N] [--list FILE | module …]   # from context-db/; `make test [JOBS=N]` calls it
+    python3 tests/run_parallel.py [--jobs N] [--shard I/N] [module …]   # from context-db/; `make test [JOBS=N]` calls it
 
-`--list FILE` runs the modules a list file names (tests/portability.txt, signing.txt: the portability legs' subsets) instead of every
-tests/test_*.py: one module per line, `#` comments and blank lines allowed. A name that is padded, repeated, not a
-`test_*` module or has no file exits 2 before anything runs. Exit 2 is also a bad --jobs or --list given with modules.
-
-`--shard I/N` runs one of N disjoint, balanced parts of the selected modules (the list, or every module): the modules
-are dealt out longest first, each to the part with the least file size so far. The N parts together run every module
+`--shard I/N` runs one of N disjoint, balanced parts of the selected modules (every tests/test_*.py, or the
+ones named): the modules are dealt out longest first, each to the part with the least file size so far. The N parts together run every module
 once. A value that is not I/N with 1 <= I <= N exits 2 before anything runs.
 """
 import argparse
@@ -44,32 +40,6 @@ def modules(names):
     if names:
         return [n.removeprefix("tests.").removesuffix(".py") for n in names]
     return longest_first(p.stem for p in TESTS.glob("test_*.py"))
-
-
-def read_list(path):
-    """The module names of a list file, in the order a full run starts them; ValueError (the line and why) on a padded, repeated or missing one."""
-    names, seen = [], set()
-    try:
-        lines = Path(path).read_text(encoding="utf-8").splitlines()
-    except OSError as e:
-        raise ValueError(f"cannot read list {path}: {e.strerror or e}")
-    for no, raw in enumerate(lines, 1):
-        if not raw.strip() or raw.lstrip().startswith("#"):
-            continue
-        where = f"{path}:{no}"
-        if raw != raw.strip():
-            raise ValueError(f"{where}: name {raw!r} is padded with blanks")
-        if not re.fullmatch(r"test_\w+", raw):
-            raise ValueError(f"{where}: {raw!r} is not a test_<name> module")
-        if raw in seen:
-            raise ValueError(f"{where}: {raw} is listed twice")
-        if not (TESTS / f"{raw}.py").is_file():
-            raise ValueError(f"{where}: no module tests/{raw}.py")
-        seen.add(raw)
-        names.append(raw)
-    if not names:
-        raise ValueError(f"{path}: the list names no module")
-    return longest_first(names)
 
 
 def parse_shard(text):
@@ -104,32 +74,19 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--jobs", "-j", type=int, default=os.cpu_count() or 2,
                     help="modules run at once (default: the CPU count)")
-    ap.add_argument("--list", dest="list_file", metavar="FILE",
-                    help="run the modules this list file names (one per line) instead of every test module")
     ap.add_argument("--shard", metavar="I/N",
                     help="run only shard I of N (1 <= I <= N) of the selected modules, dealt out longest first")
     ap.add_argument("module", nargs="*", help="test modules to run (default: every tests/test_*.py)")
     args = ap.parse_args(argv)
     if args.jobs < 1:
         ap.error("--jobs must be 1 or more")
-    if args.list_file is not None and not args.list_file.strip():
-        ap.error("--list needs a file name")
-    if args.list_file and args.module:
-        ap.error("--list and module names are exclusive")
     shard = None
     if args.shard is not None:
         try:
             shard = parse_shard(args.shard)
         except ValueError as e:
             ap.error(str(e))
-    if args.list_file:
-        try:
-            todo = read_list(args.list_file)
-        except ValueError as e:
-            print(f"run_parallel: {e}", file=sys.stderr)
-            return 2
-    else:
-        todo = modules(args.module)
+    todo = modules(args.module)
     if shard:
         todo = shard_of(todo, *shard)
         if not todo:

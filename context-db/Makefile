@@ -53,7 +53,7 @@
 #   make -C $BATON/context-db review-gate [BASE=origin/main] [SKIP_BUMP=1]  # tier 0 of the review: leak shapes on added lines, bumps
 #   make -C $BATON/context-db review-gate-tree                                # leak shapes over EVERY tracked file (#95), not the diff
 #   make -C $BATON/context-db review-evidence [BASE=origin/main]           # the evidence file the reviewer reads (.review/evidence.md)
-#   make -C $BATON/context-db test [T=test_kb] [JOBS=N] [TEST_LIST=tests/portability.txt] [TEST_SHARD=1/2] # the engine's stdlib unittest suite (context-db/tests/) on a throw-away store; T= runs one file, JOBS= caps the parallel modules, TEST_LIST= runs the modules of a list file, TEST_SHARD=I/N one balanced part of the modules
+#   make -C $BATON/context-db test [T=test_kb] [JOBS=N] [TEST_SHARD=1/3] # the engine's stdlib unittest suite (context-db/tests/) on a throw-away store; T= runs one file, JOBS= caps the parallel modules, TEST_SHARD=I/N one balanced part of the modules
 #   make -C $BATON/context-db eval-check                # static check of evals/ (no tokens): case format, trigger suites
 #   make -C $BATON/context-db eval [SKILL=pr-open] [MODEL=sonnet] [RUNS=3] [JOBS=4] [JSON_DIR=<dir>]  # run the eval suite (SPENDS TOKENS)
 #   make -C $BATON/context-db sync-check                # warn when the kit checkout is ahead of origin or the last sync errored
@@ -182,18 +182,17 @@ verify:
 # file (tests/test_kb.py) instead of the full discovery. ISOLATED=1, the old opt-in, is accepted and changes nothing.
 # The full suite runs one module per process, JOBS at a time (default: the CPU count; tests/run_parallel.py, #615),
 # each on its own blank store that the test package builds; JOBS=1 runs it serially, as a busy host may want.
-# TEST_LIST=tests/portability.txt (or signing.txt) runs only the modules that file names (the portability legs of ci.yml); with no TEST_LIST it is the
-# full suite, which `make ci` and the kit-verify job run. TEST_SHARD=I/N runs part I of N of that selection (the macos
-# job's two parallel halves; tests/run_parallel.py --shard). TEST_LIST and TEST_SHARD reach the runner only from the
-# top-level call (MAKELEVEL 0): a make that a test starts inherits them through MAKEFLAGS, and a nested `make test`
-# must run what it was asked for, not a part of the outer run. T= runs one file and wins over both.
+# TEST_SHARD=I/N runs part I of N of the modules (the macos job's three parallel parts; tests/run_parallel.py --shard);
+# with none it is the full suite, which `make ci` and the kit-verify job run. TEST_SHARD reaches the runner only from the
+# top-level call (MAKELEVEL 0): a make that a test starts inherits it through MAKEFLAGS, and a nested `make test` must
+# run what it was asked for, not a part of the outer run. T= runs one file and wins over it.
 test:
 ifdef T
 	@tmp="$$(mktemp -d)"; trap 'rm -rf "$$tmp"' EXIT; ctx="$$tmp/.context"; \
 	  CONTEXT_ROOT="$$ctx" $(PY) $(BIN)/kb.py init --blank >/dev/null && CONTEXT_ROOT="$$ctx" $(PY) $(BIN)/kb.py config-set environment ci >/dev/null && \
 	  cd $(BIN)/.. && CONTEXT_ROOT="$$ctx" env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_JOB_DIR -u KIT_SCRATCH $(PY) -m unittest tests.$(T) -v
 else
-	@cd $(BIN)/.. && env -u CONTEXT_ROOT -u CLAUDE_CODE_SESSION_ID -u CLAUDE_JOB_DIR -u KIT_SCRATCH $(PY) tests/run_parallel.py $(if $(JOBS),--jobs $(JOBS),) $(if $(filter 0,$(MAKELEVEL)),$(if $(TEST_LIST),--list $(TEST_LIST),) $(if $(TEST_SHARD),--shard $(TEST_SHARD),),)
+	@cd $(BIN)/.. && env -u CONTEXT_ROOT -u CLAUDE_CODE_SESSION_ID -u CLAUDE_JOB_DIR -u KIT_SCRATCH $(PY) tests/run_parallel.py $(if $(JOBS),--jobs $(JOBS),) $(if $(filter 0,$(MAKELEVEL)),$(if $(TEST_SHARD),--shard $(TEST_SHARD),),)
 endif
 
 # make kit-verify [STALE=90]  — every skill/agent carries the versioning frontmatter
