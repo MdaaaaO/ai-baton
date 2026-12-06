@@ -380,7 +380,7 @@ class ScheduledSweep(unittest.TestCase):
         args = self.tmp / "sweep-args"
         self.set_sweep(f'echo "$*" > {args}')
         self.run_tick()
-        self.assertEqual(args.read_text().strip(), "--kill --min-ended-minutes 30")
+        self.assertEqual(args.read_text().strip(), "--kill --min-ended-minutes 30 --caller heartbeat")
 
     def test_a_failing_sweep_never_stops_the_heartbeat(self):
         self.set_sweep('echo "boom"; exit 7')

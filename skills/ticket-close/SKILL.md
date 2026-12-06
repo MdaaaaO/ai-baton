@@ -2,8 +2,8 @@
 name: ticket-close
 description: "Checklist for closing a ticket (Jira or GitHub issues): outcome comment with one pointer line per DW id (evidence_check), close reason, delivering PRs linked, context-doc flush. Invoke when a ticket's work is finished, decided against, or abandoned."
 metadata:
-  version: "26"
-  updated: "2026-12-02"
+  version: "27"
+  updated: "2026-12-06"
   reviewed: "2026-11-04"
   facts: "tracker.kind,tracker.close_reasons,tracker.mcp_tools.edit,tracker.mcp_tools.transitions_list"
 user-invocable: true
@@ -14,8 +14,7 @@ user-invocable: true
 A closed ticket should let anyone reconstruct what shipped and what was deliberately left, from the
 ticket alone. One final comment, the correct transition, links intact.
 
-**Pick the adapter first:** the resolved-profile block already in your SessionStart context names `tracker: kind=…`; once a compaction drops that block, or it never printed, fall back to `python3 $BATON/context-db/bin/kit_profile.py get tracker.kind` (from the workspace root). Follow **exactly one** adapter below. Any other kind → say "no tracker adapter for
-kind X in this environment" and stop.
+**Adapter:** read `tracker.kind` from the resolved-profile block in your context, or `python3 $BATON/context-db/bin/kit_profile.py get tracker.kind` (from the workspace root) once a compaction dropped it; the one-adapter rule is `ticket-open` § Pick the adapter. Follow exactly one adapter below. Any other kind → say there is no tracker adapter for kind X here and stop, never improvise.
 
 ## Core — every tracker
 
