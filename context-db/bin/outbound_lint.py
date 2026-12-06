@@ -56,7 +56,7 @@ Posts from a tool call (the PreToolUse hook, `ctx_adapter.py hook pre-tool-use`,
   no command word (`ssh h gh pr comment …`; `_unexplained`). Only a call that is positively no post is None: a read,
   a post form that types no text, a mention. Shell words past `SHELL_MAX` (262,144 characters, = `LINT_MAX`),
   summed over every script the command holds, are split by a linear reader that gives shlex's words, so the verdict
-  is the same; such a command is read up to `POSTS_MAX` (64) posts, and past that it is denied. A text, file or
+  is the same; such a command is read up to `POSTS_MAX` (64) posts and `WORDS_MAX` words, and past either denied. A text, file or
   command past `BODY_MAX` (8 MiB) is not read and is denied for its size. A `$(cat f)` in a value adds the file.
   `check_post(post)` is the hook's verdict: `secret` and `attribution` deny (a commit message is checked for those
   two only), as does `too-large`; a chat send that is not a draft is denied unless the env store's
@@ -653,7 +653,7 @@ FOOTER_RE = re.compile(r"session `[^`\n]+`")  # the self-identifier `kit_profile
 # slowest input measured takes about 2 s.
 BODY_MAX = 8 << 20
 TOO_LARGE = "past BODY_MAX"  # in a "not checked" label: the text was not read for its size, so `check_post` denies
-TOO_MANY = "past POSTS_MAX"  # in a "not checked" label: the rest of a long command was not read, so it denies too
+TOO_MANY = "left unread past SHELL_MAX"  # in a "not checked" label: part of a long command was not read: it denies
 # SHELL_MAX bounds the shell words (heredoc and `$(cat <<…)` bodies cut out) one command splits into words, summed
 # over every script it holds (`bash -c`, `eval`, `bash <<EOF`): `shlex` builds a long word one character at a time,
 # quadratic in its length (1 MB took 16 s), and twelve scripts each under the bound still cost a second each.
@@ -661,9 +661,12 @@ TOO_MANY = "past POSTS_MAX"  # in a "not checked" label: the rest of a long comm
 # other: each post, its values and its body files (quotes, `cd`, a heredoc that writes the file), so the verdict is
 # the one a shorter command gets. A post GitHub takes fits many times over.
 SHELL_MAX = LINT_MAX
-# Past SHELL_MAX each post costs a look through the whole command (is a value single-quoted?), so a long command
-# is read up to POSTS_MAX posts; past that the rest is not read and the call is denied (no real command holds more).
+# Past SHELL_MAX each post costs a look through the whole command (is a value single-quoted?) and each word a few
+# microseconds of reading, so a long command is read up to POSTS_MAX posts and WORDS_MAX words (word breaks
+# counted: whitespace runs, operators, quotes); past either the call is denied, as no real command holds that many.
 POSTS_MAX = 64
+WORDS_MAX = 1 << 17
+_WORD_BREAK_RE = re.compile(r"[ \t\r\n;&|()<>'\"]+")
 DENY_RULES = ("secret", "attribution")
 CHAT_SEND_VALUES = ("deny", "allow")
 # The candidate test, run on the command with its line continuations joined. A call it matches either is a post
@@ -1195,6 +1198,7 @@ class Scan:
         self.docs: list[tuple[str, bool]] = []
         self.big: list[tuple[str, int]] = []
         self.cwd = ""
+        self.crowded = False  # past SHELL_MAX and WORDS_MAX: not split, so not read
         self._gen: tuple[str, int, set[str]] | None = None
 
         def cut(m: re.Match) -> str:
@@ -1209,8 +1213,10 @@ class Scan:
         else:
             budget[0] -= len(self.flat)
             self.long = budget[0] < 0
+        self.crowded = self.long and len(_WORD_BREAK_RE.findall(self.flat)) > WORDS_MAX
         try:
-            toks, self.ok = (_fast_tokens(self.flat) if self.long else _raw_tokens(self.flat)), True
+            toks, self.ok = ([], False) if self.crowded else (
+                (_fast_tokens(self.flat) if self.long else _raw_tokens(self.flat)), True)
         except ValueError:
             toks, self.ok = [], False
         self.segments: list[tuple[list[str], str, list[tuple[str, str]]]] = []
@@ -1399,13 +1405,16 @@ def _bash_posts(cmd: str, cwd: str, depth: int, budget: list[int] | None = None)
     if depth > 3:
         return [_unparsed("nested too deep")] if candidate else []
     sc = Scan(cmd, budget)
+    if sc.crowded:
+        return [_post("comment", "a post command", [(
+            f"command (more than {WORDS_MAX} words past SHELL_MAX: {TOO_MANY})", None)])] if candidate else []
     if not sc.ok:
         return [_unparsed("its quotes do not parse")] if candidate else []
     posts: list[dict] = []
     for i, (args, _, _) in enumerate(sc.segments):
         if sc.long and budget[1] < 0:
             return posts + [_post("comment", "a post command", [(
-                f"command (more posts than {POSTS_MAX} in shell words past SHELL_MAX, {TOO_MANY})", None)])]
+                f"command (more than {POSTS_MAX} posts past SHELL_MAX: the rest {TOO_MANY})", None)])]
         if args[0] == "cd" and len(args) > 1:  # later segments of this command run there
             cwd = _resolve(sc.expand(args[1]), cwd)
             continue

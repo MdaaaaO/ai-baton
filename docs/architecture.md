@@ -129,7 +129,8 @@ the shape lists. It runs in two places:
     characters) only the secret and attribution checks run, on all of the text, and one `skipped` result names the
     rules that did not (it blocks on `review` and `reply`, it is a warning in the hook). Shell words past `SHELL_MAX`
     (262,144 characters, summed over the scripts a command holds) are split by a linear reader that gives shlex's
-    words, so the verdict is the same; such a command is read up to `POSTS_MAX` (64) posts and denied past that.
+    words, so the verdict is the same; such a command is read up to `POSTS_MAX` (64) posts and `WORDS_MAX` (131,072)
+    words, and denied past either.
     Past `BODY_MAX` (8 MiB) nothing is read, so the hook denies the call and names the size. The reasons are beside
     the constants in `outbound_lint.py`.
 - **After the session**: `session_retro.py` finds the posts with the same parser (`outbound_lint.scan`, `_opts`,

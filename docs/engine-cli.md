@@ -1382,7 +1382,7 @@ Posts from a tool call (the PreToolUse hook, `ctx_adapter.py hook pre-tool-use`,
   no command word (`ssh h gh pr comment …`; `_unexplained`). Only a call that is positively no post is None: a read,
   a post form that types no text, a mention. Shell words past `SHELL_MAX` (262,144 characters, = `LINT_MAX`),
   summed over every script the command holds, are split by a linear reader that gives shlex's words, so the verdict
-  is the same; such a command is read up to `POSTS_MAX` (64) posts, and past that it is denied. A text, file or
+  is the same; such a command is read up to `POSTS_MAX` (64) posts and `WORDS_MAX` words, and past either denied. A text, file or
   command past `BODY_MAX` (8 MiB) is not read and is denied for its size. A `$(cat f)` in a value adds the file.
   `check_post(post)` is the hook's verdict: `secret` and `attribution` deny (a commit message is checked for those
   two only), as does `too-large`; a chat send that is not a draft is denied unless the env store's

@@ -1038,6 +1038,20 @@ class SizePolicy(unittest.TestCase):
         self.assertTrue(any(x.startswith("too-large") and str(ol.POSTS_MAX) in x for x in v["deny"]), v)
         self.assertEqual(ol.check_post(ol.extract("Bash", {"command": posts}, ""), tracker=False)["deny"], [])
 
+    def test_past_the_shell_size_a_command_with_more_words_than_words_max_is_denied(self):
+        """Each word past SHELL_MAX costs a few microseconds (a million `a;` took 3.5 s, eight 28 s), so a long
+        command with more than WORDS_MAX words is not split: denied fast, never a silent pass or a hook timeout.
+        A long command of few words is read, and one that is no post stays none."""
+        many = "gh pr comment 1 --body ok; echo " + "a;" * (ol.WORDS_MAX + 10)
+        self.assertGreater(len(many), ol.SHELL_MAX)
+        start = time.perf_counter()
+        v = ol.check_post(ol.extract("Bash", {"command": many}, ""), tracker=False)
+        self.assertLess(time.perf_counter() - start, 2)
+        self.assertTrue(any(x.startswith("too-large") and str(ol.WORDS_MAX) in x for x in v["deny"]), v)
+        self.assertIsNone(ol.extract("Bash", {"command": "echo " + "a;" * (ol.WORDS_MAX + 10)}, ""))
+        few = f"echo {'x' * 300_000} && gh pr comment 1 --body ok"
+        self.assertEqual(ol.check_post(ol.extract("Bash", {"command": few}, ""), tracker=False)["deny"], [])
+
     def test_past_body_max_a_post_is_denied_for_its_size(self):
         """Past BODY_MAX nothing is read, so the hook denies the call and names the size instead of letting it
         through unchecked: a body file, a stdin file, a command, an MCP text. A command that is no post stays none."""
