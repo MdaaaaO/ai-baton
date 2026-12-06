@@ -38,7 +38,8 @@ class Patterns(unittest.TestCase):
                     "sessions/Zed/x.md", "sessions/archive/a/x.md"):
             self.assertTrue(ignored(rel), rel)
         for rel in ("sessions/s1.md", "sessions/archive/s1.md", "sessions/archive.md", "sessions/a.md",
-                    "sessions/_ledger.md", "sessions/archive/_x.md", "epic/e.md", "notes.md"):
+                    "sessions/_ledger.md", "sessions/archive/_x.md", "epic/e.md", "notes.md",
+                    "team/sessions/x/y.md", "team/sessions/archive/x/y.md"):  # the patterns are anchored at the root
             self.assertFalse(ignored(rel), rel)
 
 
