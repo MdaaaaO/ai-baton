@@ -200,20 +200,47 @@ class DeadRunner(ScanHarness, unittest.TestCase):
         self.assertRegex(r.stdout, r"^PR QUEUE: 0 new · pending_auto=0 · runner_died=1 · errors=0 ")
         self.assertEqual(self.count("runner_dead"), 1)
 
-    def test_two_marks_run_out_of_order_write_one_report(self):
+    def two_sweeps(self):
+        """Two sweeps before either is marked (a --fork and a --monitor tick); returns env and both run dirs."""
         self.cfg()
         self.hand_over()
         env = self.env_for(OLD, now=self.late())
         dirs = []
-        for _ in range(2):   # two sweeps before either is marked (a --fork and a --monitor tick)
+        for _ in range(2):
             r = self.run_scan(env)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             dirs.append(re.search(r" out=(\S+)", r.stdout).group(1)); time.sleep(1.1)   # run dirs are named by the second
         self.assertNotEqual(dirs[0], dirs[1])
+        return env, dirs
+
+    def mark(self, env, d):
+        return subprocess.run(["bash", str(KIT / "skills/pr-scan/pr-scan.sh"), "--mark-only", "--run", d, "--quiet"], env=env, capture_output=True, text=True, timeout=60)
+
+    def test_two_marks_run_out_of_order_write_one_report(self):
+        env, dirs = self.two_sweeps()
         for d in reversed(dirs):
-            m = subprocess.run(["bash", str(KIT / "skills/pr-scan/pr-scan.sh"), "--mark-only", "--run", d, "--quiet"], env=env, capture_output=True, text=True, timeout=60)
+            m = self.mark(env, d)
             self.assertEqual(m.returncode, 0, m.stdout + m.stderr)
         self.assertEqual(self.count("runner_dead"), 1)
+
+    def test_two_marks_write_one_report_on_a_host_without_flock(self):
+        from tests.test_portable_lib import path_without
+        env, dirs = self.two_sweeps()
+        env = {**env, "PATH": path_without("flock")}   # with_lock falls back to its lock dir
+        for d in reversed(dirs):
+            m = self.mark(env, d)
+            self.assertEqual(m.returncode, 0, m.stdout + m.stderr)
+        self.assertEqual(self.count("runner_dead"), 1)
+
+    def test_an_unparseable_ledger_fails_the_mark_and_writes_no_report(self):
+        env, dirs = self.two_sweeps()
+        led = self.state_dir / "ledger.jsonl"
+        led.write_text(led.read_text() + "{not json\n")
+        m = self.mark(env, dirs[0])
+        self.assertEqual(m.returncode, 5, m.stdout + m.stderr)
+        self.assertIn("not valid JSONL", m.stderr)
+        self.assertEqual(led.read_text().count('"runner_dead"'), 0)
+        self.assertFalse((Path(dirs[0]) / ".marked").exists())   # a retry may try again
 
     # config and clock validation
     def test_a_bad_bound_exits_2_naming_the_key(self):

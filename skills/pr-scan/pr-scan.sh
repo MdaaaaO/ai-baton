@@ -154,18 +154,18 @@ mark_run(){
   drows=$(jq -c --arg ts "$ts" --argjson m "$MAXROWS" "$pick"' | select(.runner_dead != null and (.runner_dead.reported | not)) | {repo, pr, head, status:"runner_dead", ts:$ts, src, kind, ticks:.runner_dead.ticks}' "$file") \
     || { echo "pr-scan --mark-only: could not render the runner_dead rows from $dir" >&2; rm -f "$dir/.marked"; return 5; }
   if [ -n "$drows" ]; then
-    # the ledger-append runs inside this lock, so the check and the write are one step; a host with no `flock` checks once, unlocked
+    # the ledger-append runs inside this lock (with_lock: flock, else the lock dir), so the check and the write are one step
     mark_dead_locked(){
-      local fresh
-      fresh=$(jq -c --slurpfile led <(jq -sc . "$LEDGER" 2>/dev/null || echo '[]') '. as $r | select(
-          [$led[0][] | select(.repo == $r.repo and .pr == $r.pr and .head == $r.head) | .status] as $st
+      local fresh ledj
+      # an unparseable ledger fails the mark (the sweep reads the same failure as exit 4): never "no runner_dead yet"
+      ledj=$(jq -sc . "$LEDGER" 2>/dev/null) || { echo "pr-scan --mark-only: $LEDGER is not valid JSONL — not writing runner_dead" >&2; return 5; }
+      fresh=$(jq -c --argjson led "$ledj" '. as $r | select(
+          [$led[] | select(.repo == $r.repo and .pr == $r.pr and .head == $r.head) | .status] as $st
           | ($st | to_entries | map(select(.value | IN("surfaced","announced","handed","runner_dead") | not)) | (last.key // -1)) as $last
           | $st[($last + 1):] | any(. == "runner_dead") | not)' <<<"$drows") || return 5
       [ -z "$fresh" ] || printf '%s\n' "$fresh" | bash "$LEDGER_APPEND" "$LEDGER"
     }
-    if command -v flock >/dev/null 2>&1; then
-      ( flock -w 15 8 || exit 3; mark_dead_locked ) 8>"$ROOT/.dead-report.lock"; drc=$?
-    else mark_dead_locked; drc=$?; fi
+    ( n=0; until with_lock "$ROOT/.dead-report.lock"; do n=$((n + 1)); [ "$n" -lt 150 ] || exit 3; sleep 0.1; done; mark_dead_locked ); drc=$?
     if [ "$drc" != 0 ]; then rm -f "$dir/.marked"; echo "pr-scan --mark-only: the runner_dead rows were not written (rc=$drc)" >&2; return "$drc"; fi
   fi
   # the hidden unseen rows the brief named (announced.json): an `announced` row each, never `surfaced`
