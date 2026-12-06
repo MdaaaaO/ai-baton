@@ -94,6 +94,10 @@ AUTO_MAXF=$(jq -r '.auto_approve.max_files // 10' "$CFG"); AUTO_MAXL=$(jq -r '.a
 AUTOC_MODE=$(jq -r '.auto_comment.mode // "off"' "$CFG"); AUTOC_PRIOS=$(jq -c '.auto_comment.prios // [1]' "$CFG")
 AUTOC_MAX=$(jq -r '.auto_comment.max_per_tick // 3' "$CFG")
 AUTOC_REREVIEW=$(jq -r '.auto_comment.include_re_review // false' "$CFG")
+# dead_runner_ticks (#901): after this many consecutive ticks that handed a row to a runner with no ledger status on its head, the
+# row takes no more max_per_tick slots. A whole number, 1 or more (default 3); anything else is a usage error, never a silent default.
+AUTOC_DEAD=$(jq -r '.auto_comment | if type == "object" and has("dead_runner_ticks") then (.dead_runner_ticks | tojson) else "3" end' "$CFG")
+[[ $AUTOC_DEAD =~ ^[1-9][0-9]{0,5}$ ]] || { echo "pr-scan: auto_comment.dead_runner_ticks must be a whole number from 1 to 999999, got $AUTOC_DEAD (config.json)" >&2; exit 2; }
 TRIVIAL=$(dirname "$0")/../pr-review/scripts/trivial-check.py
 ROW_STATE=$(dirname "$0")/row-state.py
 eval "$(python3 "$KIT/context-db/bin/kit_profile.py" gh-env)"  # github.sandbox_token_prefix, if any
@@ -128,6 +132,12 @@ mark_run(){
   ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   rows=$(jq -c --arg ts "$ts" --argjson m "$MAXROWS" "$pick"' | select(.surfaced|not) | {repo, pr, head, status:"surfaced", ts:$ts, src, kind, auto:(.auto.eligible // false)}' "$file") \
     || { echo "pr-scan --mark-only: could not render the surfaced rows from $dir" >&2; rm -f "$dir/.marked"; return 5; }
+  # the tick's hand-offs (#901): a `handed` row per C-eligible row of the run (a runner takes it this tick), and once a
+  # `runner_dead` row for a row the sweep found dead (its bound passed with no ledger status). Both are bookkeeping: no status of the head.
+  hrows=$(jq -c --arg ts "$ts" '.[] | ((select(.kind != "done" and (.auto_comment.eligible // false) == true) | {repo, pr, head, status:"handed", ts:$ts, src, kind}),
+      (select(.runner_dead != null and (.runner_dead.reported | not)) | {repo, pr, head, status:"runner_dead", ts:$ts, src, kind, ticks:.runner_dead.ticks}))' "$dir/queue.json") \
+    || { echo "pr-scan --mark-only: could not render the handed rows from $dir" >&2; rm -f "$dir/.marked"; return 5; }
+  [ -z "$hrows" ] || rows=${rows:+$rows$'\n'}$hrows
   # the hidden unseen rows the brief named (announced.json): an `announced` row each, never `surfaced`
   if [ -f "$dir/announced.json" ]; then
     arows=$(jq -c --arg ts "$ts" '.[] | select((.surfaced|not) and (.announced|not)) | {repo, pr, head, status:"announced", ts:$ts, src, kind}' "$dir/announced.json") \
@@ -422,6 +432,15 @@ while IFS= read -r row; do
   # ledger: every status ever recorded for THIS head (order-independent — no grep on serialised key order)
   lset=$(jq -c --arg repo "$repo" --argjson pr "$num" --arg h "$head" '[.[] | select(.repo==$repo and .pr==$pr and .head==$h)]' <<<"$LEDGER_JSON")
   has(){ jq -e --arg s "$1" 'map(.status) | index($s)' >/dev/null <<<"$lset"; }
+  # dead runner (#901): `handed` rows (one per tick that gave this head to a runner) after the head's last real ledger status. `surfaced`,
+  # `announced`, `handed` and `runner_dead` are bookkeeping, every other status is the runner (or a person) answering, which clears the count.
+  # Read from the whole head's rows, before the transient post_failed rows below are dropped. A new head has its own rows, so starts at 0.
+  rd=$(jq -c --argjson n "$AUTOC_DEAD" 'map(.status) as $st
+    | ($st | to_entries | map(select(.value | IN("surfaced","announced","handed","runner_dead") | not)) | (last.key // -1)) as $last
+    | .[($last + 1):] as $tail
+    | ($tail | map(select(.status == "handed")) | length) as $c
+    | {ticks: $c, dead: ($c >= $n), reported: ($tail | any(.status == "runner_dead"))}' <<<"$lset")
+  rd_dead=0; [ "$(jq -r .dead <<<"$rd")" = true ] && rd_dead=1
   # a `--pr` key the union lacked skipped the sweep's pre-filters: the one on a terminal ledger status of this head still holds
   [ "$pr_only" = true ] && jq -e 'any(.[]; .status | IN("skipped","shadow_approve","auto_approved","shadow_comment","auto_approved_clean"))' >/dev/null <<<"$lset" && { dropped_done=$((dropped_done+1)); continue; }
   # the one case where our last review does not anchor my_head (a thread reply on a new head): it reads the live head, yet every review of ours there is a
@@ -510,7 +529,7 @@ while IFS= read -r row; do
   # STOP finding sent it back to the interactive walk — it stays an ordinary row but never re-counts toward
   # the cap), `uncertain` (a submit that ended in exit 7 with no review id) or blocked by `post_failed` rows (row-state.py 5d), capped at `max_per_tick` runners this tick.
   claimed_by=$(jq -r --arg k "$(tr '[:upper:]' '[:lower:]' <<<"$key")" '(.[$k] // []) | join(", ")' <<<"$CLAIMS" 2>/dev/null) || claimed_by=""
-  ac_eligible=false; ac_reason="mode off"
+  ac_eligible=false; ac_reason="mode off"; rd_row=null
   if [ "$AUTOC_MODE" != off ]; then
     if [ "${#PR_KEYS[@]}" -gt 0 ]; then ac_reason="single-PR run (--pr)"   # the slots and the claims' freed slot are read over every row: not readable here
     elif [ "$kind" = follow_up ]; then ac_reason="follow-up"
@@ -522,6 +541,7 @@ while IFS= read -r row; do
     elif [ "$post_failed" = 1 ]; then ac_reason="$pf"   # GitHub refused the request; a person fixes it (row-state.py 5d)
     elif in_list "$author" "$BOTS"; then ac_reason="bot author"
     elif ! jq -ne --argjson p "$prio_val" --argjson list "$AUTOC_PRIOS" '$list | index($p) != null' >/dev/null; then ac_reason="prio $prio_val not in auto_comment.prios"
+    elif [ "$rd_dead" = 1 ]; then ac_reason="runner died"   # handed to a runner $AUTOC_DEAD ticks running, no ledger status: no slot (#901)
     elif [ "$ac_count" -ge "$AUTOC_MAX" ]; then ac_reason="max_per_tick reached"
     else ac_eligible=true; ac_reason=""; ac_count=$((ac_count+1))
     fi
@@ -530,6 +550,7 @@ while IFS= read -r row; do
   # what they are with no claim file (`ac_pre`). A claimed row whose claim-free answer was a slot, the cap or the prio list
   # reads `claimed by <session>` and is never C; the slot it held is handed over after the cut (step 4), to a shown row only.
   ac_pre=$ac_eligible
+  [ "$ac_reason" = "runner died" ] && rd_row=$rd
   if [ -n "$claimed_by" ] && { [ "$ac_eligible" = true ] || [ "$ac_reason" = "max_per_tick reached" ] || [ "${ac_reason#prio }" != "$ac_reason" ]; }; then
     ac_eligible=false; ac_reason="claimed by $claimed_by"
   fi
@@ -539,11 +560,11 @@ while IFS= read -r row; do
     --argjson humans "$humans" --argjson approved "$approved" --argjson changes "$changes" --argjson threads "$threads" \
     --arg bot "$bot" --arg lstatus "$lstatus" --argjson surfaced "$surfaced" --argjson announced "$announced" --argjson deg "$deg" --argjson deep "$DEEP" --arg url "$(jq -r .html_url <<<"$pr")" --argjson auto "$auto" \
     --argjson req "$(jq -c '[.requested_reviewers[].login] + [.requested_teams[].slug | "@"+.]' <<<"$pr")" \
-    --argjson prio "$prio_val" --argjson mine "$mine_cur" --argjson ac_eligible "$ac_eligible" --arg ac_reason "$ac_reason" --arg claimed_by "$claimed_by" --argjson ac_pre "$ac_pre" \
+    --argjson prio "$prio_val" --argjson mine "$mine_cur" --argjson ac_eligible "$ac_eligible" --arg ac_reason "$ac_reason" --arg claimed_by "$claimed_by" --argjson ac_pre "$ac_pre" --argjson rdead "$rd_row" \
     '{repo:$repo, pr:$pr, head:$head, src:$src, kind:$kind, author:$author, title:$title, updated:$upd, base:$base,
       lines:($add+$del), files:$files, humans:$humans, approved:$approved, changes_requested:$changes, threads:$threads,
       bot:$bot, ledger:$lstatus, surfaced:$surfaced, announced:$announced, degraded:$deg, deep:(($add+$del)>$deep), url:$url, requested:$req, auto:$auto,
-      auto_comment: {eligible:$ac_eligible, reason:$ac_reason}, claimed_by:$claimed_by, ac_pre:$ac_pre,
+      auto_comment: {eligible:$ac_eligible, reason:$ac_reason}, claimed_by:$claimed_by, ac_pre:$ac_pre, runner_dead:$rdead,
       mine:$mine, prio:$prio}' >> "$OUT/candidates.jsonl"
 done < "$OUT/union.jsonl"
 # the cache for the next sweep: this sweep's clean entries over the old ones still in the union (a cap-deferred row keeps its entry)
