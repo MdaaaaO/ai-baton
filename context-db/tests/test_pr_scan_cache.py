@@ -603,7 +603,7 @@ class SelfModeSkillText(unittest.TestCase):
         ref = (KIT / "skills" / "pr-review" / "reference" / "self.md").read_text()
         for needle in ("never calls `submit-review.sh` or `reply-threads.sh`", "posts nothing", "no commit, no push",
                        '"status":"self_reviewed"', "scripts/ledger-append.sh", "refuses", "differs from the reviewed head",
-                       "takes no `:review` claim and releases none", "as in `SKILL.md`", "written by hand"):
+                       "takes no `:review` claim and releases none", "releases it at the end of the run", "as in `SKILL.md`", "written by hand"):
             self.assertIn(needle, ref)
 
     def test_the_other_paths_of_the_skill_are_still_there(self):
