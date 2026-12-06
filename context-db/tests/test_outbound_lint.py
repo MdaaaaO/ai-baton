@@ -616,7 +616,14 @@ class RenderedSpellings(unittest.TestCase):
             "an empty tag pair inside the name": ".cla<b></b>" + "ude" + SL + "x",
             "a word-break tag inside the name": ".cla<wbr>" + "ude" + SL + "x",
             "a percent-encoded dot in a link target": "[a](%2E" + "claude" + SL + "x)",
-            "a percent-encoded slash": "." + "claude%2F" + "x",
+            "a percent-encoded slash in a link target": "[a](." + "claude%2F" + "x)",
+            "an entity for a zero-width space": ".cla&#" + "8203;ude" + SL + "x",
+            "a named zero-width space": ".cla&Zero" + "WidthSpace;ude" + SL + "x",
+            "a named soft hyphen": ".cla&s" + "hy;ude" + SL + "x",
+            "an entity for a byte-order mark": ".cla&#x" + "FEFF;ude" + SL + "x",
+            "a closing underscore before the slash": "_." + "claude_" + SL + "x",
+            "underscores around the name": "._" + "claude_" + SL + "x",
+            "a single tilde pair": "~." + "claude~" + SL + "x",
             "an entity in the store": "&#46;" + "context" + SL + "x",
             "a home dir of entities": "&#" + "47;home&#" + "47;u&#" + "47;x",
             "a home dir in emphasis": "_" + home + "u" + SL + "x_",
@@ -624,9 +631,9 @@ class RenderedSpellings(unittest.TestCase):
             "an escaped path outside a code span": "\\." + "claude\\" + SL + "x",
         }
         # every Default_Ignorable_Code_Point range GitHub shows as nothing, inside the name and before the slash
-        for ch in ("­", "͏", "؜", "ᅟ", "឴", "᠎", "​", "‍", "‏",
-                   "‪", "‮", "⁠", "⁦", "⁩", "⁯", "ㅤ", "︀", "️",
-                   "﻿", "ﾠ", "￰", "\U0001bca0", "\U0001d173", "\U000e0001", "\U000e0fff"):
+        for ch in ("\u00ad", "\u034f", "\u061c", "\u115f", "\u17b4", "\u180e", "\u200b", "\u200d", "\u200f",
+                   "\u202a", "\u202e", "\u2060", "\u2066", "\u2069", "\u206f", "\u3164", "\ufe00", "\ufe0f",
+                   "\ufeff", "\uffa0", "\ufff0", "\U0001bca0", "\U0001d173", "\U000e0001", "\U000e0fff"):
             refused[f"U+{ord(ch):04X} inside the name"] = ".cla" + ch + "ude" + SL + "x"
             refused[f"U+{ord(ch):04X} before the slash"] = "." + "claude" + ch + SL + "x"
         for what, text in refused.items():
@@ -642,28 +649,50 @@ class RenderedSpellings(unittest.TestCase):
             "intraword underscores": ".cla_" + "ude_" + SL + "x",  # `_` is no emphasis inside a word
             "a dunder name": "__init__.py",
             "an entity that is no path": "a &amp; b &lt;c&gt; 50%2E",
-            "an accent is visible": ".clá" + "ude" + SL + "x",  # a combining mark (Mn) renders
+            "an accent is visible": ".cla\u0301" + "ude" + SL + "x",  # a combining mark (Mn) renders
             # a code span and a fenced block show their text as typed: an escape or entity there is no path
             "an escaped regex in a code span": "`\\." + "claude\\" + SL + "`",
             "an entity in a code span": "`&#46;" + "claude" + SL + "x`",
             "an entity in a double-backtick span": "``&#46;" + "claude" + SL + "x``",
+            # GitHub shows a percent-encoded character in prose as typed; only a link target is decoded
+            "a percent-encoded dot in prose": "%2E" + "claude" + SL + "x",
+            # a closer with no opener is a literal character
+            "a lone underscore before the slash": "." + "claude_" + SL + "x",
+            "a lone tilde before the slash": "x~" + SL + "y",
         }
         for what, text in passes.items():
             with self.subTest(what=what):
                 self.assertEqual(self.verdicts(f"see {text} here"), [])
         fenced = "```\nsee &#46;" + "claude" + SL + "x\n```\nthen &#46;" + "context" + SL + "y"
         self.assertEqual(self.verdicts(fenced), [("block", ctx)])  # line 4 only, outside the fence
+        # CommonMark's fence rule: four spaces of indent or a backtick in a backtick fence's info string open no
+        # block, so the next line is rendered; a tilde fence closes only on tildes
+        ent = "&#46;" + "claude" + SL + "x"
+        for opener in ("    ```", "``` a`b"):
+            with self.subTest(opener=opener):
+                self.assertEqual(self.verdicts(f"{opener}\n{ent}"), [("block", dot)])
+        self.assertEqual([h for h in ol.lint_text(f"~~~~\n```\n{ent}\n~~~~\n{ent}", "review")
+                          if h["cls"] == "block"][0]["line"], 5)
+        # one rule for code: an invisible character is dropped in a fenced block as in a code span, since both
+        # show it as nothing; entities and escapes stay as typed in both
+        zw = "." + "claude\u200b" + SL + "x"
+        self.assertEqual(self.verdicts(f"```\n{zw}\n```"), [("block", dot)])
+        self.assertEqual(self.verdicts(f"see `{zw}`"), [("block", dot)])
         # an unclosed backtick is literal text, not a span: the rendered path after it still counts
         self.assertEqual(self.verdicts("a ` then &#46;" + "claude" + SL + "x"), [("block", dot)])
         # a path the typed line already shows is reported once, not again for its rendered twin
         self.assertEqual(self.verdicts(f"see *{ctx}x*"), [("block", ctx)])
 
     def test_every_render_step_is_linear(self):
-        """The rendered view runs on every hook call: no step may backtrack over a run of its own markers. Each
+        """The rendered view and the path shapes run on every hook call: no step may backtrack over a run of its own
+        markers, and no path shape over a run the view hands it (`a-%2F` becomes `a-/`). Each
         marker and alternation, repeated to 200 KB on one line, lints within a bound tied to an ordinary 200 KB text
         (a quadratic step takes minutes there). Run in a child so a regression fails on its timeout, never hangs."""
         markers = ["*", "_", "~", "\\", "&", "&#", "&#x", "&a", "<", "<a", "<a ", "<!--", "-->", "%", "%2", "`",
-                   "_*~", "*_", "\\*", "~/", "*.", "_.", "~.", "&#46", "<b>", "​", "`*", "\\&", "<!--*"]
+                   "_*~", "*_", "\\*", "~/", "*.", "_.", "~.", "&#46", "<b>", "\u200b", "`*", "\\&", "<!--*",
+                   # what feeds the path shapes, the home shape's segment run above all
+                   "a/", "a-%2F", "](a%2F", "a-&#47;", "a&sol;", "a\\/", "</b>", "</", "a*/", "-/", "a_/", "a~/",
+                   "_a_/", "```\n", "    ```\n", "&#8203;"]
         prog = (
             "import json, sys, time\n"
             f"sys.path.insert(0, {str(BIN)!r})\n"
