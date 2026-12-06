@@ -227,6 +227,14 @@ class SlackReviewVenueKind(unittest.TestCase):
         hits = leak_shapes.scan("posted to " + CH1 + " earlier", pats)
         self.assertTrue(any(h == CH1 for _n, _w, h in hits))
 
+    def test_hyphenated_review_venue_is_still_a_hit(self):
+        value = "team-" + "plat" + "form"
+        facts = {"slack": {"review-venue": {"owner/repo": {"value": value}}}}
+        pats, errors = leak_shapes.configured_values({}, facts, common=self.common())
+        self.assertEqual(errors, [])
+        hits = leak_shapes.scan("the " + value + " channel", pats)
+        self.assertTrue(any(h == value for _n, _w, h in hits))
+
 
 if __name__ == "__main__":
     unittest.main()
