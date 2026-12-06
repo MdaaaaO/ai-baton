@@ -2,9 +2,9 @@
 name: session-register
 description: "Register this session in the live registry (`.context/SESSION_INDEX.md`), narrate back when paste-started as a successor, re-arm PR-watch, rename, keep heartbeat/stats fresh. Use when starting a session on an epic/feature, when responsibilities change, on every flush, and before ending."
 metadata:
-  version: "48"
-  updated: "2026-12-04"
-  reviewed: "2026-11-05"
+  version: "49"
+  updated: "2026-12-05"
+  reviewed: "2026-12-06"
 user-invocable: true
 ---
 
@@ -35,14 +35,14 @@ entries before touching a shared epic, PR or worktree.
    **Narrate back before touching anything else.** Right after reading `## Next session`, say the
    state back in five lines — Owns · Landed · Open · First step · Not known — before any edit,
    comment, worktree or push (only registration, the heartbeat and re-arming PR watches, steps 3-4
-   below, may run first). Check each time-sensitive claim (a PR merged, a draft sent, a ticket
-   closed) against the surface before stating it; put anything unverifiable under Not known.
-   Confirm with one carousel (`docs/carousel.md`): Proceed (recommended when nothing drifted) ·
-   Different first step · Stop — a correction is the carousel's free-text answer. No tool available
-   (a headless or scheduled run): print the five lines, log them, and proceed only with the steps
-   the handoff prompt marks standing go; the rest waits in a `Decisions` block. Either way, log the
-   five lines — joined with ` · ` — as this session's first Session log entry (`ctx_log` on the
-   epic context doc).
+   below, may run first). Check each time-sensitive claim against the surface before stating it.
+   A claim is clean only when its check was made and held; a drifted one, or a check that could not
+   be made (tool missing, read refused, error), goes under Not known. Ask only then, with one
+   carousel (`docs/carousel.md`): Proceed · Different first step · Stop. Every claim clean, Not
+   known empty: print the five lines and start the First step, no carousel. No tool (headless): no one can stop
+   it, so only a standing-go step runs, its claims all clean (or it has no claims); the rest waits in a `Decisions` block.
+   Either way, log the five lines —
+   joined with ` · ` — as this session's first Session log entry (`ctx_log` on the epic context doc).
 2. **Decide coordination:** if another *active* session already owns the epic/PR/worktree you
    are about to touch, agree ownership explicitly (one `SendMessage`, or leave it to them) —
    don't both edit the same PR or run git in the same worktree. If no one owns it, you do.
