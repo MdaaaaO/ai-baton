@@ -457,10 +457,14 @@ def canon(line: str):
         return str(line).strip()
 
 
+def same_line(a: str, b: str) -> bool:
+    """The one definition of "the same line", used by `send` and by `inbox.py`: the parsed lines are equal."""
+    return canon(a) == canon(b)
+
+
 def holds(path: Path, rec: dict) -> bool:
     """The box already holds this very line (by id and parsed line): sending it again is a resend."""
-    want = canon(rec["line"])
-    return any(r.get("id") == rec["id"] and canon(str(r.get("line") or "")) == want for r in read_records(path))
+    return any(r.get("id") == rec["id"] and same_line(str(r.get("line") or ""), rec["line"]) for r in read_records(path))
 
 
 def append(key: str, worker: str, which: str, rec: dict, to: str) -> str:
@@ -469,14 +473,15 @@ def append(key: str, worker: str, which: str, rec: dict, to: str) -> str:
     path = box(key, worker, which)
     with locked(str(path)):
         held = [r for r in read_records(path) if r.get("id") == rec["id"]]
-        want = canon(rec["line"])
-        same = [r for r in held if canon(str(r.get("line") or "")) == want]
+        same = [r for r in held if same_line(str(r.get("line") or ""), rec["line"])]
         if held and not same:   # an equal held line first: a legacy box with two lines on one id still resends its own
-            r = held[0]
-            raise MsgError(f"id {rec['id']} already names {r.get('word')} line {r.get('line')!r} in {worker}/{which}, "
+            names = "; ".join(f"{r.get('word')} line {r.get('line')!r}" for r in held)
+            raise MsgError(f"id {rec['id']} already names {names} in {worker}/{which}, "
                            f"so {rec['word']} line {rec['line']!r} cannot take it: give each line a fresh id "
                            "(format without --id)")
         held = same
+        if held:   # a box never holds two spellings of one line: a copy stores the text the box already holds
+            rec = {**rec, "line": held[0]["line"]}
         if len(held) > 1:
             return "no change"
         path.parent.mkdir(parents=True, exist_ok=True)

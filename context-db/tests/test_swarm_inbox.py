@@ -171,6 +171,40 @@ class Local(Case):
         self.assertIn("READY 7", items[1])
         self.assertEqual(out[-1], "READ-TO lane-7/out=3")
 
+    A = 'READY 811 a1b2c3d v=1 id=bbb222 from=lane-7 note="x y"'
+    B = "READY  811 a1b2c3d from=lane-7 v=1 id=bbb222 note='x y'"
+
+    def send_cli(self, line: str) -> None:
+        bin_ = HERE.parent / "bin" / "swarm_msg.py"
+        p = subprocess.run([sys.executable, str(bin_), "send", "--key", KEY, "lane-7", line], capture_output=True,
+                           text=True, env=self.env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_a_respelled_copy_after_the_mark_is_no_item_and_no_conflict(self):
+        self.send_cli(self.A)
+        self.assertIn("ref=bbb222 ", self.out("local", KEY))
+        self.out("mark", KEY, "lane-7/out=1")
+        self.send_cli(self.B)
+        out = self.out("local", KEY)
+        self.assertNotIn("bbb222", out)
+        self.assertNotIn("conflict", out)
+
+    def test_a_respelled_copy_unread_in_one_sweep_is_one_item_both_orders(self):
+        for first, second in ((self.A, self.B), (self.B, self.A)):
+            (self.dir / "lane-7" / "out.ndjson").unlink(missing_ok=True)
+            self.send_cli(first)
+            self.send_cli(second)
+            items = [x for x in self.out("local", KEY).splitlines() if x.startswith("ITEM")]
+            self.assertEqual(len(items), 1, items)
+            self.assertNotIn("conflict", items[0])
+
+    def test_a_legacy_box_with_two_spellings_gives_one_item(self):
+        recs = [{"word": "READY", "ticket": "811", "line": ln, "id": "bbb222", "from": "lane-7", "at": "2026-11-01T09:00:00Z"}
+                for ln in (self.A, self.B)]
+        self.box("lane-7", "out", *recs)
+        items = [x for x in self.out("local", KEY).splitlines() if x.startswith("ITEM")]
+        self.assertEqual(len(items), 1, items)
+
     def test_only_acks_unread_is_no_op_but_the_mark_still_moves(self):
         self.box("orchestrator", "in", self.rec("ACK", "5", "2026-11-01T10:00:00Z", "ccc1"))
         out = self.out("local", KEY).splitlines()

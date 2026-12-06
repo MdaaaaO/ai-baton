@@ -239,6 +239,11 @@ class Resends(BoxCase):
         b = "ASSIGN   123 brief.md  v=1 id=abc123 from=orchestrator lease=client note='fix it'"
         self.send("worker-a", a, "--inbox")
         self.assertIn("resent", self.send("worker-a", b, "--inbox").stdout)
+        self.assertEqual({r["line"] for r in self.box("worker-a", "in")}, {a})   # one spelling: the held text
+        c = a.replace("fix it", "other")
+        r = run(self.root, "send", "--key", "e1", "--inbox", "worker-a", c)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn(a, r.stderr)   # names the held line
 
     def test_ack_takes_the_conflict_ref_as_printed(self):
         line = self.fmt("READY", "123", SHA, "--from", "worker-a", "--id", "abc123")

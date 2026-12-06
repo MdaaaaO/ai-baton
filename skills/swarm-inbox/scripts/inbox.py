@@ -112,9 +112,9 @@ def local_items(key: str, now: datetime, offsets: dict | None = None) -> list[di
         # per box, as `send` refuses an id: an id names one line there. An identical repeat (a `resent` copy) is the same
         # line and gives no item; a record on a seen id with other content (a box written before `send` refused it) is its
         # own item, its ref marked `!conflict`, never dropped. The count of the box includes every record.
-        seen: dict[str, set[str]] = {}
+        seen: dict[str, list[str]] = {}   # "the same line" is swarm_msg.same_line, as `send` decides a resend
         for rec in recs[: read_mark(path, which)]:
-            seen.setdefault(str(rec.get("id") or ""), set()).add(str(rec.get("line") or rec.get("text") or ""))
+            seen.setdefault(str(rec.get("id") or ""), []).append(str(rec.get("line") or rec.get("text") or ""))
         if offsets is not None and len(recs) > read_mark(path, which):
             offsets[f"{lane}/{which}"] = len(recs)
         for rec in recs[read_mark(path, which):]:
@@ -125,12 +125,12 @@ def local_items(key: str, now: datetime, offsets: dict | None = None) -> list[di
             line = rec.get("text") or rec.get("line") or ""
             ref = str(rec.get("id") or "-")
             if rid:
-                held = seen.setdefault(rid, set())
-                if line in held:
+                held = seen.setdefault(rid, [])
+                if any(swarm_msg.same_line(line, h) for h in held):
                     continue
                 if held:
                     ref = f"{rid}!conflict"
-                held.add(line)
+                held.append(line)
             src = "orchestrator-in" if lane == "orchestrator" else f"out:{lane}"
             out.append(item("line", str(rec.get("scope") or rec.get("ticket") or "-"), src, ref,
                             str(rec.get("at") or "-"), line))
