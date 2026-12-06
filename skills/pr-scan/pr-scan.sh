@@ -116,7 +116,7 @@ while IFS= read -r _repo; do REPOS+=("$_repo"); done < <(jq -r '.sweep_repos[]' 
 MARK_ONLY=0; NO_CACHE=0; QUIET=0; MARK_RUN=""; REPO_OVERRIDE=(); BRIEF=0; MARK=0; PR_KEYS=()
 while [ $# -gt 0 ]; do case $1 in
   --days) DAYS=$2; shift 2;; --limit) CAP=$2; shift 2;; --repo) REPO_OVERRIDE+=("$2"); shift 2;;
-  --now) [ $# -ge 2 ] || { echo "pr-scan: --now needs a value (epoch seconds)" >&2; exit 2; }; NOW_EPOCH=$2; shift 2;;
+  --now) [ $# -ge 2 ] && [ -n "$2" ] || { echo "pr-scan: --now needs a value (epoch seconds)" >&2; exit 2; }; NOW_EPOCH=$2; shift 2;;
   --mark-only) MARK_ONLY=1; shift;; --run) MARK_RUN=$2; shift 2;; --quiet) QUIET=1; shift;; --no-cache) NO_CACHE=1; shift;;
   --brief) BRIEF=1; QUIET=1; shift;; --mark) MARK=1; shift;;
   --pr) [ $# -ge 2 ] || { echo "pr-scan: --pr needs a value (owner/name#n)" >&2; exit 2; }
@@ -611,7 +611,8 @@ if [ "$NO_CACHE" = 0 ]; then
 fi
 
 # 4. rank + present — `new` and `auto` are counted over the SHOWN rows, which are exactly the rows --mark-only records
-# The SHOWN rows (`.[:max_rows]`) are chosen first: every C-eligible row (it already holds a max_per_tick slot, so the
+# The SHOWN rows (`.[:max_rows]`) are chosen first: every row that just turned `runner died` and is not reported yet (#901: it lost the
+# C slot that kept it shown, and the brief must name it on this one sweep, so it keeps a place like a slot holder), then every C-eligible row (it already holds a max_per_tick slot, so the
 # runner must get it, whatever auto_comment.prios holds), then in rank order (a stable sort): the unseen rows that need the
 # user, the surfaced rows that need the user, the other unseen rows, the other surfaced rows, up to max_rows — so an unseen
 # row never hides behind surfaced rows, and a surfaced row that needs the user never loses its slot to an unseen sweep row.
@@ -630,14 +631,16 @@ NEED_DEF='def need: .kind != "done" and (.prio <= 3 or .kind == "follow_up" or (
 # true) goes to the next SHOWN row, in slot order, that is unclaimed and was deferred only by `max_per_tick reached`; a row
 # outside the shown set never gains C from a claim. `ac_pre` is dropped from queue.json.
 jq -s --argjson m "$MAXROWS" "$NEED_DEF"' def pre: (.ac_pre // .auto_comment.eligible // false);
+  def fresh: (.runner_dead != null and (.runner_dead.reported | not));
   def rk: sort_by([.prio, (if pre then 0 else 1 end), (.updated|explode|map(-.))]);
   def id: "\(.repo)#\(.pr)";
   . as $in | rk as $all
-  | ([$in[] | select(pre)][:$m]) as $e
-  | ([$all[] | select(pre | not)]) as $r
+  | ([$in[] | select(fresh)][:$m]) as $f
+  | ([$in[] | select(pre)][:($m - ($f | length))]) as $e
+  | ([$all[] | select((pre | not) and (fresh | not))]) as $r
   | ($r | sort_by(if (need and ((.surfaced|not))) then 0 elif need then 1 elif ((.surfaced|not) and .kind!="done") then 2 else 3 end)) as $ordered
-  | ($ordered[:($m - ($e|length))]) as $rs
-  | (($e + $rs) | rk) as $shown
+  | ($ordered[:($m - ($e|length) - ($f|length))]) as $rs
+  | (($f + $e + $rs) | rk) as $shown
   | ([$in[] | select(pre and ((.claimed_by // "") != ""))] | length) as $freed
   | ($shown | map(id)) as $sid
   | ([$in[] | select((.claimed_by // "") == "" and .auto_comment.reason == "max_per_tick reached" and (id as $k | $sid | index([$k]) != null)) | id][:$freed]) as $gain
