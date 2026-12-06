@@ -1380,10 +1380,10 @@ Posts from a tool call (the PreToolUse hook, `ctx_adapter.py hook pre-tool-use`,
   missing body file or one the command writes first, a command the candidate test
   (`POST_CANDIDATE_RE`, the one list of posting forms) matches whose quotes do not parse or whose post form sits on
   no command word (`ssh h gh pr comment …`; `_unexplained`). Only a call that is positively no post is None: a read,
-  a post form that types no text, a mention. A candidate whose shell words run past `SHELL_MAX` (= `LINT_MAX`),
-  summed over every script the command holds, is not split into words: the whole command is one text, beside every
-  file it names as a body source, so the deny checks still read all of it (the path warnings read the raw command).
-  A text, file or command past `BODY_MAX` (8 MiB) is not read and is denied for its size.
+  a post form that types no text, a mention. Shell words past `SHELL_MAX` (262,144 characters, = `LINT_MAX`),
+  summed over every script the command holds, are split by a linear reader that gives shlex's words, so the verdict
+  is the same; such a command is read up to `POSTS_MAX` (64) posts, and past that it is denied. A text, file or
+  command past `BODY_MAX` (8 MiB) is not read and is denied for its size. A `$(cat f)` in a value adds the file.
   `check_post(post)` is the hook's verdict: `secret` and `attribution` deny (a commit message is checked for those
   two only), as does `too-large`; a chat send that is not a draft is denied unless the env store's
   `outbound.chat_send` is `allow`; every other hit, a missing session footer on a new PR and a text it could not
