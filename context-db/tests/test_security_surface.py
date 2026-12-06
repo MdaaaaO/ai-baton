@@ -213,6 +213,7 @@ class SecuritySurface(unittest.TestCase):
             "grant select on all tables in schema public to group bi;",
             "+grants:", "{{ config(grants={'select': ['analyst']}) }}",
             '"Action": "*",', '"Action": ["*"]', '"Action": "s3:*"', "actions = [\"*\"]",
+            "kind: ClusterRoleBinding", "kind: Role  # who may read",
             'member = "allUsers"', 'role = "roles/owner"', 'cidr_blocks = ["0.0.0.0/0"]'],
         "check turned off or unsafe load": [
             "requests.get(url, verify=False)", "curl -k https://host/x", "curl --insecure https://host/x",

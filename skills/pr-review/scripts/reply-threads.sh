@@ -21,7 +21,10 @@
 #          failed resolve: resolve it on GitHub, never reply again); 3 -> re-fetch; 10 -> retry later; 9 -> stop every
 #          unattended post, tell the user, append the printed row with ledger-append.sh once the ledger is writable.
 # "head" is how a resumed loop never posts replies drafted on an older head: a head other than --head exits 3 before any gh call (nothing
-#          posted); a file with no "head" (written before the key existed) is posted as asked, with one note on stderr: re-draft it to get the check.
+#          posted); a file with no "head" is posted as asked, with one note on stderr (the session shows it to the person, walk.md § 7).
+#          Such a file can exist only if it was written before the key did and no fetch on a new head has run since: fetch-context.sh
+#          removes replies.json when the head moves, and the walk writes "head" into every replies.json it drafts. walk.md § 7 re-drafts a
+#          head-less file instead of posting it, so this note is for a caller that builds a request by hand.
 # Replies inside existing review threads (GraphQL). `resolve:true` is honoured ONLY for threads whose
 # root comment is ours AND whose last comment is by us or the PR author — never resolve a thread that waits
 # on a named third party (WORKSPACE.md § Rules). Thread state is cursor-paginated; the `replied` ledger row is

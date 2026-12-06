@@ -227,12 +227,31 @@ class InfraShape(unittest.TestCase):
         return r.stdout.strip()
 
     def test_infra_paths_are_a_shape_of_their_own(self):
-        for name in ("infra/main.tf", "terraform/prod/vars.txt", "deploy/rbac.yaml", "k8s/clusterrole.yml"):
+        for name in ("infra/main.tf", "terraform/prod/vars.txt", "deploy/rbac.yaml", "k8s/clusterrole.yml", "k8s/role.yaml",
+                     "deploy/k8s/ClusterRoleBinding.yaml", "k8s/serviceaccount.yaml", "k8s/networkpolicy.yaml",
+                     "kubernetes/psp.yaml", "deploy/Kubernetes/x.yaml", "deploy/ClusterRole.yml"):
             with self.subTest(path=name):
                 self.assertEqual(self.surface(name), "SURFACE infrastructure file")
 
-    def test_a_plain_file_under_k8s_is_none(self):
-        self.assertEqual(self.surface("k8s/deployment.yaml"), "NONE")   # only RBAC manifests, Terraform and terraform/ are the shape
+    def surface_diff(self, name, line):
+        d = Path(tempfile.mkdtemp(prefix="kit-surface-infra-test."))
+        self.addCleanup(shutil.rmtree, d, True)
+        d.joinpath("bundle.json").write_text(json.dumps({"files": [{"filename": name}]}))
+        d.joinpath("diff.patch").write_text(f"diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1,1 +1,1 @@\n+{line}\n")
+        r = subprocess.run([sys.executable, str(SCRIPTS / "security-surface.py"), str(d)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_an_rbac_manifest_is_caught_by_its_content_wherever_it_lives(self):
+        for kind in ("Role", "ClusterRole", "RoleBinding", "ClusterRoleBinding", "'ClusterRole'", "kind: role"):
+            with self.subTest(kind=kind):
+                line = kind if kind.startswith("kind") else f"kind: {kind}"
+                self.assertEqual(self.surface_diff("charts/x/templates/access.yaml", line), "SURFACE permission or grant changes")
+
+    def test_other_kinds_and_a_longer_word_are_none(self):
+        for line in ("kind: Deployment", "kind: RoleDefinition", "kind: Service"):
+            with self.subTest(line=line):
+                self.assertEqual(self.surface_diff("charts/x/templates/app.yaml", line), "NONE")
 
     def test_a_plain_source_path_is_none(self):
         self.assertEqual(self.surface("src/app.py"), "NONE")

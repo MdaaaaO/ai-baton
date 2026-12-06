@@ -65,7 +65,7 @@ repeat submit, among others; `post.sh`'s own codes 12-15 are its header); its `p
 Details: `reference/walk.md` § 6.
 
 ## 7. Thread replies (follow_up / replies_only) *(main session)*
-Same loop as 5 over `$CTX/replies.draft.json` (the runner's thread drafts), decisions in `$CTX/replies.json`, preview and submit
+Same loop as 5 over `$CTX/replies.draft.json` (the runner's thread drafts), decisions in `$CTX/replies.json` (with the head it was drafted on; one without a head is re-drafted, never posted), preview and submit
 via `reply-threads.sh`; never resolve a thread we did not open. Details: `reference/walk.md` § 7.
 
 ## 8. Flush — the review is not done until the KB grew *(main session)*

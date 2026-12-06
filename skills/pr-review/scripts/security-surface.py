@@ -10,9 +10,11 @@ Reasons:
   - "CI workflow file" / "action definition" / "hook or permission settings" — a changed path (or, for
     a renamed file, the path it had before) matches the corresponding glob set (PATH_REASONS below),
     whatever the diff inside that file says.
-  - "infrastructure file" — a changed path matches INFRA_GLOBS: a Terraform file (`*.tf`, `*.tf.json`, `*.tfvars`),
-    any file under a `terraform/` directory, or a Kubernetes RBAC manifest (a `*rbac*`, `clusterrole*` or
-    `rolebinding*` YAML file); same rule as the path reasons above.
+  - "infrastructure file" — a changed path matches INFRA_GLOBS, compared in lower case: a Terraform file (`*.tf`,
+    `*.tf.json`, `*.tfvars`), any file under a `terraform/`, `k8s/` or `kubernetes/` directory (at any depth), or a
+    YAML file whose name holds `rbac` or starts with `clusterrole` or `rolebinding`; same rule as the path reasons above.
+    A Kubernetes RBAC manifest outside those paths (a Helm template `charts/x/templates/role.yaml`) is caught by
+    content: an added `kind: Role`, `ClusterRole`, `RoleBinding` or `ClusterRoleBinding` line is "permission or grant changes".
   - "ownership or update-policy file" — a changed path matches CODEOWNERS, OWNERS, dependabot or renovate
     config (same rule as the path reasons above).
   - "token or credential handling" / "input reaching a shell or eval" / "permission or grant changes" /
@@ -54,7 +56,8 @@ OWNERSHIP_POLICY_GLOBS = ["CODEOWNERS", "**/CODEOWNERS", ".github/dependabot.yml
 
 INFRA_GLOBS = ["*.tf", "*.tf.json", "*.tfvars", "**/terraform/**", "terraform/**",
                "**/*rbac*.yml", "**/*rbac*.yaml", "*rbac*.yml", "*rbac*.yaml",
-               "**/clusterrole*.yml", "**/clusterrole*.yaml", "**/rolebinding*.yml", "**/rolebinding*.yaml"]
+               "**/clusterrole*.yml", "**/clusterrole*.yaml", "**/rolebinding*.yml", "**/rolebinding*.yaml",
+               "**/k8s/**", "k8s/**", "**/kubernetes/**", "kubernetes/**"]
 
 PATH_REASONS = [
     ("CI workflow file", CI_WORKFLOW_GLOBS),
@@ -112,6 +115,8 @@ LINE_PATTERNS = [
         re.compile(r"\b(?:allUsers|allAuthenticatedUsers)\b"),
         re.compile(r"\broles/(?:owner|editor)\b"),
         re.compile(r"\b0\.0\.0\.0/0"),
+        # a Kubernetes RBAC manifest by its content, wherever the file lives and however it is named
+        re.compile(r"(?i)^\s*kind\s*:\s*[\"']?(?:Cluster)?Role(?:Binding)?[\"']?\s*(?:#.*)?$"),
     ]),
     ("check turned off or unsafe load", [
         re.compile(r"\bverify\s*=\s*False\b"),
@@ -206,7 +211,7 @@ def classify(bundle, diff_text):
     """The fired reasons, in PATH_REASONS + LINE_PATTERNS order."""
     hit = {reason: False for reason, _ in PATH_REASONS + LINE_PATTERNS}
     for reason, globs in PATH_REASONS:
-        hit[reason] = any(glob_any(p, globs) for p in changed_paths(bundle))
+        hit[reason] = any(glob_any(p.lower() if reason == "infrastructure file" else p, globs) for p in changed_paths(bundle))
     for path, line in added_lines_by_file(diff_text):
         if path and glob_any(path, TEST_FIXTURE_GLOBS):
             continue
