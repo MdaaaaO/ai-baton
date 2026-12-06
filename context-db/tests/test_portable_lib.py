@@ -206,10 +206,20 @@ class WaitForLogLine(unittest.TestCase):
     def test_silent_child_never_satisfies_the_wait(self):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "out.log"
-            out = wait_for_log_line(log, deadline=0.3)
-            self.assertNotIn("pgid=", out)
-            log.write_text("")
-            self.assertNotIn("pgid=", wait_for_log_line(log, deadline=0.3))
+            child = subprocess.Popen([SH, "-c", "sleep 1"])  # a real child that never writes the log
+            try:
+                self.assertEqual(wait_for_log_line(log, deadline=0.3), "")
+            finally:
+                child.wait()
+
+    def test_marker_without_a_trailing_newline_waits_to_the_deadline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "out.log"
+            log.write_text("pid=1 pgid=1")
+            start = time.monotonic()
+            out = wait_for_log_line(log, deadline=0.5)
+            self.assertGreaterEqual(time.monotonic() - start, 0.5)
+            self.assertEqual(out, "pid=1 pgid=1")
 
     def test_slow_child_writing_after_two_seconds_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
