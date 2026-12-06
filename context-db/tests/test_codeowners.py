@@ -336,5 +336,47 @@ class CheckCli(unittest.TestCase):
         self.assertEqual((rc, out), (0, "OWNERS OK none\n"))
 
 
+class SlackCc(unittest.TestCase):
+    """`slack-cc`: the cc mentions from the env fact `slack.user <login>` — a row gives `<@ID>`, no row gives
+    `NEEDS slack.user <login>` (exit 4) and never a guess."""
+    ROUTES = {"pulls/9": (0, "hubot\n", ""), "pulls/9/files": (0, "a.py\n", ""),
+              "contents/.github/CODEOWNERS": (0, "* @octocat @example/core @Mona\n", "")}
+
+    def run_cc(self, rows: dict, routes=None):
+        with mock.patch.object(co, "lookup_user", lambda login: rows.get(login)):
+            return run_main(routes or self.ROUTES, "slack-cc", "o/r", "9")[:3]
+
+    def test_rows_print_one_mention_line(self):  # DW-1
+        routes = {**self.ROUTES, "contents/.github/CODEOWNERS": (0, "* @octocat @Mona\n", "")}
+        rc, out, _ = self.run_cc({"octocat": "U01ABCDEF", "Mona": "W02XYZ123"}, routes)
+        self.assertEqual((rc, out), (0, "<@U01ABCDEF> <@W02XYZ123>\n"))
+
+    def test_missing_row_and_team_print_needs_and_no_mention(self):  # DW-2
+        rc, out, _ = self.run_cc({"octocat": "U01ABCDEF"})
+        self.assertEqual(rc, 4)
+        self.assertEqual(out, "NEEDS slack.user team:core\nNEEDS slack.user Mona\n")
+        self.assertNotIn("<@", out)
+
+    def test_no_store_row_at_all_is_needs_not_a_guess(self):  # DW-2
+        routes = {**self.ROUTES, "contents/.github/CODEOWNERS": (0, "* @octocat\n", "")}
+        rc, out, _ = self.run_cc({}, routes)
+        self.assertEqual((rc, out), (4, "NEEDS slack.user octocat\n"))
+
+    def test_malformed_stored_id_is_refused(self):
+        routes = {**self.ROUTES, "contents/.github/CODEOWNERS": (0, "* @octocat\n", "")}
+        rc, out, err = self.run_cc({"octocat": "@octocat"}, routes)
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("not a Slack member id", err)
+
+    def test_author_is_left_out_and_no_owner_is_exit_3(self):
+        routes = {**self.ROUTES, "pulls/9": (0, "octocat\n", ""), "contents/.github/CODEOWNERS": (0, "* @octocat\n", "")}
+        rc, out, _ = self.run_cc({"octocat": "U01ABCDEF"}, routes)
+        self.assertEqual((rc, out), (3, ""))
+
+    def test_unreadable_pr_is_exit_2(self):
+        rc, out, err = self.run_cc({}, {"pulls/9": (1, "", "boom")})
+        self.assertEqual((rc, out), (2, ""))
+
+
 if __name__ == "__main__":
     unittest.main()

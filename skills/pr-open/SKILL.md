@@ -2,10 +2,10 @@
 name: pr-open
 description: "Checklist for opening a PR: sizing gate, commit and push (sign-queue where signed), body with the diagram set, ## For the operator and ## Verified, text and length checks, labels, reviewers, pr-watch, tracker link, Slack review draft where enabled. Use when writing a PR body and right after `gh pr create`."
 metadata:
-  version: "48"
-  updated: "2026-12-03"
+  version: "49"
+  updated: "2026-12-05"
   reviewed: "2026-11-04"
-  facts: "slack.review-venue,slack.channel,github.review_bot,github.owner_teams,tracker.kind,tracker.mcp_tools.edit,tracker.url_template"
+  facts: "slack.review-venue,slack.channel,slack.user,github.review_bot,github.owner_teams,tracker.kind,tracker.mcp_tools.edit,tracker.url_template"
 ---
 
 # pr-open — what "the PR is open" means here
@@ -58,7 +58,7 @@ environment has Slack (`systems.slack`); everything else holds in every environm
    whole comment; where the PR is the deliverable, move it to *In Review* (`tracker.transitions.in_review`).
    `github`: `Closes #<n>` in the body is the link, so post no comment; add the in-review label if the repo uses one.
 6. **Slack review request — as a DRAFT, never sent — only when `systems.slack` is true.** When it is false, skip the step and say so in one line ("no Slack in this environment — reviewer request on GitHub is the ask"). Channel = `slack.repo_channels.<owner/repo>` (the env fact `slack.review-venue <owner/repo>`); no entry → `/env-init slack.review-venue <owner/repo>` (never type a channel id from memory). Create the draft through `slack-draft`; the user reviews and sends it.
-   Run `python3 $BATON/context-db/bin/drafts.py asked --to <who> --about <ref>` first: no second draft for a pending one, and the tool cannot update it, so say what the user changes (`slack-draft` § 1, § 3). Shape: `reference/slack-review-request.md`.
+   Run `python3 $BATON/context-db/bin/drafts.py asked --to <who> --about <ref>` first: no second draft for a pending one, and the tool cannot update it, so say what the user changes (`slack-draft` § 1, § 3). Shape: `reference/slack-review-request.md`; the cc is the one line `python3 $BATON/skills/pr-open/codeowners.py slack-cc <o/r> <n>` prints (`<@ID>` per reviewer from `slack.user <login>`); a `NEEDS slack.user …` line (exit 4) is resolved first (`kb.py discover`), never a typed `@name` or a guessed id.
 7. **Tell the user** in one line: PR link + labels + where the ask went ("review-request draft is in
    #<channel>" or "reviewers requested: …") + the resolved Sizing line from step 0 when a ticket was sized
    ("sizing: `sonnet`, delegate") + step 1's `LENGTH:` line (`LENGTH: over (<n> words, budget <m>)` when over)

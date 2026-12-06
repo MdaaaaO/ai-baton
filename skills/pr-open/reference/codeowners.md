@@ -30,3 +30,15 @@ stderr note.
 - A team counts as reviewed once one of its members reviewed (GitHub drops the team from the requests then).
   When the membership is not readable (403/404), a team that was ever requested counts once any review exists
   from a login other than the author and `--ignore`, with a stderr `note:`.
+
+## `slack-cc <o>/<r> <n>` (pr-open step 6, the review ask's cc)
+
+Prints one line of `<@ID>` mentions, one per reviewer `resolve --pr` gives, from the env fact `slack.user <login>`
+(rows keyed by GitHub login).
+
+| Exit | Output | Do |
+|---|---|---|
+| 0 | `<@U…> <@U…>` | put the line after `cc` in the draft |
+| 4 | `NEEDS slack.user <login>` or `NEEDS slack.user team:<slug>` per line, no mention line | resolve each (`kb.py discover slack.user <login>`; a team has no member id: name its members' logins), then run again; never type `@name` or a guessed id |
+| 3 | nothing | no owner to mention: leave the cc off |
+| 2 | stderr `FAIL …` | the read failed, or a stored id is not a Slack member id: retry once, fix the row |

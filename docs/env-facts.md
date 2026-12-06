@@ -41,6 +41,7 @@ Each `<system>.md` is a normal `.context/` reference doc (frontmatter `type: ref
 - `name` — stable handle skills use (`eng-help`, `sprint`, `cancelled`, `prod`); lowercase, no spaces.
 - `value` — the literal id/login/host.
 - `purpose` — why a skill would want it (one clause).
+- `slack.user` rows are keyed by **GitHub login** and hold the chat member id (`U…`/`W…`); `codeowners.py slack-cc` reads them for the review ask's `cc <@ID>`.
 - `learned-from` — **structured provenance** `<who> <YYYY-MM-DD>`, who = `tool:<tool-name>` (a discovery tool
   answered), `user` (the user said so — never reported stale), `derived:<key>` (computed from another fact).
   `kb.py set --from` accepts exactly these and
