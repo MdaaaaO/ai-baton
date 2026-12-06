@@ -772,8 +772,8 @@ def write_claims(name: str, claims: list) -> set:
     removes that PR's claim row. Only a claim row (a non-empty `role` column) is ever replaced or removed: a row
     `swarm.py render` or a hand refresh wrote (no role, the session's own PR) is kept as it is and the claim on that PR is
     skipped with a note. A five-column header (and its rows, padded with an empty `role`) gains the sixth column, so the
-    header and the rows agree. `swarm.py render` rewrites the whole file from its ledger, so a claim row lives until the
-    next render (a claim lost that way reads as no claim). Returns the `(repo, n)` of the claims it skipped.
+    header and the rows agree. `swarm.py render` rewrites the file from its ledger and keeps the review and watch claim
+    rows. Returns the `(repo, n)` of the claims it skipped.
     Rows match by the reader's normalised name (`owner/repo`, lower-cased; a bare repo takes `github.org`)."""
     f = os.path.join(SESS_DIR, name, "prs.tsv")
     try:

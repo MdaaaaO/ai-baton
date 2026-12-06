@@ -297,7 +297,7 @@ def prs_tsv_entries(path: Path) -> list[dict] | None:
     `sessions/archive/<stem>/` for an archived lane, whose stem may carry a `-YYYYMMDD` suffix); `None` when there is none.
     Each data row is `repo<TAB>pr<TAB>head7<TAB>state<TAB>ticket[<TAB>role]`; the header line alone means no open PR.
     A row whose `role` is `review` or `watch` (a `session-register CLAIM=` row, #784) is another author's PR this session
-    claimed, not its own: its entry carries `claim: <role>` and its text reads `<role> claim: <repo>#<n>`. A file with no row of the session's own (no role, or `author`) says nothing of its PRs: `session_open_prs` then reads the prose list."""
+    claimed, not its own: its entry carries `claim: <role>` and its text reads `<role> claim: <repo>#<n>`. A file with claim rows only says nothing of the session's own PRs: `session_open_prs` then reads the prose list; the five-column header alone says none."""
     f = path.parent / path.stem / "prs.tsv"
     try:
         lines = f.read_text(encoding="utf-8", errors="replace").split("\n")
@@ -319,10 +319,23 @@ def prs_tsv_entries(path: Path) -> list[dict] | None:
     return out
 
 
+def render_wrote_header_only(path: Path) -> bool:
+    """True when the session's `prs.tsv` is the five-column header alone: what `swarm.py render` writes when no PR of its
+    ledger is open and no claim row is kept. `session.py` leaves the six-column header after a released claim, which
+    says nothing of the session's own PRs."""
+    try:
+        first = (path.parent / path.stem / "prs.tsv").read_text(encoding="utf-8", errors="replace").split("\n", 1)[0]
+    except OSError:
+        return False
+    return first.rstrip("\r").split("\t")[:1] == ["repo"] and first.rstrip("\r").count("\t") == 4
+
+
 def session_open_prs(path: Path, body: str) -> list[dict]:
-    """The open PRs of a session: its `prs.tsv`, else the prose `## Open PRs`. A `prs.tsv` with no authored row (claim rows only, or
-    the header alone after a release) falls back to the prose list too; the claims stay listed after it."""
+    """The open PRs of a session: its `prs.tsv`, else the prose `## Open PRs`. A `prs.tsv` with the five-column header alone (a render's) says no
+    open PR, with no fall-back; a six-column header alone (a released claim) or claim rows only fall back to the prose list, and the claims stay listed after it."""
     t = prs_tsv_entries(path)
+    if t == [] and render_wrote_header_only(path):  # `swarm.py render` found no open PR: the prose list may be stale
+        return []
     if any("claim" not in e for e in t or []):
         return t
     return open_prs(gen_sessions.section(body, OPEN_PRS_HEADING)) + (t or [])

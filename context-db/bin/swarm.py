@@ -730,13 +730,27 @@ def render_table(led: dict) -> str:
     return "\n".join(out) + "\n"
 
 
-def prs_tsv(led: dict) -> str:
-    """The machine-readable open-PR table a successor reads (docs/swarm.md § The swarm tick, step 10)."""
-    out = [PRS_HEADER]
+def claim_rows(existing: str) -> list[str]:
+    """The review-claim rows (`role` column `review` or `watch`, written by `session.py register --claim`) of an existing
+    `prs.tsv`: another author's PRs this session claimed, which the ledger does not know and a render must not end."""
+    out = []
+    for ln in existing.split("\n"):
+        c = ln.rstrip("\r").split("\t")
+        if len(c) >= 6 and c[0] != "repo" and c[1].strip().isdigit() and c[5].strip() in ("review", "watch"):
+            out.append("\t".join(c[:6]))
+    return out
+
+
+def prs_tsv(led: dict, existing: str = "") -> str:
+    """The machine-readable open-PR table a successor reads (docs/swarm.md § The swarm tick, step 10). `existing` is the
+    file's text before this render: its review-claim rows are kept, and the file then has the six-column header."""
+    claims = claim_rows(existing)
+    out = [PRS_HEADER + ("\trole" if claims else "")]
     for t, r in led["tickets"].items():
         if pr_open(r):
-            out.append("\t".join((r["repo"] or led["repo"] or "", str(r["pr"]), (r["head"] or "")[:7], r["status"], t)))
-    return "\n".join(out) + "\n"
+            out.append("\t".join((r["repo"] or led["repo"] or "", str(r["pr"]), (r["head"] or "")[:7], r["status"], t))
+                       + ("\t" if claims else ""))
+    return "\n".join(out + claims) + "\n"
 
 
 # ── apply ───────────────────────────────────────────────────────────────────────────────────
@@ -1551,8 +1565,15 @@ def cmd_render(a) -> int:
             raise SwarmError(f"{a.key}: no session name for prs.tsv; pass --session <name>")
         check_name(name, "session name")
         led["session"] = name
-        tsv, table = prs_tsv(led), render_table(led)
-    fsutil.atomic_write(str(profile.context_root() / "sessions" / name / "prs.tsv"), tsv)
+        path = profile.context_root() / "sessions" / name / "prs.tsv"
+        try:
+            existing = path.read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            existing = ""
+        except OSError as e:
+            raise SwarmError(f"cannot read {path} to keep its claim rows: {e}") from e
+        tsv, table = prs_tsv(led, existing), render_table(led)
+    fsutil.atomic_write(str(path), tsv)
     sys.stdout.write(table)
     return 0
 
