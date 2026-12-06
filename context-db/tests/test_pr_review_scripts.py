@@ -124,7 +124,7 @@ class FetchContextStub(unittest.TestCase):
         self.counters = self.tmp / "counters"
         self.counters.mkdir()
 
-    def run_fetch(self, files, kb_content=None, extra_env=None):
+    def run_fetch(self, files, kb_content=None, extra_env=None, timeout=60):
         if kb_content is not None:
             kb_dir = self.tmp / "ws" / ".context" / "pr-reviews"
             kb_dir.mkdir(parents=True, exist_ok=True)
@@ -144,7 +144,7 @@ class FetchContextStub(unittest.TestCase):
             env.update(extra_env)
         out = self.tmp / "out"
         r = subprocess.run(["bash", str(FETCH), REPO, PR, "--out", str(out)],
-                            env=env, capture_output=True, text=True, timeout=60)
+                            env=env, capture_output=True, text=True, timeout=timeout)
         return r, out
 
     # --- #505: the runner's sheet is bound to a head — a re-fetch on a new head must not leave the old one

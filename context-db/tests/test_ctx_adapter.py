@@ -174,6 +174,17 @@ class Base(unittest.TestCase):
         return d / "ctx"
 
 
+def kit_files(root):
+    """Every file under `root` outside `.git`, `.worktrees`, `tests` and `__pycache__`, never descending into them."""
+    skip = {".git", ".worktrees", "tests", "__pycache__"}
+    files = []
+    for top, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in skip]
+        # a worktree's `.git` is a file; a dangling symlink or a FIFO is no file to read
+        files.extend(Path(top, n) for n in names if n not in skip and os.path.isfile(os.path.join(top, n)))
+    return files
+
+
 class Pin(Base):
     def test_version_prints_the_one_pinned_release(self):
         mod = load_adapter()
@@ -188,11 +199,21 @@ class Pin(Base):
     def test_the_tag_is_named_in_one_place(self):
         """No other kit file pins a ctx-store version of its own: a second copy would drift from CTX_VERSION."""
         pin = re.compile(r"ctx(?:-store)?\W{0,3}v?\d+\.\d+\.\d+|CTX_VERSION\s*=")
-        hits = sorted(str(p.relative_to(KIT)) for p in KIT.rglob("*")
-                      if p.is_file() and p.suffix in (".py", ".sh", ".md", ".json", ".mk", ".env", ".yml")
-                      and not {".git", ".worktrees", "tests", "__pycache__"} & set(p.relative_to(KIT).parts)
+        files = kit_files(KIT)
+        hits = sorted(str(p.relative_to(KIT)) for p in files
+                      if p.suffix in (".py", ".sh", ".md", ".json", ".mk", ".env", ".yml")
                       and p.name != "CHANGELOG.md" and pin.search(p.read_text(encoding="utf-8", errors="replace")))
         self.assertEqual(hits, ["context-db/bin/ctx_adapter.py"])
+
+    def test_the_kit_walk_skips_a_dangling_symlink_and_the_skipped_directories(self):
+        (self.t / "skills").mkdir()
+        (self.t / "skills" / "ok.py").write_text("x = 1\n")
+        (self.t / "skills" / "dangling.py").symlink_to(self.t / "nowhere.py")
+        for d in (".git", ".worktrees", "tests"):
+            (self.t / d).mkdir()
+            (self.t / d / "hidden.py").write_text("x = 1\n")
+        (self.t / ".git").joinpath("config.py").write_text("x = 1\n")
+        self.assertEqual(sorted(str(p.relative_to(self.t)) for p in kit_files(self.t) if p.suffix == ".py"), ["skills/ok.py"])
 
     def test_the_pinned_location_carries_the_version(self):
         with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.t / "cache")}):
