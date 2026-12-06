@@ -17,7 +17,7 @@ re-derived from scratch at pickup. This skill is the other end: it reads that ca
 holds, and acts on it. Inline, not forked — it decides and launches, so its reasoning has to stay in the
 main session's turn.
 
-**Adapter:** how to resolve `tracker.kind` and the one-adapter rule are stated once, at the top of `ticket-open`; follow exactly one adapter below.
+**Adapter:** read `tracker.kind` from the resolved-profile block in your context, or `python3 $BATON/context-db/bin/kit_profile.py get tracker.kind` (from the workspace root) once a compaction dropped it; the one-adapter rule is `ticket-open` § Pick the adapter. Follow exactly one adapter below; any other kind → say there is no tracker adapter for kind X here and stop, never improvise.
 
 ## 1. Read the ticket
 

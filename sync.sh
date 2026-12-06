@@ -194,7 +194,7 @@ ff_to() {
 
 # write_preview <tag> <from> <to> — the ignored .sync-preview a held run writes instead of applying:
 # the commits between HEAD and the tag, the changed skills/agents/hooks, and the other files a clone
-# runs unattended (git hooks, settings.json, setup.sh, this script, the kit's bin/, the engine's own context-db/bin/).
+# runs unattended (git hooks, settings.json, setup.sh, this script, sync-check.sh, the kit's bin/, context-db/Makefile, the engine's own context-db/bin/).
 write_preview() {
   local tag=$1 from=$2 to=$3
   {
@@ -204,7 +204,7 @@ write_preview() {
     printf '\nchanged skills/agents/hooks:\n'
     git diff --name-only "$from" "$to" -- skills/ agents/ hooks/ 2>/dev/null
     printf '\nother files that run unattended:\n'
-    git diff --name-only "$from" "$to" -- settings.json setup.sh sync.sh bin/ context-db/bin/ 2>/dev/null
+    git diff --name-only "$from" "$to" -- settings.json setup.sh sync.sh sync-check.sh bin/ context-db/Makefile context-db/bin/ 2>/dev/null
   } >"$PREVIEW"
   log "kit: held $tag — wrote $(basename "$PREVIEW")"
 }

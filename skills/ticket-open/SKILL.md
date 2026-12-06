@@ -16,6 +16,8 @@ every session can read intent at a glance. Mirrors `pr-open`. The shared mechani
 env config / `.context/reference/environment.md` — this skill *sequences* them, it does not
 restate them.
 
+## Pick the adapter
+
 **Pick the adapter first:** the resolved-profile block already in your SessionStart context names `tracker: kind=…`; once a compaction drops that block, or it never printed, fall back to `python3 $BATON/context-db/bin/kit_profile.py get tracker.kind` (from the workspace root). Follow **exactly one** adapter below. Any other kind → say "no tracker adapter for
 kind X in this environment" and stop — never improvise.
 

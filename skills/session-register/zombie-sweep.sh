@@ -37,8 +37,8 @@
 # notice to the owner's terminal (`ps -o tty=`; only when the owner is in that terminal's foreground group, written non-blocking): the session, when its row ended, SIGTERM / exit code 143, no work lost,
 # the pane may be closed — and logs `NOTIFIED <names> owner=<pid>`, or `NOTICE SKIPPED <names> owner=<pid>` (no
 # terminal, or the write failed) just before the KILLED line; a skipped notice never stops the kill. The notice names
-# the caller: `--caller NAME` (or $ZOMBIE_SWEEP_CALLER) → "The sweep run by NAME"; none, run under heartbeat.sh → "The daily
-# sweep"; none otherwise → "A sweep run by hand".
+# the caller, given only by the flag `--caller NAME` (letters, digits, . _ -): `heartbeat` → "The daily sweep" (the one
+# heartbeat.sh passes), another NAME → "The sweep run by NAME", no flag → "A sweep run by hand".
 # Leases: list mode names what a sweep would free ("would free", no write); --kill frees them.
 # Standby rows: the same split — list mode prints "would retire <name>" for a `standby` row past its `expires`
 # (`swarm.standby_hours`), --kill retires it; each is followed by `owns: <tickets, PRs>`.
@@ -48,7 +48,7 @@
 # CONTEXT_ROOT overrides the workspace's .context/ root; TMPDIR the log dir, exactly as for heartbeat.sh.
 set -u
 KITDIR=$(cd "$(dirname "$0")/../.." && pwd)
-kill_mode=0; min_ended=0; caller=${ZOMBIE_SWEEP_CALLER:-}
+kill_mode=0; min_ended=0; caller=manual
 usage() { echo "usage: zombie-sweep.sh [--kill] [--min-ended-minutes N] [--caller NAME]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -63,7 +63,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 case "$min_ended" in ''|*[!0-9]*) usage;; esac
-case "$caller" in *[!A-Za-z0-9._-]*) usage;; esac
+case "$caller" in ""|*[!A-Za-z0-9._-]*) usage;; esac
 CTX=${CONTEXT_ROOT:-$(python3 "$KITDIR/context-db/bin/kit_profile.py" context 2>/dev/null)}
 [ -n "$CTX" ] && [ -d "$CTX/sessions" ] || { echo "zombie-sweep: no sessions/ under '$CTX' (set CONTEXT_ROOT)" >&2; exit 2; }
 BATON_TMP="${TMPDIR:-/tmp}/ai-baton-$(id -u 2>/dev/null || echo 0)"
@@ -73,15 +73,6 @@ anc=" "; p=$$
 while [ -n "$p" ] && [ "$p" != 0 ] && [ "$p" != 1 ]; do
   anc="$anc$p "; p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
 done
-
-# Who ran this sweep, for the notice: --caller NAME (or ZOMBIE_SWEEP_CALLER) wins; else `heartbeat` when a
-# heartbeat.sh is in the ancestry (its scheduled tick, which passes no flag); else `manual`.
-if [ -z "$caller" ]; then
-  caller=manual
-  for p in $anc; do
-    case "$(ps -o args= -p "$p" 2>/dev/null)" in *heartbeat.sh*) caller=heartbeat; break;; esac
-  done
-fi
 
 comm_of() { ps -o comm= -p "$1" 2>/dev/null | tr -d ' '; }   # empty = no such process; comm only, never argv
 
