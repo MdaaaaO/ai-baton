@@ -398,7 +398,8 @@ jobs:
   python-floor:
     name: python-floor (3.9)
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # 22 minutes: the full suite plus the byte-compile took 8m02s and 11m10s in two hosted runs; the slower one is near half.
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

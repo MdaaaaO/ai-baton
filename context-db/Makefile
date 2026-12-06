@@ -182,17 +182,18 @@ verify:
 # file (tests/test_kb.py) instead of the full discovery. ISOLATED=1, the old opt-in, is accepted and changes nothing.
 # The full suite runs one module per process, JOBS at a time (default: the CPU count; tests/run_parallel.py, #615),
 # each on its own blank store that the test package builds; JOBS=1 runs it serially, as a busy host may want.
-# TEST_SHARD=I/N runs part I of N of the modules (the macos job's three parallel parts; tests/run_parallel.py --shard);
-# with none it is the full suite, which `make ci` and the kit-verify job run. TEST_SHARD reaches the runner only from the
-# top-level call (MAKELEVEL 0): a make that a test starts inherits it through MAKEFLAGS, and a nested `make test` must
-# run what it was asked for, not a part of the outer run. T= runs one file and wins over it.
+# TEST_SHARD=I/N runs part I of N of the modules (the macos jobs' three parallel parts; tests/run_parallel.py --shard);
+# with none it is the full suite, which `make ci` and the kit-verify job run. TEST_SHARD counts only when it is given on
+# the make command line at the top level (MAKELEVEL 0): make exports a command-line variable to its recipes, so a make
+# that a test starts would otherwise see it in its environment (or through MAKEFLAGS) and run a part of the outer run;
+# a TEST_SHARD exported in a shell is ignored too. T= runs one file and wins over it.
 test:
 ifdef T
 	@tmp="$$(mktemp -d)"; trap 'rm -rf "$$tmp"' EXIT; ctx="$$tmp/.context"; \
 	  CONTEXT_ROOT="$$ctx" $(PY) $(BIN)/kb.py init --blank >/dev/null && CONTEXT_ROOT="$$ctx" $(PY) $(BIN)/kb.py config-set environment ci >/dev/null && \
 	  cd $(BIN)/.. && CONTEXT_ROOT="$$ctx" env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_JOB_DIR -u KIT_SCRATCH $(PY) -m unittest tests.$(T) -v
 else
-	@cd $(BIN)/.. && env -u CONTEXT_ROOT -u CLAUDE_CODE_SESSION_ID -u CLAUDE_JOB_DIR -u KIT_SCRATCH $(PY) tests/run_parallel.py $(if $(JOBS),--jobs $(JOBS),) $(if $(filter 0,$(MAKELEVEL)),$(if $(TEST_SHARD),--shard $(TEST_SHARD),),)
+	@cd $(BIN)/.. && env -u CONTEXT_ROOT -u CLAUDE_CODE_SESSION_ID -u CLAUDE_JOB_DIR -u KIT_SCRATCH $(PY) tests/run_parallel.py $(if $(JOBS),--jobs $(JOBS),) $(if $(and $(filter 0,$(MAKELEVEL)),$(filter command line,$(origin TEST_SHARD))),--shard $(TEST_SHARD),)
 endif
 
 # make kit-verify [STALE=90]  — every skill/agent carries the versioning frontmatter

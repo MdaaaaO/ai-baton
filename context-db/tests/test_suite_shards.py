@@ -30,7 +30,7 @@ class Shards(unittest.TestCase):
     def test_the_shards_of_the_real_module_set_are_disjoint_and_run_every_module_once(self):
         names = run_parallel.modules([])
         self.assertGreater(len(names), 100)
-        for count in (2, 3):
+        for count in (2, 3, 4):
             with self.subTest(shards=count):
                 parts = [run_parallel.shard_of(names, i, count) for i in range(1, count + 1)]
                 every = [n for part in parts for n in part]
@@ -38,17 +38,41 @@ class Shards(unittest.TestCase):
                 self.assertEqual(sorted(every), sorted(names))
                 self.assertTrue(all(parts), "a shard is empty")
 
-    def test_the_shards_are_balanced_by_file_size(self):
+    def test_the_heaviest_shard_is_under_1_25_times_the_mean_predicted_seconds(self):
         names = run_parallel.modules([])
-        for count in (2, 3):
-            sizes = [size(run_parallel.shard_of(names, i, count)) for i in range(1, count + 1)]
-            self.assertLess(max(sizes) - min(sizes), max(sizes) * 0.05, sizes)
+        w = run_parallel.weights(names)
+        for count in (2, 3, 4):
+            loads = [sum(w[n] for n in run_parallel.shard_of(names, i, count)) for i in range(1, count + 1)]
+            self.assertLess(max(loads), 1.25 * sum(loads) / count, loads)
+
+    def test_the_two_heaviest_measured_modules_never_share_a_shard_of_three(self):
+        top = sorted(run_parallel.MEASURED_SECONDS, key=run_parallel.MEASURED_SECONDS.get, reverse=True)[:2]
+        names = run_parallel.modules([])
+        shards = [run_parallel.shard_of(names, i, 3) for i in (1, 2, 3)]
+        self.assertFalse(any(top[0] in s and top[1] in s for s in shards), top)
+
+    def test_every_measured_module_still_exists(self):
+        """a table entry for a module that is gone is ignored by the runner; this test is where it is reported."""
+        gone = [n for n in run_parallel.MEASURED_SECONDS if not (TESTS / f"{n}.py").is_file()]
+        self.assertEqual(gone, [], "MEASURED_SECONDS names a module that no longer exists: drop the entry")
+
+    def test_a_stale_table_entry_never_breaks_the_deal(self):
+        saved = dict(run_parallel.MEASURED_SECONDS)
+        try:
+            run_parallel.MEASURED_SECONDS["test_no_such_module_anywhere"] = 999
+            names = run_parallel.modules([])
+            every = [n for i in (1, 2, 3) for n in run_parallel.shard_of(names, i, 3)]
+            self.assertEqual(sorted(every), sorted(names))
+        finally:
+            run_parallel.MEASURED_SECONDS.clear()
+            run_parallel.MEASURED_SECONDS.update(saved)
 
     def test_a_shard_is_the_same_on_every_call_and_starts_longest_first(self):
         names = run_parallel.modules([])
         one = run_parallel.shard_of(names, 1, 3)
         self.assertEqual(one, run_parallel.shard_of(list(reversed(names)), 1, 3))
-        self.assertEqual(one, run_parallel.longest_first(one))
+        w = run_parallel.weights(names)
+        self.assertEqual([w[n] for n in one], sorted((w[n] for n in one), reverse=True))
 
     def run_shard(self, value, *modules):
         return subprocess.run([sys.executable, str(TESTS / "run_parallel.py"), "--shard", value, "-j", "1", *modules],
@@ -69,20 +93,30 @@ class Shards(unittest.TestCase):
             got += re.findall(r"^== tests\.(\w+)", r.stdout, re.M)
         self.assertEqual(sorted(got), ["test_portable_lib", "test_python_floor"])
 
-    def make_n(self, level, **extra):
-        env = {k: v for k, v in os.environ.items() if k not in ("MAKELEVEL", "MAKEFLAGS", "MFLAGS")}
+    def make_n(self, level, shard="TEST_SHARD=1/3", env_shard=None, **extra):
+        env = {k: v for k, v in os.environ.items() if k not in ("MAKELEVEL", "MAKEFLAGS", "MFLAGS", "TEST_SHARD")}
         if level:
             env["MAKELEVEL"] = str(level)
-        out = subprocess.run(["make", "-C", str(TESTS.parent), "-n", "test", "TEST_SHARD=1/3",
+        if env_shard:
+            env["TEST_SHARD"] = env_shard
+        out = subprocess.run(["make", "-C", str(TESTS.parent), "-n", "test", *([shard] if shard else []),
                               *(f"{k}={v}" for k, v in extra.items())], env=env,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertEqual(out.returncode, 0, out.stderr)
         return out.stdout
 
-    def test_make_passes_the_shard_only_from_the_top_level_call(self):
+    def test_make_passes_the_shard_only_from_the_top_level_command_line(self):
         self.assertIn("--shard 1/3", self.make_n(0))
         # what a test's own `make test` sees: the outer run's variables, one level down
         self.assertNotIn("--shard", self.make_n(1))
+
+    def test_make_ignores_a_shard_that_only_the_environment_carries(self):
+        """make exports a command-line variable to its recipes: a nested make at level 0 (MAKELEVEL and MAKEFLAGS
+        stripped, as the tests' fixtures do) and a developer's exported TEST_SHARD must run the whole suite."""
+        for level in (0, 1):
+            cmd = self.make_n(level, shard=None, env_shard="2/3")
+            self.assertNotIn("--shard", cmd)
+            self.assertIn("run_parallel.py", cmd)
 
     def test_make_with_t_runs_that_one_module_whole(self):
         for level in (0, 1):
@@ -187,6 +221,32 @@ class GatedNamesReport(unittest.TestCase):
             self.assertFalse(has_matrix(block), j)
             self.assertTrue(job_level_if(block), j)
             self.assertIn("needs: changed-paths\n", block)
+
+    @staticmethod
+    def shard_block(block, n):
+        """a macos job block with its own shard number and name taken out."""
+        block = block.replace(f"TEST_SHARD={n}/3", "TEST_SHARD=N/3").replace(f"macos {n}/3", "macos N/3")
+        block = block.replace(f"(shard {n} of 3)", "(shard N of 3)").split("\n\n  # ", 1)[0]  # not the next job's comment
+        return re.sub(r"^  macos(-\d)?:\n", "  macos:\n", block)
+
+    def test_the_three_macos_jobs_are_the_same_apart_from_the_shard_and_the_once_only_steps(self):
+        """test_ci_hygiene.py checks the runner, the timeout, the path gate and the pinned ctx install of the job
+        `macos` only; this equality is what carries those checks over to `macos-2` and `macos-3`, and what stops a later
+        edit of one shard job from skewing it: needs, if, runs-on, timeout-minutes, continue-on-error and every step
+        match, except the shell-parse steps, which run once, in shard 1."""
+        ci, _, _ = self.texts()
+        by_id = jobs(ci)
+        once = "      # Picked by shebang"
+        first = by_id["macos"]
+        self.assertIn(once, first)
+        base = self.shard_block(first.split(once, 1)[0], 1)
+        for n, j in ((2, "macos-2"), (3, "macos-3")):
+            with self.subTest(job=j):
+                self.assertNotIn(once, by_id[j])
+                self.assertNotIn("Bash-shebang scripts parse", by_id[j])
+                mine = self.shard_block(by_id[j].rstrip("\n") + "\n", n)
+                self.assertEqual(mine.rstrip("\n"), base.rstrip("\n").replace("macos 1/3", "macos N/3"))
+        self.assertNotIn("continue-on-error", first)
 
     def test_the_check_fails_on_a_matrix_job_with_a_job_level_if(self):
         """the shape of head 0a05308: one matrix job `macos`, three shards, a job-level `if:`."""

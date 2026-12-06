@@ -13,7 +13,7 @@ A module's output prints as one block when it finishes, so blocks never interlea
     python3 tests/run_parallel.py [--jobs N] [--shard I/N] [module …]   # from context-db/; `make test [JOBS=N]` calls it
 
 `--shard I/N` runs one of N disjoint, balanced parts of the selected modules (every tests/test_*.py, or the
-ones named): the modules are dealt out longest first, each to the part with the least file size so far. The N parts together run every module
+ones named): the modules are dealt out longest first by predicted seconds (MEASURED_SECONDS, else scaled file size), each to the lightest part so far. The N parts together run every module
 once. A value that is not I/N with 1 <= I <= N exits 2 before anything runs.
 """
 import argparse
@@ -50,14 +50,43 @@ def parse_shard(text):
     return int(m.group(1)), int(m.group(2))
 
 
-def shard_of(names, index, count):
-    """Shard `index` of `count` of `names` (longest first): each module goes to the shard with the least file size so far.
+# Measured seconds of the modules over about 60 s on the macOS leg, from the three shard jobs of hosted ci run 47587534830
+# (macos 1/3, 2/3, 3/3, four modules at a time). The shards are dealt by these: file size alone put the two slowest
+# (small files that are slow on macOS) in one shard. A stale entry costs balance, never coverage: every module still
+# lands in exactly one shard, and an entry naming a module that no longer exists is ignored here (a test reports it).
+MEASURED_SECONDS = {
+    "test_pr_review_preview": 587, "test_swarm": 506, "test_pr_scan_auto_comment": 233, "test_pr_scan_cache": 229,
+    "test_swarm_budget": 215, "test_pr_review_scripts": 211, "test_ctx_adapter": 205, "test_hermetic_fixtures": 188,
+    "test_sync_sh": 170, "test_setup_sh": 168, "test_pr_review_fetch_bundle": 165, "test_pr_watch": 150,
+    "test_pr_review_bundle_sweep": 141, "test_pr_scan_brief": 137, "test_pr_scan_rows": 119, "test_pr_review_delta": 108,
+    "test_mission": 108, "test_kit_health": 106, "test_outbound_lint": 88, "test_pr_review_post_exits": 85,
+    "test_pr_review_voice": 82, "test_lease": 81, "test_swarm_status": 77, "test_pr_review_retry": 75,
+    "test_ctx_sync": 74, "test_pr_merge": 71, "test_pr_scan_pr_filter": 68, "test_kit_verify_noenv": 67,
+    "test_session": 63, "test_mission_shell": 63,
+}
 
-    Deterministic, disjoint, and the shards together hold every name once; the result keeps longest-first order."""
-    loads, dealt = [0] * count, [[] for _ in range(count)]
-    for n in longest_first(names):
+
+def weights(names):
+    """{module: predicted seconds}: the measured seconds where the table has the module, else its file size times the
+    table's own seconds per byte (the table's seconds over the sizes of its modules that exist)."""
+    sized = {n: (TESTS / f"{n}.py").stat().st_size for n in names}
+    known = [n for n in MEASURED_SECONDS if (TESTS / f"{n}.py").is_file()]
+    total = sum((TESTS / f"{n}.py").stat().st_size for n in known)
+    rate = sum(MEASURED_SECONDS[n] for n in known) / total if total else 0.0
+    return {n: float(MEASURED_SECONDS[n]) if n in MEASURED_SECONDS else sized[n] * rate for n in names}
+
+
+def shard_of(names, index, count):
+    """Shard `index` of `count` of `names`: longest (by predicted seconds) first, each module to the lightest shard so far.
+
+    Ties go to the lower shard and to the name, so every shard job of one run computes the same deal. Disjoint, and the
+    shards together hold every name once; the result starts the longest first."""
+    w = weights(names)
+    order = sorted(names, key=lambda n: (-w[n], n))
+    loads, dealt = [0.0] * count, [[] for _ in range(count)]
+    for n in order:
         k = min(range(count), key=lambda i: (loads[i], i))
-        loads[k] += (TESTS / f"{n}.py").stat().st_size
+        loads[k] += w[n]
         dealt[k].append(n)
     return dealt[index - 1]
 
