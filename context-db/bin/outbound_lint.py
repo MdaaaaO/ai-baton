@@ -663,10 +663,9 @@ TOO_MANY = "left unread past SHELL_MAX"  # in a "not checked" label: part of a l
 SHELL_MAX = LINT_MAX
 # Past SHELL_MAX each post costs a look through the whole command (is a value single-quoted?) and each word a few
 # microseconds of reading, so a long command is read up to POSTS_MAX posts and WORDS_MAX words (word breaks
-# counted: whitespace runs, operators, quotes); past either the call is denied, as no real command holds that many.
+# and operators, as `_fast_tokens` gives them); past either the call is denied, as no real command holds that many.
 POSTS_MAX = 64
 WORDS_MAX = 1 << 17
-_WORD_BREAK_RE = re.compile(r"[ \t\r\n;&|()<>'\"]+")
 DENY_RULES = ("secret", "attribution")
 CHAT_SEND_VALUES = ("deny", "allow")
 # The candidate test, run on the command with its line continuations joined. A call it matches either is a post
@@ -804,12 +803,19 @@ _FAST_PUNCT_RE = re.compile(r"[();<>|&\n]+")
 _FAST_DQ_RE = re.compile(r'[^"\\]*')
 
 
-def _fast_tokens(cmd: str) -> list[str]:
-    """`_raw_tokens(cmd)` in linear time; raises ValueError where it does (an open quote, a `\\` at the end)."""
+class _Crowded(Exception):
+    """More words than `_fast_tokens` was asked to split."""
+
+
+def _fast_tokens(cmd: str, limit: int | None = None) -> list[str]:
+    """`_raw_tokens(cmd)` in linear time; raises ValueError where it does (an open quote, a `\\` at the end), and
+    `_Crowded` once it has more than `limit` words."""
     s = join_continuations(cmd)
     n, i = len(s), 0
     out: list[str] = []
     while i < n:
+        if limit is not None and len(out) > limit:
+            raise _Crowded
         c = s[i]
         if c in " \t\r":
             i = _FAST_WS_RE.match(s, i).end()
@@ -872,6 +878,8 @@ def _fast_tokens(cmd: str) -> list[str]:
         word = "".join(parts)
         if word or quoted:
             out.extend(_split_ops(word))  # a quoted `&|` is split as shlex's glued punctuation is
+    if limit is not None and len(out) > limit:
+        raise _Crowded
     return out
 
 
@@ -1213,12 +1221,12 @@ class Scan:
         else:
             budget[0] -= len(self.flat)
             self.long = budget[0] < 0
-        self.crowded = self.long and len(_WORD_BREAK_RE.findall(self.flat)) > WORDS_MAX
         try:
-            toks, self.ok = ([], False) if self.crowded else (
-                (_fast_tokens(self.flat) if self.long else _raw_tokens(self.flat)), True)
+            toks, self.ok = (_fast_tokens(self.flat, WORDS_MAX) if self.long else _raw_tokens(self.flat)), True
         except ValueError:
             toks, self.ok = [], False
+        except _Crowded:
+            toks, self.ok, self.crowded = [], False, True
         self.segments: list[tuple[list[str], str, list[tuple[str, str]]]] = []
         self.full = _segments(toks)  # each segment's words, redirections kept: what the retro reads
         for seg, sep in _segments_sep(toks):

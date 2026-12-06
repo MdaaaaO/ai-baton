@@ -1051,6 +1051,8 @@ class SizePolicy(unittest.TestCase):
         self.assertIsNone(ol.extract("Bash", {"command": "echo " + "a;" * (ol.WORDS_MAX + 10)}, ""))
         few = f"echo {'x' * 300_000} && gh pr comment 1 --body ok"
         self.assertEqual(ol.check_post(ol.extract("Bash", {"command": few}, ""), tracker=False)["deny"], [])
+        prose = "gh pr comment 1 --body '" + "see it. " * (ol.WORDS_MAX + 10) + "'"  # one quoted word: read
+        self.assertEqual(ol.check_post(ol.extract("Bash", {"command": prose}, ""), tracker=False)["deny"], [])
 
     def test_past_body_max_a_post_is_denied_for_its_size(self):
         """Past BODY_MAX nothing is read, so the hook denies the call and names the size instead of letting it
