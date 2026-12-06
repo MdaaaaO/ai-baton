@@ -1008,6 +1008,57 @@ class Render(CliCase):
         self.ok("render", EPIC)  # a second render changes nothing
         self.assertEqual(len(self.prs_file().read_text(encoding="utf-8").splitlines()), 5)
 
+    def test_a_bare_ledger_repo_matches_the_github_org_only(self):
+        """DW-8: `x#5` on the ledger is `<github.org>/x`: another owner's `x#5` claim stays, the org's own goes."""
+        env_dir = self.root / "reference" / "env"
+        env_dir.mkdir(parents=True)
+        (env_dir / "config.json").write_text(json.dumps({"environment": "ci", "github": {"org": "acme"}}), encoding="utf-8")
+        self.ok("init", EPIC, "--repo", "x", "--session", "orch-1")
+        self.ok("add", EPIC, "7")
+        self.ok("approve", EPIC, "--decision", "go on the plan")
+        self.to_pr("7", SHA_A)
+        self.prs_file().parent.mkdir(parents=True, exist_ok=True)
+        self.prs_file().write_text("repo\tpr\thead7\tstate\tticket\trole\nother-owner/x\t107\t\tclaimed\t\treview\n"
+                                   "ACME/X\t107\t\tclaimed\t\twatch\n", encoding="utf-8")
+        self.ok("render", EPIC)
+        self.assertEqual(self.prs_file().read_text(encoding="utf-8").splitlines(), [
+            "repo\tpr\thead7\tstate\tticket\trole",
+            f"x\t107\t{SHA_A[:7]}\tpr\t7\t",
+            "other-owner/x\t107\t\tclaimed\t\treview",
+        ])
+
+    def test_a_claim_written_while_a_render_runs_is_not_lost(self):
+        """DW-7: render and `session.write_claims` share the lock on prs.tsv; the second waits for the first."""
+        import threading
+        import session
+        self.plan("7")
+        self.to_pr("7", SHA_A)
+        path = self.prs_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        real_tsv, in_render, claim_done = swarm.prs_tsv, threading.Event(), threading.Event()
+        order = []
+
+        def slow_tsv(led, existing=""):
+            in_render.set()  # the render has read the file: a claim lands now, between its read and its write
+            claim_done.wait(timeout=0.3)
+            order.append("render-writes")
+            return real_tsv(led, existing)
+
+        def claim():
+            in_render.wait(timeout=5)
+            with mock.patch.object(session, "SESS_DIR", str(self.root / "sessions")):
+                session.write_claims("orch-1", [("acme/widgets", 12, "review")])
+            order.append("claim-written")
+            claim_done.set()
+
+        t = threading.Thread(target=claim)
+        t.start()
+        with mock.patch.object(swarm, "prs_tsv", slow_tsv), mock.patch.dict(os.environ, {"CONTEXT_ROOT": str(self.root)}):
+            swarm.main(["render", EPIC])
+        t.join(timeout=10)
+        self.assertEqual(order, ["render-writes", "claim-written"])  # the claim waited for the render's lock
+        self.assertIn("acme/widgets\t12\t\tclaimed\t\treview", path.read_text(encoding="utf-8"))
+
     def test_a_named_session_is_kept_on_the_ledger(self):
         self.plan("7")
         self.ok("render", EPIC, "--session", "orch-2")
@@ -1035,6 +1086,7 @@ class Render(CliCase):
         self.assertIn("| 0/1 |", row)
         self.assertIn("| #3 |", row)
         written = sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*") if p.is_file() and "state" not in p.parts)
+        written = [w for w in written if not w.endswith(".lock")]  # the lock file `write_claims` shares
         self.assertEqual(written, [os.path.join("sessions", "orch-1", "prs.tsv")])
 
     def test_a_cell_cannot_break_the_table(self):
@@ -1640,6 +1692,62 @@ class LanesUnderStopOrHold(CliCase):
         self.stop("lane-other")
         self.assign()
         self.assertEqual(self.row()["worker"]["name"], "lane-7")
+
+
+class ReplacementUnderHold(CliCase):
+    """DW-4: a replacement is a spawn; a HOLD on the epic refuses it as it refuses a plain `assign`."""
+
+    def test_a_rebrief_with_a_fresh_name_is_refused_like_a_plain_assign(self):
+        self.plan("7", "8")
+        self.assign()
+        self.ok("hold", EPIC, EPIC, "--releaser", "lane-x", "--reason", "a shared resource")
+        plain = self.refused("assign", EPIC, "8", "--kind", "subagent", "--name", "lane-8", "--branch", "feat/8-x")
+        swap = self.refused("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b")
+        self.assertIn(f"HOLD on {EPIC}", plain)
+        self.assertEqual(swap.replace("7: not assigned", "<t>: not assigned"), plain.replace("8: not assigned", "<t>: not assigned"))
+        self.assertEqual(self.row()["worker"]["name"], "lane-7")
+
+
+class RefIdentity(CliCase):
+    """DW-5: one transcript named by a relative and by an absolute path is one run."""
+
+    def test_the_same_transcript_two_ways_is_stored_once_and_found_again(self):
+        self.plan("7")
+        cwd = Path.cwd()
+        absolute = str((cwd / "transcripts" / "w.jsonl").resolve())
+        self.assign("7", "lane-7", "feat/7-x", "--ref", str(Path("transcripts") / "w.jsonl"))
+        self.assertEqual(self.row()["worker"]["ref"], absolute)
+        self.ok("progress", EPIC, "7", "--ref", absolute)
+        self.assertEqual(self.row()["worker"]["ref"], absolute)
+        self.assertEqual(swarm.canon_ref("agent-9"), "agent-9")  # a bare id is not a path
+
+    def test_a_retired_transcript_is_refused_under_either_name(self):
+        self.plan("7")
+        cwd = Path.cwd()
+        absolute = str((cwd / "transcripts" / "w.jsonl").resolve())
+        self.assign("7", "lane-7", "feat/7-x", "--ref", absolute, "--cap-usd", "1")
+        self.ok("progress", EPIC, "7", "--spent", "2")
+        self.ok("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b")
+        self.assertEqual(self.row()["retired"][0]["ref"], absolute)
+        err = self.refused("progress", EPIC, "7", "--ref", str(Path("transcripts") / "w.jsonl"))
+        self.assertIn("replaced past its cap", err)
+
+
+class ChangeMaxWorkers(CliCase):
+    """DW-2: `max_workers` on an existing ledger changes only with a decision line, and the tick reads it."""
+
+    def test_no_decision_no_change_and_the_tick_reads_the_new_value(self):
+        self.plan("7", max_workers=1)
+        self.assertEqual(self.tick()["max_workers"], 1)
+        self.refused("workers", EPIC, "--max", "3")
+        self.assertEqual(self.ledger()["max_workers"], 1)
+        self.ok("workers", EPIC, "--max", "3", "--decision", "owner: three at once")
+        self.assertEqual(self.tick()["max_workers"], 3)
+        self.assertEqual(self.ledger()["log"][-1]["note"], "owner: three at once")
+
+    def test_a_value_below_one_is_a_usage_error(self):
+        self.plan("7")
+        self.refused("workers", EPIC, "--max", "0", "--decision", "x", code=2)
 
 
 class OpenRebriefs(CliCase):

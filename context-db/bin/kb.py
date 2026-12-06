@@ -1170,7 +1170,7 @@ def blank_config() -> dict:
         "session": {"sweep_hours": 24},
         "swarm": {"ack_minutes": 20, "lease_minutes": 120, "standby_hours": 24, "digest_hours": 4, "resources": [], "units": {},
                   "budget": {"epic_usd": None, "worker_usd": None, "worker_forks": 4, "worker_minutes": None,
-                             "split_turns": 10, "hard_stop": False}},
+                             "split_turns": 10, "tokens": 4000000, "cache_read": 50000000, "hard_stop": False}},
     }
 
 
