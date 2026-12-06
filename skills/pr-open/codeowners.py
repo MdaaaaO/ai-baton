@@ -20,10 +20,12 @@ Usage:
       separated. Never a guess and never a typed `@name`. A team owner has no member id and no fact can give
       one: it is named on a line of its own, `team:<slug>`, after the mention line; the exit stays 0. A person
       with no row is `NEEDS slack.user <login>` on stdout, one per line, with NO mention line (exit 4: resolve
-      it with `kb.py discover slack.user <login>`, then run again). A row older than its ttl is still used; the
+      it with `kb.py discover slack.user <login>`, then run again). A row the retired display-name search wrote
+      (provenance `tool:slack_search_users`) is never used: `NEEDS`, plus a stderr line to confirm it. A row older
+      than its ttl is still used; the
       stale hint goes to stderr, as `kb.py get` prints it. A stored id that is not a Slack member id (`U` or
       `W`, then 6-20 upper-case letters or digits) and a store that cannot be read (the reader will not import,
-      a broken file, two rows for one login that differ in case and value) are `FAIL …` on stderr, exit 2,
+      a broken `slack.md` or a warning on its `## user` table, two rows for one login that differ in case and value) are `FAIL …` on stderr, exit 2,
       never "no row".
 
   codeowners.py check <owner/repo> --pr <n> [--ignore <login> ...]
@@ -350,28 +352,44 @@ def cmd_check(a: argparse.Namespace) -> int:
 SLACK_ID = re.compile(r"[UW][A-Z0-9]{6,20}")
 
 
+OLD_SEARCH = "tool:slack_search_users"  # provenance of a row the retired recipe wrote (a search by display name)
+
+
 def lookup_user(login: str) -> str | None:
     """The stored chat member id of a GitHub login (env fact `slack.user <login>`), compared case-blind; None when
-    the store has no such row (or it is empty) — a blank machine included. A store that cannot be read is
-    `die` (exit 2), never None: a failed read is not a negative. Prints the stale-row hint `kb.py get` prints.
+    the store has no usable row — a blank machine, an empty value, or a row the retired display-name search wrote
+    (never used for a mention: one stderr line says to confirm it, `kb.py set … --from user`). A store that cannot
+    be read is `die` (exit 2), never None: a failed read is not a negative — the reader will not import, the
+    file is not a file, the parser warns about the `## user` table, or two rows that differ only in case hold
+    different ids (whatever case the login is written in). Prints the stale-row hint `kb.py get` prints.
     The one function a test may replace; the store itself is read through `kb`."""
     if kb is None:
         raise die("slack.user: the env store reader (context-db/bin/kb.py) cannot be imported — not read as 'no row'")
+    warn: list[str] = []
     try:
-        _, facts = kb.parse_doc("slack")
+        path = kb.doc_path("slack")
+        if path.exists() and not path.is_file():
+            raise OSError(f"{path.name} is not a file")
+        _, facts = kb.parse_doc("slack", warn)
         rows = kb.kind_rows(facts, "slack", "user")
         hits = {n: r for n, r in rows.items() if n.lower() == login.lower()}
     except (SystemExit, Exception) as e:  # noqa: BLE001 — any failed read
         raise die(f"slack.user: the env store cannot be read ({type(e).__name__}: {e}) — not read as 'no row'")
-    if login in hits:
-        hits = {login: hits[login]}
+    broken = [w for w in warn if "## user" in w]
+    if broken:
+        raise die(f"slack.user: the env store is malformed ({broken[0]}) — not read as 'no row'")
     if len({r.get("value", "").strip() for r in hits.values()}) > 1:
         raise die(f"slack.user: rows {sorted(hits)} differ only in case and hold different ids — keep one")
     if not hits:
         return None
-    name, row = next(iter(hits.items()))
+    name, row = sorted(hits.items(), key=lambda kv: (kv[0] != login, kv[0]))[0]
     value = row.get("value", "").strip()
     if not value:
+        return None
+    if row.get("learned-from", "").strip().startswith(OLD_SEARCH):
+        print(f"codeowners: slack.user '{name}' was filed by the old display-name search, not for a GitHub login — "
+              f"not used; confirm it with the user, then `kb.py set slack.user {login} <id> --from user`",
+              file=sys.stderr)
         return None
     try:
         st = kb.staleness("slack", "user", name, row, cfg=kb.safe_config())

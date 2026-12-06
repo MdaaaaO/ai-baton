@@ -44,7 +44,7 @@
       "verify": "the person the user names for GitHub login {name} is confirmed by slack_read_user_profile (display name and an active account) and the stored value is that member id (`U…`/`W…`); never a Slack search with the login as a display name",
       "ttl_days": 365,
       "purpose": "chat member id for the cc mention (row keyed by GitHub login)",
-      "note": "the row name is the GitHub login (case is ignored on lookup), the value the Slack member id; ask the user who the login is, then find the person by their display name with slack_search_users and confirm the profile; a row filed under a person's name (the old key) is not found by login: re-key it with `kb.py set slack.user <login> <id> --from user` and `kb.py rm slack.user <old name>`"
+      "note": "the row name is the GitHub login (case is ignored on lookup), the value the Slack member id; ask the user who the login is, then find the person by their display name with slack_search_users and confirm the profile; a row filed under a person's name (the old key) is not found by login, and a row the old search wrote (`tool:slack_search_users`) is never used for a mention even when its key equals a login: it reads as NEEDS until the user confirms it; re-key it with `kb.py set slack.user <login> <id> --from user` and `kb.py rm slack.user <old name>`"
     }
   ]
 }

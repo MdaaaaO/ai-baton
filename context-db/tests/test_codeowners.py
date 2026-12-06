@@ -415,7 +415,7 @@ class SlackCc(unittest.TestCase):
         self.assertIn("not a Slack member id", err)
 
     def test_stale_row_is_used_and_the_hint_goes_to_stderr(self):
-        rc, out, err = self.cc([user_row("octocat", UID, "tool:slack_search_users 2020-01-01")])
+        rc, out, err = self.cc([user_row("octocat", UID, "tool:slack_list_users 2020-01-01")])
         self.assertEqual((rc, out), (0, "<@" + UID + ">\n"))
         self.assertIn("still used; re-verify with `kb.py discover slack.user 'octocat'`", err)
 
@@ -430,10 +430,41 @@ class SlackCc(unittest.TestCase):
         self.assertEqual((rc, out), (2, ""))
         self.assertIn("cannot be imported", err)
 
-    def test_case_variants_with_different_ids_are_refused(self):
-        rc, out, err = self.cc([user_row("OctoCat", UID), user_row("OCTOCAT", WID)])
+    def test_case_variants_with_different_ids_are_refused_in_every_case(self):
+        rows = [user_row("OctoCat", UID), user_row("octocat", WID)]
+        for login in ("@octocat", "@OctoCat", "@OCTOCAT"):
+            rc, out, err = self.cc(rows, login)
+            self.assertEqual((rc, out), (2, ""), login)
+            self.assertIn("differ only in case", err)
+
+    def test_case_variants_with_one_id_are_fine(self):
+        rows = [user_row("OctoCat", UID), user_row("octocat", UID)]
+        self.assertEqual(self.cc(rows, "@octocat")[:2], (0, "<@" + UID + ">\n"))
+
+    def test_row_from_the_old_search_is_never_used(self):
+        rc, out, err = self.cc([user_row("octocat", UID, "tool:slack_search_users 2026-12-01")])
+        self.assertEqual((rc, out), (4, "NEEDS slack.user octocat\n"))
+        self.assertIn("old display-name search", err)
+        self.assertIn("--from user", err)
+
+    def test_malformed_user_table_is_exit_2_not_needs(self):
+        doc = "---\ntype: reference\n---\n\n## user\n\n| name | value |\n|---|---|\n| octocat | " + UID + " |\n"
+        rc, out, err = self.cc([], doc=doc)
         self.assertEqual((rc, out), (2, ""))
-        self.assertIn("differ only in case", err)
+        self.assertIn("malformed", err)
+
+    def test_duplicate_row_name_is_exit_2(self):
+        rc, out, _ = self.cc([user_row("octocat", UID), user_row("octocat", WID)])
+        self.assertEqual((rc, out), (2, ""))
+
+    def test_slack_md_as_a_directory_is_exit_2(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = Path(d).resolve() / "env"
+            (env / "slack.md").mkdir(parents=True)
+            with mock.patch.object(co.kb, "ENV", env), mock.patch.object(co.kb, "safe_config", lambda: None):
+                rc, out, err, _ = run_main({**self.ROUTES}, "slack-cc", "o/r", "9")
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("not a file", err)
 
     def test_author_is_left_out_and_no_owner_is_exit_3(self):
         routes = {**self.ROUTES, "pulls/9": (0, "octocat\n", "")}
@@ -450,12 +481,17 @@ class SlackUserManifest(unittest.TestCase):
     """The kind's recipe (through the manifest loader): keyed by GitHub login, never a Slack search with it."""
 
     def test_recipe_asks_and_never_searches_by_login(self):
-        plan = co.kb.discover_plan("slack.user", "octocat", {})
+        with tempfile.TemporaryDirectory() as d:  # a throw-away store: never this machine's `_discovery` overlay
+            env = Path(d).resolve() / "env"
+            env.mkdir()
+            with mock.patch.object(co.kb, "ENV", env):
+                plan = co.kb.discover_plan("slack.user", "octocat", {})
+                problems = co.kb.validate_manifests()
         self.assertIn("ask:", plan)
         self.assertNotIn("call:", plan)
         self.assertIn("never a Slack search with the login", plan)
         self.assertIn("--from user", plan)
-        self.assertEqual(co.kb.validate_manifests(), [])
+        self.assertEqual(problems, [])
 
 
 if __name__ == "__main__":
