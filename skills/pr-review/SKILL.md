@@ -101,6 +101,17 @@ one ledger row through `scripts/ledger-append.sh`:
 `{"status":"self_reviewed","repo","pr","head","ts","fixed","skipped"}`, with `fixed` and `skipped` the counts of the fix list's
 Fix and Skip answers; `pr-scan.sh` reads it as no decision on the head.
 
+## Auto-approve path for trivial PRs *(`auto-runner` + main session)*
+Docs-only PRs and dependency patch bumps that pass `scripts/trivial-check.py` skip steps 3–5 (`pr-scan` flags them `A`). The
+whole contract: `reference/auto-approve.md`.
+
+## Unattended auto-COMMENT path for direct review requests *(`review-runner` + main session; opt-in)*
+
+For PRs `pr-scan` flags `C` (`auto_comment` in `config.json`, `mode` off by default): steps 1–4 run unchanged, only the walk and
+the Submit prompt are skipped, and only for a `COMMENT` with no STOP finding — or an `APPROVE` on a clean sheet when
+`auto_comment.approve_on_clean` is `live` (`shadow` posts the COMMENT and ledgers the verdict). Clean-sheet definition: the
+header of `scripts/submit-review.sh`; spawn, `on_stop`, modes, logging, kill switch: `reference/runner.md` § `--unattended`.
+
 **The user's own PRs** never arrive as `C` rows (`pr-scan` excludes them) and the submit refuses them (exit 8) — except when the
 user explicitly asked for reviews of their own PRs (a lane told to review every PR of one epic, theirs included): then the
 session names each own PR itself (`<owner/repo> <pr>`), runs steps 1–4 as above and exports `PR_REVIEW_ALLOW_OWN=1` for that

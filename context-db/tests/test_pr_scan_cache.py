@@ -596,6 +596,12 @@ class TrivialCheckRefusesEarly(unittest.TestCase):
 
 
 class SelfModeSkillText(unittest.TestCase):
+    def test_the_other_paths_of_the_skill_are_still_there(self):
+        skill = (KIT / "skills" / "pr-review" / "SKILL.md").read_text()
+        for h in ("## Auto-approve path for trivial PRs", "## Unattended auto-COMMENT path for direct review requests",
+                  "## Not in scope"):
+            self.assertIn(h, skill)
+
     def test_the_self_section_states_the_no_post_rule_and_the_ledger_row(self):
         skill = (KIT / "skills" / "pr-review" / "SKILL.md").read_text()
         head = skill.split("---", 2)[1]
