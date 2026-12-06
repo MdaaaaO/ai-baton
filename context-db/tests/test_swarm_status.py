@@ -242,7 +242,7 @@ class Changed(Case):
             self.assertEqual(bare_keys(out), [], out)
         full = self.render()
         self.assertIn("HOLD [#3](https://jira.example/browse/3):", full)
-        self.assertIn("Signal: [#3](https://jira.example/browse/3) spent $0.75 of $0.50; recommended: replace the worker", full)
+        self.assertIn("Signal: [#3](https://jira.example/browse/3) spent $0.75 of $0.50; recommended: a STOP or HOLD that `assign` obeys stands", full)
 
     def test_a_breach_is_compared_by_who_and_which_cap_not_by_its_figures(self):
         """While a breach lives, spend moving alone is no change: no digest goes out every window."""
