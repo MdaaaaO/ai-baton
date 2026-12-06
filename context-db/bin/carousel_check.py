@@ -1,24 +1,31 @@
 #!/usr/bin/env python3
-"""carousel_check.py — warns when a turn ends on a prose ask or offer instead of an `AskUserQuestion` carousel.
+"""carousel_check.py — stops a turn once when it ends on a prose ask or offer instead of an `AskUserQuestion` carousel.
 
 The rule (`WORKSPACE.md` § Rules → Communication, spec `docs/carousel.md`): every open decision goes in one
 carousel, never in prose. The two forms that slip through are an optional offer at the end of a reply ("tell me
 if you want X") and a "waits for you" list. This module decides, from a session transcript, whether the LAST
 turn broke that, and is the `Stop` hook:
 
-    carousel_check.py hook            # Stop-hook JSON on stdin; prints a `systemMessage` warning or nothing; exit 0
+    carousel_check.py hook            # Stop-hook JSON on stdin; prints `{"decision": "block", "reason": <one line>}`
+                                      # or nothing; exit 0, or 1 with one stderr line when it cannot judge the turn
     carousel_check.py check <file>    # the text of a final reply in <file>: prints its ask kind (question, offer,
                                       # waits-list) or nothing; exit 0
 
-The hook only warns — it never blocks the session and never asks the model to continue, so it cannot loop;
-`stop_hook_active` set in the input makes it silent anyway. It is also silent when
+A flagged turn is blocked ONCE: Claude Code keeps the session going and hands the model the `reason`, one line
+that names the breach, so the model moves the ask into a carousel in the same turn. The stop after that block
+comes with `stop_hook_active` set, and the hook never blocks it, so it cannot loop; nor does it block a turn whose
+transcript already holds its block reason (a second guard, for a harness that sends the flag false after a block).
+It fails open: a payload without `transcript_path` or a boolean `stop_hook_active` (an unknown harness), a
+transcript it cannot read or any other error blocks nothing — it prints nothing on stdout, one line on stderr and
+exits 1, which the hook command's `hooks/log-fail.sh` turns into one hooks.log line (never exit 2: on `Stop` that
+blocks). It is also silent when
 
   - the turn called `AskUserQuestion` (the carousel was used),
   - the reply ends with a numbered `Decisions` block (no prose line after it) (the headless form, `docs/carousel.md` § No tool), or
   - the reply asks nothing: only the END of the reply is read (its last non-empty lines, outside code), so a
     status report with a question mid-text, or a rhetorical question in a code block, never counts.
 
-Three patterns, each anchored to the end of the reply, each a CANDIDATE the user judges — a warning, not a verdict:
+Three patterns, each anchored to the end of the reply, each a CANDIDATE the model judges when the block hands it the line:
   question    one of the last three lines ends with `?`
   offer       one of the last three lines holds an offer phrase ("tell me if", "let me know", "want me to", …)
   waits-list  a heading or label in the last 15 lines such as "Waits for you" or "Open decisions"
@@ -32,6 +39,7 @@ import sys
 
 
 CAROUSEL_TOOL = "AskUserQuestion"
+BLOCK_MARK = "carousel check: this reply ends on a prose ask"  # the head of this hook's block reason
 TAIL_BYTES = 4_000_000  # the hook reads only the end of a transcript: the last turn is always near it
 LINES_OFFER, LINES_LIST = 3, 15
 
@@ -116,10 +124,27 @@ def is_user_turn(rec: dict) -> bool:
     return any(b.get("type") != "tool_result" for b in _blocks(rec))
 
 
+def holds_block(rec: dict) -> bool:
+    """A record the harness itself wrote for a hook block that holds this hook's reason: a meta user message, a
+    hook-typed attachment or a hook-typed system line. A typed prompt, a reply, a tool result or a file attachment
+    that quotes the reason never counts (a typed prompt always starts a turn, `turns`)."""
+    t = rec.get("type")
+    if t == "user" and rec.get("isMeta"):
+        parts = [b.get("text") for b in _blocks(rec) if b.get("type") == "text"]
+    elif t == "attachment" and isinstance(rec.get("attachment"), dict) \
+            and "hook" in str(rec["attachment"].get("type") or "").lower():
+        parts = [json.dumps(rec["attachment"], ensure_ascii=False)]
+    elif t == "system" and "hook" in str(rec.get("subtype") or "").lower():
+        parts = [rec.get("content")]
+    else:
+        return False
+    return any(isinstance(p, str) and BLOCK_MARK in p for p in parts)
+
+
 def turns(recs):
     """Walk a transcript's records; yield one dict per turn: `carousel` (calls of AskUserQuestion), `final` (the text
-    of the reply the turn ended on, '' when it ended on a tool call or no text) and `after_compact` (the turn began
-    after a compaction boundary)."""
+    of the reply the turn ended on, '' when it ended on a tool call or no text), `after_compact` (the turn began
+    after a compaction boundary) and `blocked` (the turn holds a harness record of this hook's block reason)."""
     cur = None
     compacted = False
     for rec in recs:
@@ -128,7 +153,9 @@ def turns(recs):
         elif is_user_turn(rec):
             if cur is not None:
                 yield cur
-            cur = {"carousel": 0, "final": "", "after_compact": compacted}
+            cur = {"carousel": 0, "final": "", "after_compact": compacted, "blocked": False}
+        elif cur is not None and holds_block(rec):
+            cur["blocked"] = True
         elif rec.get("type") == "assistant" and cur is not None and not rec.get("isSidechain"):
             for b in _blocks(rec):
                 if b.get("type") == "tool_use":
@@ -160,22 +187,32 @@ def _tail_records(path: str):
 
 
 def warn(payload: dict) -> str:
-    """The warning for one Stop-hook input, or ''."""
-    if payload.get("stop_hook_active"):
+    """The one line that names the breach for one Stop-hook input, or ''. Raises ValueError on a payload it cannot
+    judge (no transcript path, no boolean `stop_hook_active`) and OSError on a transcript it cannot read."""
+    if not isinstance(payload, dict):
+        raise ValueError("the Stop payload is not a JSON object")
+    active = payload.get("stop_hook_active")
+    if not isinstance(active, bool):
+        raise ValueError("the Stop payload has no boolean stop_hook_active")
+    if active:  # the stop after this hook's own block: never block twice
         return ""
     path = payload.get("transcript_path")
+    if not isinstance(path, str) or not path:
+        raise ValueError("the Stop payload has no transcript_path")
     last = None
-    if isinstance(path, str) and path:
-        for last in turns(_tail_records(path)):
-            pass
-    if last is None or last["carousel"]:
+    for last in turns(_tail_records(path)):
+        pass
+    # the turn already took this hook's block: a second guard beside stop_hook_active, for a harness that sends
+    # false after a block
+    if last is None or last["carousel"] or last["blocked"]:
         return ""
     text = payload.get("last_assistant_message")
     k = kind(text if isinstance(text, str) and text.strip() else last["final"])
     if not k:
         return ""
-    return (f"carousel check: this reply ends on a prose ask ({k}) and the turn made no {CAROUSEL_TOOL} call. "
-            "An open decision goes in one carousel, not in prose (WORKSPACE.md, Rules, Communication).")
+    return (f"{BLOCK_MARK} ({k}) and the turn made no {CAROUSEL_TOOL} call. "
+            f"Put the open decision in one {CAROUSEL_TOOL} carousel now (a numbered Decisions block where the tool "
+            "is missing), or end without the ask when nothing is open (WORKSPACE.md, Rules, Communication).")
 
 
 def main(argv: list[str]) -> int:
@@ -183,10 +220,11 @@ def main(argv: list[str]) -> int:
         try:
             raw = sys.stdin.read() if sys.stdin is not None and not sys.stdin.isatty() else ""
             msg = warn(json.loads(raw or "{}"))
-        except Exception:  # noqa: BLE001 — a hook never fails the session: no output, exit 0
-            return 0
+        except Exception as e:  # noqa: BLE001 — fail open: no block, one stderr line for the hooks log, exit 1
+            sys.stderr.write(f"carousel_check.py: {type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"[:200] + "\n")
+            return 1
         if msg:
-            sys.stdout.write(json.dumps({"systemMessage": msg}) + "\n")
+            sys.stdout.write(json.dumps({"decision": "block", "reason": msg}) + "\n")
         return 0
     if len(argv) == 2 and argv[0] == "check":
         with open(argv[1], encoding="utf-8", errors="replace") as fh:
