@@ -124,6 +124,7 @@ class SecuritySurface(unittest.TestCase):
         text = (KIT / "agents" / "review-lens.md").read_text(encoding="utf-8")
         words = {"CI workflow file": "workflow", "action definition": "workflow",
                  "hook or permission settings": "grant", "ownership or update-policy file": "who must approve",
+                 "infrastructure file": "infrastructure",
                  "token or credential handling": "credential", "input reaching a shell or eval": "shell",
                  "permission or grant changes": "grant", "check turned off or unsafe load": "turn a check off"}
         reasons = [r for r, _ in self.mod.PATH_REASONS + self.mod.LINE_PATTERNS]
@@ -212,6 +213,7 @@ class SecuritySurface(unittest.TestCase):
             "grant select on all tables in schema public to group bi;",
             "+grants:", "{{ config(grants={'select': ['analyst']}) }}",
             '"Action": "*",', '"Action": ["*"]', '"Action": "s3:*"', "actions = [\"*\"]",
+            "kind: ClusterRoleBinding", "kind: Role  # who may read",
             'member = "allUsers"', 'role = "roles/owner"', 'cidr_blocks = ["0.0.0.0/0"]'],
         "check turned off or unsafe load": [
             "requests.get(url, verify=False)", "curl -k https://host/x", "curl --insecure https://host/x",

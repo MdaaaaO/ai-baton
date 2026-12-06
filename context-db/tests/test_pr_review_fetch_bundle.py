@@ -76,6 +76,21 @@ class FreshBundle(unittest.TestCase):
         self.assertEqual(bundle["head_files"], len(self.tree(out / "head")))
         self.assertEqual(bundle["base_files"], len(self.tree(out / "base")))
 
+    def test_a_head_move_removes_trivial_auto_and_replies_files(self):
+        # #909: trivial.json and auto.json belong to a head; a re-fetch on a new head leaves neither, a re-fetch on the same head keeps both
+        r, out = self.run_fetch([row("a.py")])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for name in ("trivial.json", "auto.json", "replies.json"):
+            (out / name).write_text("{}")
+        r, out = self.run_fetch([row("a.py")])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(all((out / n).exists() for n in ("trivial.json", "auto.json", "replies.json")))
+        r, out = self.run_fetch([row("a.py")], extra_env={"STUB_PR_JSON": moved_head()})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse((out / "trivial.json").exists())
+        self.assertFalse((out / "auto.json").exists())
+        self.assertFalse((out / "replies.json").exists())   # a reply decision of the old head is never posted on the new one
+
     def test_a_failed_blob_leaves_no_file_of_an_older_head_and_one_row(self):
         r, out = self.run_fetch([row("a.py"), row("b.py")])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

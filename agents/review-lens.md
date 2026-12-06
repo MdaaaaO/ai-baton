@@ -2,9 +2,9 @@
 name: review-lens
 description: "One --deep PR review lens over the bundle; Use when review-runner fans out a lens."
 metadata:
-  version: "2"
-  updated: "2026-12-03"
-  reviewed: "2026-12-03"
+  version: "3"
+  updated: "2026-12-05"
+  reviewed: "2026-12-05"
 model: opus
 omitClaudeMd: true
 tools: Read, Grep, Glob
@@ -20,7 +20,7 @@ Lenses:
 - **design & contracts** — grain, keys, consumers, layer placement rules.
 - **failure modes** — NULLs, timezones, idempotency, backfill races, write-audit-publish routing, secrets and grants.
 - **verification & maintainability** — tests present and meaningful, CI coverage, docs, AI residue.
-- **security** (only with a `Scope:` line) — read for security alone: does the diff widen a grant or who must approve,
+- **security** (only with a `Scope:` line) — read for security alone: does the diff widen a grant or who must approve (an infrastructure file such as Terraform or a Kubernetes RBAC manifest changes who may do what),
   leak a credential, turn a check off or load untrusted data, or let PR-controlled input reach a shell or `eval`? Your scope is the `Scope:` line, verbatim.
 
 Read only under `$CTX`: `bundle.json`, `diff.patch`, `head/`, `base/`, `kb-traps.md`. Your tools are `Read`, `Grep`
