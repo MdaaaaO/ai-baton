@@ -214,8 +214,8 @@ jq -e 'type=="object" and (.event|IN("COMMENT","APPROVE","REQUEST_CHANGES")) and
   and all(.comments[]; (.path|type=="string") and (.line|type=="number") and (.body|type=="string" and length>0))' "$req" >/dev/null \
   || { echo "error: request shape invalid (event/body/comments[{path,line,side,body}])" >&2; exit 2; }
 # 1'. closed shapes: every value the preview prints is from a closed set or escaped, every key is one the preview shows,
-# so two different accepted requests never share a preview. side and start_side: LEFT or RIGHT (null = absent); line and
-# start_line: positive integers, start_line not after line on the same side (the one order rule; a cross-side range is ordered by GitHub, not by us); start_side without start_line is refused (the payload would drop
+# so two different accepted requests never share a preview (but the two orders of one cross-side range, which the payload below puts in hunk order, share one). side and start_side: LEFT or RIGHT (null = absent); line and
+# start_line: positive integers, start_line not after line on the same side (the one order rule; a cross-side range is put in hunk order by the payload below, when the file's patch is known); start_side without start_line is refused (the payload would drop
 # it silently); a key outside event/body/comments (top level) or path/line/side/start_line/start_side/body (comment) is refused,
 # never passed through silently. One error line, exit 2.
 shape_err=$(jq -r 'def pos: type=="number" and . == floor and . > 0; def sd: . == null or . == "LEFT" or . == "RIGHT";
@@ -514,11 +514,11 @@ pending_expired(){ # true when the head's FIRST clean_pending row is older than 
   first=$(jq -sr --arg r "$repo" --argjson p "$pr" --arg h "$head" '[.[] | select(.repo==$r and .pr==$p and .head==$h and .status=="clean_pending")] | first | .ts // "" | if .=="" then "" else (fromdateiso8601 | tostring) end' "$LEDGER" 2>/dev/null) || { exp_why="the ledger is unreadable, so the retry bound cannot be checked"; return 0; }  # fail toward the bound
   [ -n "$first" ] && [ $((now - first)) -gt "$(jq -nr --argjson h "$PEND_H" '$h * 3600 | floor')" ]
 }
-ledger_clean_pending(){ # once per head: the last-row check and the append share one lock
+ledger_clean_pending(){ # once per head: the has-a-row check and the append share one lock
   ( flock 9
     if [ -f "$LEDGER" ]; then  # an unreadable ledger gets no row appended (the bound then fires in pending_expired)
-      last=$(jq -sr --arg r "$repo" --argjson p "$pr" --arg h "$head" '[.[] | select(.repo==$r and .pr==$p and .head==$h and .status != "kb_flush")] | last | .status // ""' "$LEDGER" 2>/dev/null) || exit 0
-      [ "$last" = clean_pending ] && exit 0
+      have=$(jq -sr --arg r "$repo" --argjson p "$pr" --arg h "$head" 'any(.[]; .repo==$r and .pr==$p and .head==$h and .status=="clean_pending")' "$LEDGER" 2>/dev/null) || exit 0
+      [ "$have" = false ] || exit 0   # a clean_pending row on this head, whatever rows (surfaced, announced, handed, kb_flush) came after it; an unreadable answer adds nothing
     fi
     jq -nc --arg repo "$repo" --argjson pr "$pr" --arg head "$head" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg why "$reasons" \
       '{repo:$repo, pr:$pr, head:$head, status:"clean_pending", ts:$ts, event:"APPROVE", reason:$why}' >> "$LEDGER" ) 9>"$ROOT/.ledger.lock"

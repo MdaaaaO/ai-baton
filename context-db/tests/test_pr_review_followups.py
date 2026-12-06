@@ -1,6 +1,6 @@
-"""#909: four small pr-review fixes, each against the real script and a stub `gh` on PATH (no network):
+"""#909: small pr-review fixes, each against the real script and a stub `gh` on PATH (no network):
 post.sh's bundle list names auto.json, submit-review.sh's "last row on this head" skips a kb_flush row,
-`preview` orders a range that crosses sides by its place in the hunk, security-surface.py names an infra path.
+`preview` and the POST order a range that crosses sides by its place in the hunk, reply-threads.sh refuses replies drafted on another head, security-surface.py names an infra path.
 Run: make -C context-db test T=test_pr_review_followups."""
 from __future__ import annotations
 import datetime
@@ -44,14 +44,29 @@ class LastRowSkipsKbFlush(unittest.TestCase):
                 f.write(json.dumps({"repo": clean_tests.REPO, "pr": int(clean_tests.PR), "head": clean_tests.HEAD,
                                     "status": st, "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "event": "APPROVE"}) + "\n")
 
-    def test_a_kb_flush_row_after_clean_pending_adds_no_second_clean_pending(self):
+    def check(self, *after):
         h = self.h
         h.config("live")
         checks = {"check_runs": [{"name": "tests", "status": "completed", "conclusion": "success"}]}
         env = h.env(checks=checks, pr=clean_tests.pr_json(mergeable_state="blocked"))
-        self.rows("clean_pending", "kb_flush")
+        self.rows("clean_pending", *after)
         self.assertEqual(h.submit_refused(env).returncode, 8)
-        self.assertEqual([x["status"] for x in h.ledger()], ["clean_pending", "kb_flush"])
+        self.assertEqual([x["status"] for x in h.ledger()], ["clean_pending", *after])   # no second clean_pending
+
+    def test_no_row_after_clean_pending_hides_it(self):
+        for after in (("kb_flush",), ("surfaced",), ("announced",), ("surfaced", "handed"), ("kb_flush", "surfaced", "handed")):
+            with self.subTest(after=after):
+                h = self.h
+                h.ledger_path().unlink(missing_ok=True)
+                self.check(*after)
+
+    def test_a_head_without_a_clean_pending_row_gets_one(self):
+        h = self.h
+        h.config("live")
+        checks = {"check_runs": [{"name": "tests", "status": "completed", "conclusion": "success"}]}
+        self.rows("surfaced", "handed")
+        self.assertEqual(h.submit_refused(h.env(checks=checks, pr=clean_tests.pr_json(mergeable_state="blocked"))).returncode, 8)
+        self.assertEqual([x["status"] for x in h.ledger()], ["surfaced", "handed", "clean_pending"])
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
@@ -105,6 +120,102 @@ class PreviewRangeOrder(unittest.TestCase):
         self.assertTrue(dig(a))
 
 
+class Harness(unittest.TestCase):
+    """A stub `gh` (the approve_on_clean one, its file list and thread state replaceable) for a plain submit and for reply-threads.sh."""
+    def setUp(self):
+        self.h = clean_tests.ApproveOnClean("test_a_required_check_not_reported_yet_is_pending_too")
+        self.h.setUp()
+        self.addCleanup(shutil.rmtree, self.h.tmp, True)
+        self.h.config("live")
+        gh = self.h.tmp / "bin" / "gh"
+        text = clean_tests.GH_STUB
+        old = '*/pulls/*/files\\?per_page=100)    printf \'%s\\n\' "[]"; exit 0 ;;'
+        self.assertIn(old, text)
+        gh.write_text(text.replace(old, '*/pulls/*/files\\?per_page=100)    printf \'%s\\n\' "${STUB_FILES_JSON:-[]}"; exit 0 ;;'))
+
+    def run_script(self, script, cmd, req, extra_env=None, *flags):
+        env = self.h.env(**(extra_env or {}))
+        return subprocess.run(["bash", str(script), cmd, "--repo", clean_tests.REPO, "--pr", clean_tests.PR, "--head",
+                               clean_tests.HEAD, "--request", str(req), *flags], env=env, capture_output=True, text=True, timeout=90)
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
+class PostBodyOrder(Harness):
+    def posted(self, comment):
+        req = self.h.tmp / "req.json"
+        req.write_text(json.dumps({"event": "COMMENT", "body": "", "comments": [dict(path="a.txt", body="x", **comment)]}))
+        files = {"STUB_FILES_JSON": json.dumps([{"filename": "a.txt", "patch": PATCH}])}
+        pv = self.run_script(base_tests.SUBMIT, "preview", req, files)
+        self.assertEqual(pv.returncode, 0, pv.stdout + pv.stderr)
+        digest = next(l.split()[-1] for l in pv.stdout.splitlines() if l.startswith("digest:"))
+        self.h.post.unlink(missing_ok=True)
+        sub = self.run_script(base_tests.SUBMIT, "submit", req, files, "--confirm", digest)
+        self.assertTrue(self.h.post.exists(), sub.stdout + sub.stderr)
+        body = json.loads(self.h.post.read_text())
+        shown = [l for l in pv.stdout.splitlines() if l.startswith("  - a.txt")]
+        return body["comments"][0], shown, digest
+
+    def test_the_post_body_carries_the_hunk_order_the_preview_shows_for_both_orders(self):
+        want = {"path": "a.txt", "line": 2, "side": "RIGHT", "body": "x", "start_line": 2, "start_side": "LEFT"}
+        seen = []
+        for order in ({"line": 2, "side": "LEFT", "start_line": 2, "start_side": "RIGHT"},
+                      {"line": 2, "side": "RIGHT", "start_line": 2, "start_side": "LEFT"}):
+            with self.subTest(order=order):
+                self.h.ledger_path().unlink(missing_ok=True)
+                shutil.rmtree(self.h.state_dir / ".submitted", ignore_errors=True)
+                sent, shown, digest = self.posted(order)
+                self.assertEqual(sent, want)
+                self.assertEqual(shown, ["  - a.txt:2[LEFT]-2 [RIGHT]"])
+                seen.append(digest)
+        self.assertEqual(seen[0], seen[1])
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
+class RepliesHead(Harness):
+    THREADS = {"data": {"repository": {"pullRequest": {"reviewThreads": {
+        "pageInfo": {"hasNextPage": False, "endCursor": None},
+        "nodes": [{"id": "PRRT_x", "isResolved": False, "path": "a.txt", "line": 1,
+                   "root": {"nodes": [{"author": {"login": clean_tests.ME}}]}, "last": {"nodes": [{"author": {"login": "alice"}}]},
+                   "recent": {"totalCount": 2, "nodes": [{"author": {"login": "alice"}, "body": "q"}]}}]}}}}}
+
+    def go(self, cmd, doc, *flags):
+        req = self.h.tmp / "replies.json"
+        req.write_text(json.dumps(doc))
+        return self.run_script(base_tests.REPLY, cmd, req, {"threads": self.THREADS}, *flags)
+
+    def replies(self, **kw):
+        return {**kw, "replies": [{"thread_id": "PRRT_x", "body": "fixed", "resolve": False}]}
+
+    def sent(self):
+        return "addPullRequestReviewThreadReply" in self.h.log.read_text() if self.h.log.exists() else False
+
+    def test_replies_drafted_on_this_head_post(self):
+        pv = self.go("preview", self.replies(head=clean_tests.HEAD))
+        self.assertEqual(pv.returncode, 0, pv.stdout + pv.stderr)
+        digest = next(l.split()[-1] for l in pv.stdout.splitlines() if l.startswith("digest:"))
+        r = self.go("submit", self.replies(head=clean_tests.HEAD), "--confirm", digest)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.sent())
+
+    def test_replies_drafted_on_another_head_exit_3_and_send_nothing(self):
+        for cmd, flags in (("preview", ()), ("submit", ("--confirm", "x"))):
+            with self.subTest(cmd=cmd):
+                r = self.go(cmd, self.replies(head=clean_tests.MOVED), *flags)
+                self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+                self.assertIn("drafted on head", r.stderr)
+                self.assertFalse(self.sent())
+                self.assertEqual(self.h.log.exists() and self.h.log.read_text(), False)   # refused before any gh call
+
+    def test_a_file_without_a_head_posts_with_one_note(self):
+        r = self.go("preview", self.replies())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("names no head", r.stderr)
+
+    def test_a_head_that_is_not_a_string_is_refused(self):
+        r = self.go("preview", self.replies(head=7))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+
 class InfraShape(unittest.TestCase):
     def surface(self, name):
         d = Path(tempfile.mkdtemp(prefix="kit-surface-infra-test."))
@@ -119,6 +230,9 @@ class InfraShape(unittest.TestCase):
         for name in ("infra/main.tf", "terraform/prod/vars.txt", "deploy/rbac.yaml", "k8s/clusterrole.yml"):
             with self.subTest(path=name):
                 self.assertEqual(self.surface(name), "SURFACE infrastructure file")
+
+    def test_a_plain_file_under_k8s_is_none(self):
+        self.assertEqual(self.surface("k8s/deployment.yaml"), "NONE")   # only RBAC manifests, Terraform and terraform/ are the shape
 
     def test_a_plain_source_path_is_none(self):
         self.assertEqual(self.surface("src/app.py"), "NONE")

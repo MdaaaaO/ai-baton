@@ -124,6 +124,7 @@ class SecuritySurface(unittest.TestCase):
         text = (KIT / "agents" / "review-lens.md").read_text(encoding="utf-8")
         words = {"CI workflow file": "workflow", "action definition": "workflow",
                  "hook or permission settings": "grant", "ownership or update-policy file": "who must approve",
+                 "infrastructure file": "infrastructure",
                  "token or credential handling": "credential", "input reaching a shell or eval": "shell",
                  "permission or grant changes": "grant", "check turned off or unsafe load": "turn a check off"}
         reasons = [r for r, _ in self.mod.PATH_REASONS + self.mod.LINE_PATTERNS]

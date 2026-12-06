@@ -154,7 +154,7 @@ Otherwise run the **same loop as 5b**, 4 threads per `AskUserQuestion`:
 - options: **Reply (Recommended)** · **Reply + resolve** (only offered where `can_resolve` is true and the point is
   settled — otherwise omit it) · **Deep dive** · **Skip**. A free-text answer = rewrite → `vN` next batch.
 - Decisions land in `$CTX/replies.json` after every batch
-  (`{"replies":[{"thread_id":"PRRT_…","body":"…","resolve":false}]}`); preview with `reply-threads.sh`, show the
+  (`{"head":"<the head sha of the fetch this walk runs on>","replies":[{"thread_id":"PRRT_…","body":"…","resolve":false}]}`; `reply-threads.sh` exits 3 on another head); preview with `reply-threads.sh`, show the
   digest, submit on the user's go. This loop keeps its state in `replies.json` (5b in `triage.json`) and writes
   no ledger line per answer (`docs/carousel.md` § After the answer). The script refuses `resolve:true` on any thread we did not open
   (`dont-resolve-threads-pending-a-third-party`), and a reply to a thread we already answered ("already replied";

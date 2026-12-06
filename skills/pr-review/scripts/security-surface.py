@@ -10,8 +10,9 @@ Reasons:
   - "CI workflow file" / "action definition" / "hook or permission settings" — a changed path (or, for
     a renamed file, the path it had before) matches the corresponding glob set (PATH_REASONS below),
     whatever the diff inside that file says.
-  - "infrastructure file" — a changed path matches INFRA_GLOBS (Terraform files, a `terraform/` or Kubernetes
-    RBAC manifest path); same rule as the path reasons above.
+  - "infrastructure file" — a changed path matches INFRA_GLOBS: a Terraform file (`*.tf`, `*.tf.json`, `*.tfvars`),
+    any file under a `terraform/` directory, or a Kubernetes RBAC manifest (a `*rbac*`, `clusterrole*` or
+    `rolebinding*` YAML file); same rule as the path reasons above.
   - "ownership or update-policy file" — a changed path matches CODEOWNERS, OWNERS, dependabot or renovate
     config (same rule as the path reasons above).
   - "token or credential handling" / "input reaching a shell or eval" / "permission or grant changes" /
@@ -53,16 +54,13 @@ OWNERSHIP_POLICY_GLOBS = ["CODEOWNERS", "**/CODEOWNERS", ".github/dependabot.yml
 
 INFRA_GLOBS = ["*.tf", "*.tf.json", "*.tfvars", "**/terraform/**", "terraform/**",
                "**/*rbac*.yml", "**/*rbac*.yaml", "*rbac*.yml", "*rbac*.yaml",
-               "**/clusterrole*.yml", "**/clusterrole*.yaml", "**/rolebinding*.yml", "**/rolebinding*.yaml",
-               "**/k8s/**", "k8s/**", "**/kubernetes/**", "kubernetes/**"]
-
-# kept beside PATH_REASONS, not in it: tests/test_security_surface.py ties PATH_REASONS to the wording in agents/review-lens.md
-INFRA_REASONS = [("infrastructure file", INFRA_GLOBS)]
+               "**/clusterrole*.yml", "**/clusterrole*.yaml", "**/rolebinding*.yml", "**/rolebinding*.yaml"]
 
 PATH_REASONS = [
     ("CI workflow file", CI_WORKFLOW_GLOBS),
     ("action definition", ACTION_GLOBS),
     ("hook or permission settings", HOOK_PERM_GLOBS),
+    ("infrastructure file", INFRA_GLOBS),
     ("ownership or update-policy file", OWNERSHIP_POLICY_GLOBS),
 ]
 
@@ -205,9 +203,9 @@ def changed_paths(bundle):
 
 
 def classify(bundle, diff_text):
-    """The fired reasons, in PATH_REASONS + INFRA_REASONS + LINE_PATTERNS order."""
-    hit = {reason: False for reason, _ in PATH_REASONS + INFRA_REASONS + LINE_PATTERNS}
-    for reason, globs in PATH_REASONS + INFRA_REASONS:
+    """The fired reasons, in PATH_REASONS + LINE_PATTERNS order."""
+    hit = {reason: False for reason, _ in PATH_REASONS + LINE_PATTERNS}
+    for reason, globs in PATH_REASONS:
         hit[reason] = any(glob_any(p, globs) for p in changed_paths(bundle))
     for path, line in added_lines_by_file(diff_text):
         if path and glob_any(path, TEST_FIXTURE_GLOBS):
@@ -215,7 +213,7 @@ def classify(bundle, diff_text):
         for reason, patterns in LINE_PATTERNS:
             if not hit[reason] and any(p.search(line) for p in patterns):
                 hit[reason] = True
-    return [reason for reason, _ in PATH_REASONS + INFRA_REASONS + LINE_PATTERNS if hit[reason]]
+    return [reason for reason, _ in PATH_REASONS + LINE_PATTERNS if hit[reason]]
 
 
 def main():

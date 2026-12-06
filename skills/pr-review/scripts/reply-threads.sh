@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # reply-threads.sh preview|submit --repo O/R --pr N --head SHA --request FILE [--confirm DIGEST]
-# request FILE: {"replies":[{"thread_id":"PRRT_…","body":"…","resolve":false,"again":false}]}
+# request FILE: {"head":"<the head sha the replies were drafted on>","replies":[{"thread_id":"PRRT_…","body":"…","resolve":false,"again":false}]}
 # already replied: a thread whose last comment is ours AND is a reply (the thread has more than one comment) or whose id sits in a
 #          `replied` ledger row of this PR, or in which one of our last 10 comments has the same body (only the last 10 are read), is
 #          refused (exit 2) unless its request item has "again": true. A thread of one comment of ours, never answered by us, is open. The digest covers the request only (repo, pr, head, thread_id, body,
@@ -11,7 +11,7 @@
 #     stays), `status: failed` when none did (no row, the lock is freed); a failed resolve counts in `failed`
 #   2 request refused (shape, lint or a lint-exempt path not in GitHub's file list, a bad --pr, or a plan problem: thread not found/resolved, resolve refused, already replied),
 #     or the ledger exists and cannot be read (the already-replied check needs it)
-#   3 the head moved: re-fetch the context and re-read the threads; nothing posted
+#   3 the head moved (or the request file names another head than --head): re-fetch the context and re-read the threads; nothing posted
 #   4 --confirm does not match the digest
 #   5 this exact batch was already submitted (the lock stays, so a retry never posts a second copy)
 #   9 posted, ledger write failed: at least one reply landed and ledger-append.sh refused its `replied` row; the run prints
@@ -20,6 +20,8 @@
 #          What the caller does: 1 -> a NEW request holding only the threads still missing (a reply that landed with a
 #          failed resolve: resolve it on GitHub, never reply again); 3 -> re-fetch; 10 -> retry later; 9 -> stop every
 #          unattended post, tell the user, append the printed row with ledger-append.sh once the ledger is writable.
+# "head" is how a resumed loop never posts replies drafted on an older head: a head other than --head exits 3 before any gh call (nothing
+#          posted); a file with no "head" (written before the key existed) is posted as asked, with one note on stderr: re-draft it to get the check.
 # Replies inside existing review threads (GraphQL). `resolve:true` is honoured ONLY for threads whose
 # root comment is ours AND whose last comment is by us or the PR author — never resolve a thread that waits
 # on a named third party (WORKSPACE.md § Rules). Thread state is cursor-paginated; the `replied` ledger row is
@@ -50,6 +52,11 @@ while [ $# -gt 0 ]; do case $1 in
 [[ "$pr" =~ ^[0-9]+$ ]] || { echo "error: --pr must be a PR number" >&2; exit 2; }
 jq -e '.replies|type=="array" and length>0 and all(.[]; (.thread_id|type=="string" and startswith("PRRT_")) and (.body|type=="string" and length>0) and ((.resolve // false)|type=="boolean") and ((.again // false)|type=="boolean"))' "$req" >/dev/null \
   || { echo "error: request shape invalid ({replies:[{thread_id,body,resolve,again}]})" >&2; exit 2; }
+# the head the replies were drafted on (replies.json, written by the walk): another head than --head is a stale draft, refused before any gh read
+jq -e '(.head // "") | type == "string"' "$req" >/dev/null || { echo "error: request \"head\" must be a string (the sha the replies were drafted on)" >&2; exit 2; }
+req_head=$(jq -r '.head // ""' "$req")
+if [ -z "$req_head" ]; then echo "note: the request names no head (a file drafted before it did): its replies are not checked against ${head:0:9}; re-draft it to get that check" >&2
+elif [ "$req_head" != "$head" ]; then echo "error: the replies were drafted on head ${req_head:0:9}, not ${head:0:9}; re-fetch context, re-read the threads and re-draft them" >&2; exit 3; fi
 o=${repo%/*}; r=${repo#*/}
 # the outbound lint (context-db/bin/outbound_lint.py, the same one submit-review.sh calls) — before any gh read:
 # local paths, secret shapes, attribution lines and bare tracker keys, each reply body labelled replies[i]. reply-threads.sh appends no footer.
