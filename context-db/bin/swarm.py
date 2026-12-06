@@ -1422,6 +1422,9 @@ def status_act(a, row: dict, ticket: str) -> tuple[str, dict]:
         return "fail", {"blocked": {"reason": "verifier-fail", "who": "orchestrator", "sha": row["merged_sha"], "ran": a.reason,
                                     "at": now},
                         "fail": {"at": now, "merged_sha": row["merged_sha"], "branch": row["worker"]["branch"], "reason": a.reason}}
+    unpassed = [d for d in row["dws"] if d not in row["passes"]]
+    if unpassed and row["status"] != "done":
+        raise Refused(f"{ticket}: no close with an unpassed id: {', '.join(unpassed)}; `swarm.py pass` records it first")
     return "close", {}
 
 
@@ -1498,7 +1501,8 @@ def cmd_pass(a) -> int:
         if row["status"] in ("verified", "done") and a.dw in row["passes"]:
             print(f"{ticket}: no change, {a.dw} is already passed")
             return 0
-        if row["status"] != "merged":
+        late = row["status"] in ("verified", "done")  # an id a delta added after the last pass: it takes its pass, no move
+        if row["status"] != "merged" and not late:
             raise Refused(f"{ticket}: a pass follows the merge; the row is at {row['status']}")
         refuse_after_fail(ticket, row)
         if row["passes"].get(a.dw, {}).get("evidence") == evidence:
@@ -1506,6 +1510,10 @@ def cmd_pass(a) -> int:
             return 0
         row["passes"][a.dw] = {"evidence": evidence, "by": a.by, "at": now_iso()}
         log(led, "pass", ticket, by=a.by, note=a.dw)
+        if late:  # the row keeps its status, and no merged-row action (close comment, tick) runs again
+            left = [d for d in row["dws"] if d not in row["passes"]]
+            print(f"{ticket}: {a.dw} passed late, row stays {row['status']}" + (f", {len(left)} left: {', '.join(left)}" if left else ""))
+            return 0
         missing = [d for d in row["dws"] if d not in row["passes"]]
         if missing:
             print(f"{ticket}: {a.dw} passed, {len(missing)} left: {', '.join(missing)}")
@@ -1817,7 +1825,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dep", action="append", help="a ticket that must be done first; repeat")
     p.add_argument("--sizing")
     p.add_argument("--wave")
-    p.add_argument("--dw", action="append", help="a DW-<n> id; repeat")
+    p.add_argument("--dw", action="append", help="a DW-<n> id; repeat. On a verified or done row the row keeps its status: "
+                   "the id takes `swarm.py pass` as it is, and `status done` is refused while an id has no pass")
     p.add_argument("--ticket-file", help="read the DW ids from this ticket's `## Done when` (`-` for stdin)")
     p.add_argument("--cap-usd", type=float)
     p.add_argument("--incident", action="store_true", help="an incident lane: starts past the plan and leaves the go in place")

@@ -662,6 +662,44 @@ class Pass(CliCase):
         self.assertIn("no change", self.ok("pass", EPIC, "7", "DW-1", "--evidence", "seen", "--by", "verifier"))
         self.assertEqual(self.ledger_file().read_bytes(), before)
 
+    def to_verified(self) -> None:
+        self.to_merged()
+        self.ok("pass", EPIC, "7", "DW-1", "--evidence", "one", "--by", "verifier")
+        self.ok("pass", EPIC, "7", "DW-2", "--evidence", "two", "--by", "verifier")
+        self.assertEqual(self.row()["status"], "verified")
+
+    def test_dw1_a_late_id_on_a_verified_row_takes_its_pass(self):
+        self.to_verified()
+        self.ok("add", EPIC, "7", "--update", "--dw", "DW-3")
+        self.assertEqual(self.row()["status"], "verified")
+        out = self.ok("pass", EPIC, "7", "DW-3", "--evidence", "late", "--by", "verifier")
+        self.assertIn("passed late", out)
+        r = self.row()
+        self.assertEqual((r["status"], sorted(r["passes"])), ("verified", ["DW-1", "DW-2", "DW-3"]))
+
+    def test_dw2_done_is_refused_while_an_id_has_no_pass(self):
+        self.to_verified()
+        self.ok("add", EPIC, "7", "--update", "--dw", "DW-3")
+        msg = self.refused("status", EPIC, "7", "done")
+        self.assertIn("DW-3", msg)
+        self.assertEqual(self.row()["status"], "verified")
+        self.ok("pass", EPIC, "7", "DW-3", "--evidence", "late", "--by", "verifier")
+        self.ok("status", EPIC, "7", "done")
+        self.assertEqual(self.row()["status"], "done")
+
+    def test_dw5_a_done_row_takes_a_late_pass_and_repeats_no_action(self):
+        self.to_verified()
+        self.ok("status", EPIC, "7", "done")
+        self.ok("add", EPIC, "7", "--update", "--dw", "DW-3")
+        self.assertEqual(self.row()["status"], "done")
+        log_before = len(self.ledger()["log"])
+        self.ok("pass", EPIC, "7", "DW-3", "--evidence", "late", "--by", "verifier")
+        r = self.row()
+        self.assertEqual((r["status"], sorted(r["passes"])), ("done", ["DW-1", "DW-2", "DW-3"]))
+        new = self.ledger()["log"][log_before:]
+        self.assertEqual([(e["act"], e.get("note")) for e in new], [("pass", "DW-3")])
+        self.assertIn("no change", self.ok("pass", EPIC, "7", "DW-3", "--evidence", "late", "--by", "verifier"))
+
 
 class TickDigest(CliCase):
     """#743 DW-1: the tick reports whether a digest is due, in its table and in `--json`."""

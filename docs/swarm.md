@@ -356,6 +356,10 @@ A row moves by these and nothing else. A line not listed here, `DONE` among them
 | The orchestrator: a `FAIL` on the merged commit | `merged` | `blocked` |
 | The orchestrator: it closes the ticket | `verified` | `done` |
 
+A `DW-<n>` a delta adds to a row at `verified` or `done` (`swarm.py add --update --dw`) moves no row: the row keeps its
+status and `swarm.py pass` records the id there, without a second close comment or tick. `swarm.py status <t> done` is
+refused (exit 3, naming the ids) while an id on a `verified` row has no pass.
+
 `swarm.py apply` handles the four status lines. The orchestrator writes every other move with `swarm.py assign` or
 `swarm.py status`, and `swarm.py pass` writes its own. `swarm.py resume --apply` restores a row the task ledger lost, on
 the orchestrator's call; it is not a move. A `MERGED` the owner's merge or an auto-merge caused can reach a row at `pr`,
