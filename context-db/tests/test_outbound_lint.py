@@ -728,19 +728,44 @@ class LinearInTheText(unittest.TestCase):
     # best large over the best small; a shape over the bound is judged once more on three fresh rounds and fails
     # only when both judgements are over it. A quadratic shape is over the bound in both.
     GROWTH_BOUND = 6
+    # A shape cheaper than 4 times the floor at the small size is repeated inside one timing (both sizes the same
+    # number of times, so the ratio is unchanged), doubling until it is 6 times the floor (the best of three then stays over 4): a faster
+    # runner then never reads the floor instead of the time. `growth.small` keeps that small timing.
+    # The floor is 1 ms: `process_time` ticks in microseconds on the Linux and macOS runners, so 1 ms still keeps a
+    # tick from inflating the ratio, and repetition engages only for a shape under 4 ms (a faster runner than today's).
+    FLOOR = 0.001
     GROWTH_SRC = (
-        "def growth(fn, small, large, bound, floor=0.005, rounds=3, judgements=2):\n"
-        "    def t(x):\n"
-        "        s = time.process_time(); fn(x); return time.process_time() - s\n"
+        f"def growth(fn, small, large, bound, floor={FLOOR}, rounds=3, judgements=2):\n"
+        "    def t(x, reps):\n"
+        "        s = time.process_time()\n"
+        "        for _ in range(reps): fn(x)\n"
+        "        return time.process_time() - s\n"
+        "    reps = 1\n"
+        "    while t(small, reps) < 6 * floor and reps < 4096: reps *= 2\n"
         "    best = float('inf')\n"
         "    for _ in range(judgements):\n"
-        "        a, b = [], []\n"
-        "        for _ in range(rounds):\n"
-        "            a.append(t(small)); b.append(t(large))\n"
+        "        while True:\n"
+        "            a, b = [], []\n"
+        "            for _ in range(rounds):\n"
+        "                a.append(t(small, reps)); b.append(t(large, reps))\n"
+        "            if min(a) >= 4 * floor or reps >= 4096: break\n"
+        "            reps *= 2\n"
+        "        growth.small = min(a)\n"
         "        best = min(best, min(b) / max(min(a), floor))\n"
         "        if best < bound:\n"
         "            break\n"
         "    return best\n")  # the floor only keeps a timer tick from inflating the ratio
+
+    def slowness(self):
+        """How many times slower than the reference this runner is, from a baseline timed in this run (never
+        under 1): the hang guards of the children below grow with it. The guards are wall-clock timeouts, so the
+        baseline is wall-clock too (`perf_counter`, best of 3), and a loaded runner raises it."""
+        best = float("inf")
+        for _ in range(3):
+            began = time.perf_counter()
+            sum(1 for _ in range(1_000_000))
+            best = min(best, time.perf_counter() - began)
+        return max(1.0, best / 0.04)
 
     def test_dw1_a_quadratic_shape_fails_the_growth_check(self):
         """The check itself, with the real bound, floor and retry: a made-up function whose cost grows with the
@@ -755,7 +780,27 @@ class LinearInTheText(unittest.TestCase):
         def linear(x):
             return sum(1 for _ in range(len(x) * 300))
         self.assertGreaterEqual(ns["growth"](quadratic, small, large, self.GROWTH_BOUND), self.GROWTH_BOUND)
+        self.assertGreaterEqual(ns["growth"].small, 4 * self.FLOOR)
         self.assertLess(ns["growth"](linear, small, large, self.GROWTH_BOUND), self.GROWTH_BOUND)
+        self.assertGreaterEqual(ns["growth"].small, 4 * self.FLOOR)
+
+    def test_dw1_a_cheap_shape_is_repeated_to_four_times_the_floor_and_a_quadratic_one_still_fails(self):
+        """A shape that costs far less than the floor at the small size (a faster runner than today's) is repeated
+        until one timing is 4 times the floor; the quadratic made-up one, as cheap as that, is still over the bound
+        and a linear one under it."""
+        ns = {"time": time}
+        exec(self.GROWTH_SRC, ns)
+        small, large = "x" * 60, "x" * 186
+
+        def quadratic(x):
+            return sum(1 for _ in range(len(x)) for _ in range(len(x)))
+
+        def linear(x):
+            return sum(1 for _ in range(len(x) * 30))
+        self.assertGreaterEqual(ns["growth"](quadratic, small, large, self.GROWTH_BOUND), self.GROWTH_BOUND)
+        self.assertGreaterEqual(ns["growth"].small, 4 * self.FLOOR)
+        self.assertLess(ns["growth"](linear, small, large, self.GROWTH_BOUND), self.GROWTH_BOUND)
+        self.assertGreaterEqual(ns["growth"].small, 4 * self.FLOOR)
 
     def test_dw1_a_quadratic_path_fails_the_relative_bound(self):
         """The relative bound of the size tests, against a baseline of about the same cost as the path it judges:
@@ -784,12 +829,17 @@ class LinearInTheText(unittest.TestCase):
             "def review(x): ol.lint_text(x, 'review', trk, pr)\n"
             "def chat(x): ol.lint_text(x, 'chat')\n"
             "def fill(m, n): return (m * (n // len(m) + 1))[:n]\n"
-            f"print(json.dumps({{f'{{m}} {{f.__name__}}': growth(f, fill(m, {self.SMALL}), fill(m, {self.LARGE}),"
-            f" {self.GROWTH_BOUND}) for m in {self.MARKERS!r} for f in (review, chat)}}))\n")
-        r = subprocess.run([sys.executable, "-c", prog], capture_output=True, text=True, timeout=480)
+            "def judged(m, f):\n"
+            f"    g = growth(f, fill(m, {self.SMALL}), fill(m, {self.LARGE}), {self.GROWTH_BOUND})\n"
+            "    return [g, growth.small]\n"
+            f"print(json.dumps({{f'{{m}} {{f.__name__}}': judged(m, f) for m in {self.MARKERS!r} for f in (review, chat)}}))\n")
+        # a hang guard, scaled by a baseline timed in this run
+        r = subprocess.run([sys.executable, "-c", prog], capture_output=True, text=True,
+                           timeout=480 * self.slowness())
         self.assertEqual(r.returncode, 0, r.stderr)
-        for m, ratio in json.loads(r.stdout).items():
+        for m, (ratio, small) in json.loads(r.stdout).items():
             with self.subTest(marker_and_surface=m):
+                self.assertGreaterEqual(small, 4 * self.FLOOR, f"{m!r} timed {small:.4f} s at 32 KB")
                 self.assertLess(ratio, self.GROWTH_BOUND, f"{m!r} grew {ratio:.1f} times from 32 KB to 100 KB")
 
     def test_dw1_the_command_reader_stays_within_ten_times_an_ordinary_command(self):
@@ -832,7 +882,7 @@ class LinearInTheText(unittest.TestCase):
             "    return b\n"
             "print(json.dumps({'base': base, 'runs': {k: best(c) for k, c in cmds.items()}}))\n")
         r = subprocess.run([sys.executable, "-c", prog], input=json.dumps(cmds), capture_output=True, text=True,
-                           timeout=240)
+                           timeout=240 * self.slowness())
         self.assertEqual(r.returncode, 0, r.stderr)
         got = json.loads(r.stdout)
         for k, secs in got["runs"].items():
