@@ -48,7 +48,8 @@
 # apply or every reason of the refusal is on CACHE_REFUSALS (the pull alone decides it, only a PR change clears it). While
 # `updatedAt` is unchanged it stands in for the pull and the gate, so the row drops again with no gh call; it is never a
 # full hit (no reviews, no threads). A row waiting on the review bot, CI, threads or a person is checked live every tick.
-# The reader ignores any entry not of exactly that shape. A fingerprint of the facts, the review-bot login, the whole
+# The reader ignores any entry not of exactly that shape, and any entry whose pull is not the row's own (its `html_url` must end in the
+# key's `/<repo>/pull/<n>` and its `updated_at` is the row's): a forged or misfiled entry cannot hide a row, the live read runs. A fingerprint of the facts, the review-bot login, the whole
 # auto_approve block, the rule-set tag and the checksums of this script, trivial-check.py and bot-verdict.sh drops every
 # entry when one changes; a changed fingerprint, an unreadable or oversized file or `--no-cache` means a full enrichment. Atomic rename.
 # Exits: 0 clean; 1 a gh call failed after its retry (errors=); 2 usage/config; 3 another sweep holds the lock
@@ -346,15 +347,19 @@ while IFS= read -r row; do
   key=$(jq -r .key <<<"$row"); src=$(jq -r .src <<<"$row"); repo=${key%#*}; num=${key##*#}
   [ "$n" -ge "$CAP" ] && { dropped_cap=$((dropped_cap+1)); continue; }
   rowupd=$(jq -r .updated <<<"$row"); pr_only=$(jq -r '.pr_only // false' <<<"$row")
-  hit=$(jq -c --arg k "$key" --arg u "$rowupd" '.entries[$k] // empty | select(.updated==$u and .complete==true)' "$OUT/cache.json")
+  # an entry is read only when its pull is this row's pull: the key's own `/<repo>/pull/<n>` ends its `html_url` and its `updated_at`
+  # is the row's. A forged or misfiled entry (another PR's pull, a closed or own-author pull under this key) is ignored: the live read runs
+  pull_of="/$repo/pull/$num"
+  hit=$(jq -c --arg k "$key" --arg u "$rowupd" --arg pp "$pull_of" '.entries[$k] // empty | select(.updated==$u and .complete==true
+    and (.pr|type)=="object" and .pr.updated_at==$u and ((.pr.html_url|type)=="string") and (.pr.html_url|ascii_downcase|endswith($pp|ascii_downcase)))' "$OUT/cache.json")
   # a refused bot row: the pull and a gate result that is a refusal and nothing else (or no result, where the gate
   # did not apply); never a full hit, so a row it does not drop fetches its reviews and threads afresh. The reader
   # trusts nothing: any other shape (an extra key, a wrong type, a reason off CACHE_REFUSALS, a pull of another
   # `updatedAt`) is ignored and the live read runs
   rhit=""
-  [ -n "$hit" ] || rhit=$(jq -c --arg k "$key" --arg u "$rowupd" --arg re "$CACHE_REFUSALS" '.entries[$k] // empty
+  [ -n "$hit" ] || rhit=$(jq -c --arg k "$key" --arg u "$rowupd" --arg re "$CACHE_REFUSALS" --arg pp "$pull_of" '.entries[$k] // empty
     | select(type=="object" and keys==["auto","key","pr","refused","updated"] and .key==$k and .updated==$u and .refused==true
-      and (.pr|type)=="object" and .pr.updated_at==$u
+      and (.pr|type)=="object" and .pr.updated_at==$u and ((.pr.html_url|type)=="string") and (.pr.html_url|ascii_downcase|endswith($pp|ascii_downcase))
       and (.auto==null or ((.auto|type)=="object" and (.auto|keys)==["class","eligible","error","reasons","transient"]
         and .auto.eligible==false and .auto.class==null and .auto.transient==false and .auto.error==false
         and (.auto.reasons|type)=="array" and (.auto.reasons|length)>0
@@ -528,7 +533,10 @@ while IFS= read -r row; do
     elif [ "$vstate" = APPROVED ] || [ "$vstate" = CHANGES_REQUESTED ]; then kind="done"   # our verdict stands on this head: watched while the PR is open
     elif { has reviewed || has auto_commented; } && ! jq -e '[.[] | select(.status=="surfaced" and .kind=="done")] | length > 0' >/dev/null <<<"$lset"; then kind="done"   # a review the kit posted: reported once
     else dropped_done=$((dropped_done+1)); continue; fi
-  elif [ -n "$my_head" ]; then kind=re_review
+  elif [ -n "$my_head" ]; then
+    # our kit review sits on an older head: a `skipped` status on the live head still reads as skipped (dropped, not a re-review row)
+    if has skipped; then dropped_skip=$((dropped_skip+1)); continue; fi
+    kind=re_review
   elif has skipped; then dropped_skip=$((dropped_skip+1)); continue
   elif has shadow_approve || has auto_approved || has shadow_comment || has auto_approved_clean; then dropped_done=$((dropped_done+1)); continue   # shadow_fallback stays: it is an ordinary row; a `held` row stays too (interactive pr-review still needs it); shadow_approve_clean alone is not done either — only the COMMENT posted beside it (auto_commented) is
   else kind=new; fi

@@ -7,7 +7,8 @@
 #   PR SCAN FAILED rc=<n>: <last stderr line>
 #   PR SCAN MARK FAILED rc=<n>: the brief above was announced but not marked — run: bash <pr-scan.sh> --mark-only --run '<run>'
 # The `PR QUEUE` line is printed first, then the loop marks that run (`--mark-only --run`): a loop killed in between
-# leaves the rows unmarked, so the next tick announces them again — never marked but unannounced.
+# leaves the rows unmarked, so the next tick announces them again — never marked but unannounced. A row the loop
+# announced counts as seen in the queue: the mark sets it `surfaced`, so a later full tick does not announce it again.
 # A NO-OP tick prints nothing; exit 3 (another sweep holds the lock) prints nothing and the next tick retries. An
 # error line repeats only when its text changes, across re-arms too (`.scan-monitor.last` in the state dir: a 2-hour
 # tick always runs in a fresh process once the Monitor's 30-minute cap re-arms it). Bookkeeping (each tick's summary

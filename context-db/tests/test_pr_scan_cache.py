@@ -468,6 +468,32 @@ class EnrichmentCache(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertEqual(self.api_calls(), [f"api repos/{REPO}/pulls/{PR_NUM}"] * 2, self.api_calls())
 
+    def test_an_entry_whose_pull_is_not_the_rows_pull_cannot_hide_the_row(self):
+        # DW-2: fails on origin/main, where a full hit trusts the cached pull whatever it says (state, draft, author)
+        self.assertEqual(self.run_scan(T1).returncode, 0)
+        good = json.loads(self.cache_path().read_text())
+        k = f"{REPO}#{PR_NUM}"
+        other = f"https://example.test/{REPO}/pull/{PR_NUM + 1}"
+        bad = {
+            "another pull, closed": lambda e: e["pr"].update(html_url=other, state="closed"),
+            "another pull, a draft": lambda e: e["pr"].update(html_url=other, draft=True),
+            "another pull, our own": lambda e: e["pr"].update(html_url=other, user={"login": ME}),
+            "no url": lambda e: e["pr"].pop("html_url"),
+            "a url that is no string": lambda e: e["pr"].update(html_url=7),
+            "a pull of another updated_at": lambda e: e["pr"].update(updated_at=T2, state="closed"),
+            "a null pull": lambda e: e.update(pr=None),
+        }
+        for name, spoil in bad.items():
+            with self.subTest(name):
+                cache = json.loads(json.dumps(good))
+                spoil(cache["entries"][k])
+                self.cache_path().write_text(json.dumps(cache))
+                r = self.run_scan()
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(f"api repos/{REPO}/pulls/{PR_NUM}", self.api_calls())   # read afresh
+                self.assertEqual(self.row()["pr"], PR_NUM)
+                self.assertIn(" cache_hits=0 ", self.summary())
+
     def test_an_entry_claiming_eligible_never_lets_a_bot_row_through(self):
         self.set_bots(); self.set_auto("shadow", [BOT])
         self.assertEqual(self.run_scan(T1, True, **self.bot_env()).returncode, 0)
