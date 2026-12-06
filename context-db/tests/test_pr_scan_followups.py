@@ -13,6 +13,9 @@ from pathlib import Path
 from tests.test_pr_scan_brief import OWNER, REPO, ME, PR_SCAN, direct_entry, pr_json
 from tests.test_pr_scan_rows import STUB
 
+KIT = Path(__file__).resolve().parents[2]
+MONITOR = KIT / "skills" / "pr-scan" / "pr-scan-monitor.sh"
+
 PR = 109
 
 
@@ -60,6 +63,22 @@ class ReReviewReadsSkipped(unittest.TestCase):
         queue, summary = self.sweep()
         self.assertEqual(queue, [])
         self.assertIn(" skipped=1 ", summary)
+
+    def test_a_watch_writes_the_timer_stamp_skill_md_names(self):
+        # DW-3: the watch's stamp is `.scan-monitor.pr-<cksum>.stamp` (cksum of its sorted --pr keys), never `pr-<n>`
+        key = f"{REPO}#{PR}"
+        env = {k: v for k, v in os.environ.items() if k not in ("CONTEXT_ROOT", "PR_SCAN_OUT")}
+        env.update(PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", CONTEXT_ROOT=str(self.tmp / "ws" / ".context"),
+                   PR_REVIEW_HOME=str(self.state), PR_SCAN_OUT=str(self.out), WORKSPACE_GITHUB_LOGIN=ME,
+                   STUB_DIRECT_JSON=json.dumps([direct_entry(PR)]), **{f"STUB_PR_{PR}_JSON": json.dumps(pr_json(PR))})
+        r = subprocess.run(["bash", str(MONITOR), "--once", "--every", "60", "--pr", key], env=env,
+                           capture_output=True, text=True, timeout=90)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        want = subprocess.run(["cksum"], input=key + "\n", capture_output=True, text=True).stdout.split()[0]
+        stamps = sorted(p.name for p in self.state.glob(".scan-monitor*.stamp"))
+        self.assertEqual(stamps, [f".scan-monitor.pr-{want}.stamp"], stamps)
+        self.assertIn(".scan-monitor.pr-<cksum>.stamp", (KIT / "skills/pr-scan/SKILL.md").read_text())
+        self.assertNotIn(".scan-monitor.pr-<n>.stamp", (KIT / "skills/pr-scan/SKILL.md").read_text())
 
 
 if __name__ == "__main__":
