@@ -4,7 +4,9 @@ comment, a chat message, a doc comment, a report).
 
 Rules, one list each, so every posting path and every after-the-fact finder reads the same shapes:
   local-path     a workspace path (`.context/`, `.worktrees/`, `.claude/`, a scratchpad, `/tmp/`, `.cache/tmp`,
-                 the kit's temp dirs, `/run/user/`, a home dir, `~/`) — `PATH_SHAPES`, `PATH_RE`
+                 the kit's temp dirs, `/run/user/`, a home dir, `~/`) — `PATH_SHAPES`, `PATH_RE` — in the line as
+                 typed and in the line as GitHub renders it (`RENDER_STEPS`: an entity, a backslash escape, an
+                 HTML tag, a percent-encoded `.` or `/`, a zero-width character, emphasis touching the path)
   secret         a token or key shape — `leak_shapes.SECRET_SHAPES`, imported as it is; the hit line names the
                  kind only, never the matched text
   attribution    an AI attribution line or trailer — `ATTRIBUTION_RE` (commit_style.py's pattern)
@@ -34,7 +36,8 @@ when it names a FILE the PR changes, read as GitHub renders the text:
      nothing: those split the lint's lines but not the rendered paragraph.
 So `./x`, `../x`, an absolute or URL form, a longer or shorter name, another case, a `previous_filename`, a name
 split by a marker (``.claude/`x` ``, `.claude/x*.y*`) and every other shape (a home dir, `/tmp/`, `~/`) stay
-refused. `PATH_SHAPES` is unchanged. The posting scripts check every exempt path against GitHub's live file list
+refused. A hit only the rendered line holds (`&#46;claude/x`, `.claude\\/x`, `_.claude/x_`) is never exempt: the
+list names the plain spelling only. The posting scripts check every exempt path against GitHub's live file list
 before anything posts (`submit-review.sh`, `reply-threads.sh`).
 
 Posts from a tool call (the PreToolUse hook, `ctx_adapter.py hook pre-tool-use`, and `session_retro.py`):
@@ -70,6 +73,7 @@ Stdlib only.
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import os
 import re
@@ -88,17 +92,19 @@ STRICT_SURFACES = frozenset({"review", "reply"})  # a local path or a bare key b
 
 # Every local-path shape, one entry each: the union of what the four earlier copies refused (the review and reply
 # scripts' jq regexes, the retro's finder, the self-assessment check). The lookbehinds are ASCII-only, so a name
-# glued to a word (`foo.claude/`) stays out while `..claude/` or `\u00e9.context/` is still caught; the store shape
-# ignores case. The home shape is an absolute path whose segment is a home root: it starts at a `/` not glued to a
-# word, `.` or `~` (so `app/users/x.py`, `docs/home/x` and `./home/<user>` pass), `/home/` in any case, `/Users/`
-# as macOS and Windows write it, lowercase `/users/` only under a WSL mount (`/mnt/c/users/`); a `/` after `:` or
-# `/` still counts, so `file:///home/<user>`, `ssh://h/home/<user>` and `C:/Users/<user>` are refused. The one
-# deliberate exemption: a home shape wholly inside an http(s) URL (`https://host/home/x`) is a web path, and
-# `path_hits` drops it.
+# glued to a word (`foo.claude/`) stays out while `..claude/` or `\u00e9.context/` is still caught; the store and
+# the .claude shapes ignore case (`.Claude/` is the same directory on a case-insensitive disk). The home shape is an
+# absolute path whose segment is a home root: it starts at a `/` not glued to a word, `.` or `~` (so
+# `app/users/x.py`, `docs/home/x` and `./home/<user>` pass), `/home/` in any case, `/Users/` as macOS and Windows
+# write it, lowercase `/users/` only under a WSL mount (`/mnt/c/users/`); a `/` after `:` or `/` still counts, so
+# `file:///home/<user>`, `ssh://h/home/<user>` and `C:/Users/<user>` are refused. The one deliberate exemption: a
+# home shape wholly inside an http(s) URL (`https://host/home/x`) is a web path, and `path_hits` drops it.
+# The shapes also run over each line as GitHub renders it (`rendered`, #899), so a path spelled another way is
+# the same hit: see `RENDER_STEPS`.
 PATH_SHAPES: list[tuple[str, str]] = [
     (r"(?<![A-Za-z0-9_])(?i:\.context/)", "the workspace store"),
     (r"(?i:\.worktrees/)", "a worktree dir"),
-    (r"(?<![A-Za-z0-9_])\.claude/", "a .claude dir"),
+    (r"(?<![A-Za-z0-9_])(?i:\.claude/)", "a .claude dir"),
     (r"scratchpad", "a scratchpad"),
     (r"/tmp/", "a temp dir"),
     (r"\.cache/tmp", "a cache temp dir"),
@@ -122,6 +128,19 @@ _RIGHT_EDGE_RE = re.compile(r"(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?(?:\]\([^()\s]*
 # The line breaks `str.splitlines` cuts at that Markdown does not (module doc, rule 4).
 _ODD_BREAK_RE = re.compile("[\v\f\x1c\x1d\x1e\x85  ]")
 URL_RE = re.compile(r"https?://[^\s<>()\[\]\"'`,]+", re.I)  # a web URL, cut at a link or list delimiter
+# The line as GitHub renders it (#899): one pass, these steps in this order, each undoing one way Markdown or HTML
+# spells a character the reader then sees as plain text. One normalising step closes the class (every spelling
+# that renders as the path), so the shapes above stay as they are and run a second time over the rendered line.
+RENDER_STEPS: list[tuple[re.Pattern, object]] = [
+    (re.compile("[\u00ad\u200b-\u200f\u2060-\u2064\ufeff]"), ""),  # a soft hyphen, a zero-width or bidi mark
+    (re.compile(r"</?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?/?>"), ""),  # an HTML tag (`<b>`, `</code>`)
+    (re.compile(r"&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);?"),
+     lambda m: html.unescape(m.group(0))),  # an entity: `&#46;`, `&#x2E;`, `&#046;`, `&period;`
+    (re.compile(r"%2[EeFf]"), lambda m: chr(int(m.group(0)[1:], 16))),  # a percent-encoded `.` or `/` (a link)
+    (re.compile(r"\\([!-/:-@\[-`{-~])"), r"\1"),  # a backslash escape: `\/`, `\.`
+    (re.compile(r"(?<![A-Za-z0-9])(?:[*_]|~(?!/))+(?=[./])"), ""),  # emphasis touching a path: `_.claude/x_`
+]
+_RENDER_HINT_RE = re.compile("[&<%\\\\*_~\u00ad\u200b-\u200f\u2060-\u2064\ufeff]")  # a line no step can change
 SECRET_RES = [(re.compile(rx), what) for rx, what in SECRET_SHAPES]
 
 CHAT_SHAPES: list[tuple[str, re.Pattern]] = [
@@ -176,9 +195,38 @@ def _path_matches(line: str) -> list[re.Match]:
             if not (m.group("home") and any(a <= m.start() and m.end() <= b for a, b in urls))]
 
 
+def rendered(line: str) -> str:
+    """`line` as GitHub renders it: every `RENDER_STEPS` step applied once, in order."""
+    if not _RENDER_HINT_RE.search(line):
+        return line
+    for rx, repl in RENDER_STEPS:
+        line = rx.sub(repl, line)
+    return line
+
+
+def spelled_hits(line: str, raw: list[re.Match]) -> list[str]:
+    """The hits the rendered line holds beyond the `raw` matches of the line as typed: a path spelled another way
+    (`&#46;claude/`, `.claude\\/`, `_.claude/x_`, a zero-width character inside it). Counted per hit text, so a
+    path the typed line already shows is not reported twice. Such a hit is never exempt (`lint_text`)."""
+    view = rendered(line)
+    if view == line:
+        return []
+    left: dict[str, int] = {}
+    for m in raw:
+        left[m.group(0)] = left.get(m.group(0), 0) + 1
+    out = []
+    for m in _path_matches(view):
+        if left.get(m.group(0), 0):
+            left[m.group(0)] -= 1
+        else:
+            out.append(m.group(0))
+    return out
+
+
 def path_hits(line: str) -> list[str]:
-    """The text of every `_path_matches` hit in one line."""
-    return [m.group(0) for m in _path_matches(line)]
+    """The text of every `_path_matches` hit in one line, then every `spelled_hits` hit."""
+    raw = _path_matches(line)
+    return [m.group(0) for m in raw] + spelled_hits(line, raw)
 
 
 def pr_path_set(data) -> frozenset[str]:
@@ -253,12 +301,15 @@ def lint_text(text: str, surface: str, tracker: tuple[re.Pattern, str] | None = 
                 add("secret", "block", n, what)
         for m in ATTRIBUTION_RE.finditer(line):
             add("attribution", "block", n, m.group(0))
-        for m in _path_matches(line):
+        raw = _path_matches(line)
+        for m in raw:
             own = changed_path_at(line, m, pr_paths) if pr_paths else None
             if own is not None:
                 add("local-path", "exempt", n, own)
             else:
                 add("local-path", "block" if strict else "warn", n, m.group(0))
+        for match in spelled_hits(line, raw):  # never exempt: the PR's file list names the plain spelling only
+            add("local-path", "block" if strict else "warn", n, match)
         if tracker:
             for m in tracker[0].finditer(LINK_RE.sub("", line)):
                 add("tracker-key", "block" if strict else "warn", n,
