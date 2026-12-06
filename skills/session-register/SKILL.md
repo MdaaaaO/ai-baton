@@ -39,10 +39,9 @@ entries before touching a shared epic, PR or worktree.
    A claim is clean only when its check was made and held; a drifted one, or a check that could not
    be made (tool missing, read refused, error), goes under Not known. Ask only then, with one
    carousel (`docs/carousel.md`): Proceed · Different first step · Stop. Every claim clean, Not
-   known empty: print the five lines and start the First step, no carousel. No tool (headless):
-   no one is there to stop a step, so only one the handoff marks standing go runs, and only when
-   its claims are all clean (or it rests on no claim); one with a drifted or unknown claim, and
-   every other step, waits in a `Decisions` block. Either way, log the five lines —
+   known empty: print the five lines and start the First step, no carousel. No tool (headless): no one can stop
+   it, so only a standing-go step runs, its claims all clean (or it has no claims); the rest waits in a `Decisions` block.
+   Either way, log the five lines —
    joined with ` · ` — as this session's first Session log entry (`ctx_log` on the epic context doc).
 2. **Decide coordination:** if another *active* session already owns the epic/PR/worktree you
    are about to touch, agree ownership explicitly (one `SendMessage`, or leave it to them) —
