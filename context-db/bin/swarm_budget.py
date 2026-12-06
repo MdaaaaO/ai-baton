@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""swarm_budget.py — the swarm's budget brake: what each worker and the epic spent, who is past a cap, the hard stop.
+"""swarm_budget.py — the swarm's budget signals: what each worker and the epic spent, who is past a cap, the hard stop.
 
-`docs/swarm.md` is the contract: § The swarm tick step 6, § Authority matrix (only the owner raises a cap) and § STOP and
-the call in flight. `swarm.py tick` calls `sweep` inside the orchestrator's session; nothing runs between sessions. Spend is
+`docs/swarm.md` is the contract: § The swarm tick step 6, § Authority matrix (a cap is a signal, a stop is a setting; only
+the owner raises a cap) and § STOP and the call in flight. `swarm.py tick` calls `sweep` inside the orchestrator's session; nothing runs between sessions. Spend is
 counted at each return and each tick, so a cap can be overshot by one step. `swarm.py` holds the one dollar flag
 (`budget_state`): this script writes the `spent` fields it reads, and adds the breaches a dollar figure cannot show.
 
 Every subcommand takes the epic key first:
-  sweep    read every worker and the orchestrator, write `spent`, report the breaches. With `swarm.budget.hard_stop` on, a
+  sweep    read every worker and the orchestrator, write `spent`, print one `signal` line per breach. With `swarm.budget.hard_stop` on, a
            breach writes `STOP-<key>` through `lease.py stop`, prints what that says, and prints one line per running subagent:
            `task-stop <ticket> task=<agent id>` for the orchestrator's `TaskStop`, or `task-stop-unknown <ticket>` when its ref
            gives no id and that worker was not reached. It never touches a pid. --session-id names the orchestrator's session;
@@ -25,12 +25,18 @@ Every subcommand takes the epic key first:
 use. Each resolves assignment, then config, then default (the dollar cap has the ledger's `swarm.py budget` value between
 them): `swarm.budget.worker_usd` none, `swarm.budget.worker_forks` 4, `swarm.budget.worker_minutes` none,
 `swarm.budget.split_turns` 10. `swarm.budget.epic_usd` (none) is the epic's and `swarm.budget.hard_stop` (false) arms the
-stop. A key set to null is no cap, whichever key it is. A headless worker takes `spend_usd` as `--max-budget-usd`.
+stop. Two volume thresholds, config only, apply to a worker's run and to the orchestrator's session alike:
+`swarm.budget.tokens` 4000000 (uncached input, cache writes and output) and `swarm.budget.cache_read` 50000000 (cache-read
+tokens). A key set to null is no cap, whichever key it is. A headless worker takes `spend_usd` as `--max-budget-usd`.
 
-**A breach.** `spend` at or past the cap, `forks` or `minutes` past it, and `split`: the stats line's split hint on for
-`split_turns` consecutive turns, for a worker or for the orchestrator. Forks, minutes and split count only a worker that
-is running. The worker finishes the step, pushes, sends `BLOCKED <ticket> budget orchestrator` and starts nothing new
-(`docs/delegation.md` § The worker brief). Only the owner raises a cap.
+**A breach is a signal.** `spend` at or past the cap, `forks` or `minutes` past it, `tokens` or `cache_read` at or past
+it, and `split`: the stats line's split hint on for `split_turns` consecutive turns, for a worker or for the orchestrator.
+Forks, minutes, split and the volumes count only a worker that is running. Each breach is one line,
+`signal <ticket|orchestrator|epic> kind=… value=… cap=… action=replace-worker|hand-off` (an epic's adds `per_child=` and
+`top=`, what drove it), in the sweep, the tick and the digest; it closes no pool. The worker finishes the step, pushes,
+sends `BLOCKED <ticket> budget orchestrator` and starts nothing new (`docs/delegation.md` § The worker brief); a re-brief
+of a run past its dollar cap is refused (`swarm.py assign --rebrief`), so the orchestrator replaces the worker. Only with
+`swarm.budget.hard_stop` armed does a breach stop: the STOP below, and the tick's `no_assign`. Only the owner raises a cap.
 
 **A reading.** One record per transcript under the row's `spend`, keyed by the worker's `ref` (a session id, a subagent's
 agent id or a transcript's absolute path): `usage` is `session_stats.py`'s TOTAL, plus for a subagent the forks its own
@@ -48,8 +54,8 @@ second row naming the ref takes the meter at its first sweep; the row before it 
 **An orchestrator.** A session is recorded on the epic only when `--session-id` names it or its registry row says
 `role: orchestrator` on this epic, so one tick from another session cannot put that session's total on the figure.
 
-**Failing closed.** A cap that does not parse, a stop not written and an epic cap with no orchestrator reading this sweep refuse
-the next spawn (`refuse`). A `hard_stop` that is neither true, false nor null reads as true. A worker's transcript that cannot
+**Failing closed.** A cap that does not parse, a stop not written and, with the stop armed, an epic cap with no
+orchestrator reading this sweep refuse the next spawn (`refuse`). A `hard_stop` that is neither true, false nor null reads as true. A worker's transcript that cannot
 be read is a reported line (`spend-unread`) and closes nothing: that worker keeps its last figure until a reading or
 `swarm.py progress --spent` gives another.
 
@@ -77,9 +83,11 @@ import swarm  # noqa: E402 — the task ledger and its one dollar flag
 import transcripts  # noqa: E402 — the one transcript reader
 
 CAP_FIELDS = ("spend_usd", "forks", "minutes", "split_turns")
-CONFIG_DEFAULTS = {"epic_usd": None, "worker_usd": None, "worker_forks": 4, "worker_minutes": None, "split_turns": 10}
+CONFIG_DEFAULTS = {"epic_usd": None, "worker_usd": None, "worker_forks": 4, "worker_minutes": None, "split_turns": 10,
+                   "tokens": 4_000_000, "cache_read": 50_000_000}
 CAP_CONFIG = {"forks": "worker_forks", "minutes": "worker_minutes", "split_turns": "split_turns"}
-METER_FIGURES = ("usage", "forks", "reported")
+VOLUME_KINDS = ("tokens", "cache_read")  # thresholds read from the transcript, for a worker's run and the orchestrator's session
+METER_FIGURES = ("usage", "forks", "reported", "tokens", "cache_read")
 AGENT_FILE = re.compile(r"agent-(.+)\.jsonl")
 RESULT_FILE = "result.json"
 COST_FIELD = "total_cost_usd"
@@ -104,14 +112,15 @@ def config_caps() -> tuple[dict, list[str]]:
     return values, errors
 
 
-def hard_stop_setting() -> tuple[bool, str | None]:
-    """Off only for false or null: a value nobody can read arms the stop and says so."""
-    raw = profile.get("swarm.budget.hard_stop", False)
-    if raw is None or raw is False:
-        return False, None
-    if raw is True:
-        return True, None
-    return True, f"swarm.budget.hard_stop is not true or false ({raw!r}); read as true"
+hard_stop_setting = swarm.hard_stop_setting  # the one reader: `swarm.py` arms the epic cap's refusal with it too
+
+
+def volume(stats: dict) -> dict:
+    """`tokens` (uncached input, cache writes and output: every token but a cache read) and `cache_read`, from one
+    `session_stats.collect` result."""
+    t = stats.get("tokens") or {}
+    return {"tokens": (t.get("input") or 0) + (t.get("cache_write") or 0) + (t.get("output") or 0),
+            "cache_read": t.get("cache_read") or 0}
 
 
 def row_caps(led: dict, row: dict, cfg: dict | None = None) -> dict:
@@ -245,15 +254,18 @@ def read_worker(key: str, row: dict) -> tuple[dict, str | None]:
     """One worker's reading, and why part of it could not be read. A reading with no figure writes nothing."""
     w = row["worker"]
     name, ref, kind = w.get("name"), w.get("ref"), w.get("kind")
-    reading = {"worker": name, "kind": kind, "usage": None, "reported": None, "forks": None, "split_streak": None, "under": None}
+    reading = {"worker": name, "kind": kind, "usage": None, "reported": None, "forks": None, "split_streak": None, "under": None,
+               "tokens": None, "cache_read": None}
     problems = []
     path = locate(ref) if ref else None
     if path:
         try:
             stats = session_stats.collect(path)
-            forks_spent = sum(session_stats.collect(f)["spend_usd_est"] for f in fork_files(path))
-            reading.update(usage=stats["spend_total_usd_est"] + forks_spent, forks=stats["subagents"],
-                           split_streak=split_streak(path), under=owning_session(path))
+            forks = [session_stats.collect(f) for f in fork_files(path)]
+            seen = [volume(stats)] + [volume(f) for f in forks]
+            reading.update(usage=stats["spend_total_usd_est"] + sum(f["spend_usd_est"] for f in forks), forks=stats["subagents"],
+                           split_streak=split_streak(path), under=owning_session(path),
+                           **{k: sum(v[k] for v in seen) for k in VOLUME_KINDS})
         except READ_ERRORS as e:
             problems.append(f"{path}: {e!r}")
     elif ref:
@@ -277,7 +289,8 @@ def read_orchestrator(session_id: str) -> tuple[dict | None, str | None]:
     if not path:
         return None, f"no transcript for session {session_id}"
     try:
-        return {"total": session_stats.collect(path)["spend_total_usd_est"], "split_streak": split_streak(path)}, None
+        stats = session_stats.collect(path)
+        return {"total": stats["spend_total_usd_est"], "split_streak": split_streak(path), **volume(stats)}, None
     except READ_ERRORS as e:
         return None, f"{path}: {e!r}"
 
@@ -312,6 +325,7 @@ def merge_reading(row: dict, key: str, new: dict, grown: dict, now: str) -> None
     reported = (old.get("reported") or 0) + grown["reported"]
     merged = {"worker": new["worker"], "kind": new["kind"], "usage": round(usage, 6), "reported": round(reported, 6),
               "spent": round(max(usage, reported), 2), "forks": (old.get("forks") or 0) + grown["forks"],
+              **{k: (old.get(k) or 0) + grown.get(k, 0) for k in VOLUME_KINDS},
               "split_streak": old.get("split_streak", 0) if new["split_streak"] is None else new["split_streak"],
               "under": new["under"] or old.get("under")}
     if any(old.get(k) != v for k, v in merged.items()):
@@ -330,10 +344,12 @@ def meter_reading(led: dict, key: str, named: dict[str, dict], now: str) -> None
     if meter is None:
         start = totals if totals["kind"] == "peer" else {}
         meter = meters[key] = {"holder": list(named)[-1], **{f: start.get(f) or 0 for f in METER_FIGURES}}
-    grown = {f: max(0, (totals[f] or 0) - meter[f]) for f in METER_FIGURES}
+    for f in METER_FIGURES:  # a meter written before a figure existed starts that figure here: no growth is invented
+        meter.setdefault(f, totals.get(f) or 0)
+    grown = {f: max(0, (totals.get(f) or 0) - meter[f]) for f in METER_FIGURES}
     payee = meter["holder"]
     new_rows = [t for t in named if key not in (rows[t].get("spend") or {})]
-    meter.update({f: max(meter[f], totals[f] or 0) for f in METER_FIGURES}, holder=new_rows[-1] if new_rows else payee)
+    meter.update({f: max(meter[f], totals.get(f) or 0) for f in METER_FIGURES}, holder=new_rows[-1] if new_rows else payee)
     for t in {*named, payee}:
         reading = named.get(t) or rows[t]["spend"][key]  # the row that held it can have ended: it is not read, it is paid
         streak = reading["split_streak"] if t == meter["holder"] else 0
@@ -361,7 +377,8 @@ def write_readings(led: dict, readings: dict, session_id: str | None, orchestrat
         spend = led.setdefault("spend", {"orchestrators": {}, "current": None})
         old = spend["orchestrators"].get(session_id) or {}
         spend["orchestrators"][session_id] = {"total": max(old.get("total") or 0, orchestrator["total"]),
-                                              "split_streak": orchestrator["split_streak"]}
+                                              "split_streak": orchestrator["split_streak"],
+                                              **{k: max(old.get(k) or 0, orchestrator.get(k) or 0) for k in VOLUME_KINDS}}
         spend["current"] = session_id
     if readings or orchestrator:
         led["spent"] = max(led.get("spent") or 0, epic_spend(led))
@@ -399,14 +416,25 @@ def run_minutes(led: dict, ticket: str, row: dict, moment: datetime) -> int:
 def describe(b: dict, ref=None, clock: bool = True) -> str:
     """One breach as a clause. `ref` renders the ticket key (a link where the caller wants one). `clock=False` names the
     breach by its identity, who and which cap, without the figures that move (spend, minutes, forks): the digest's facts."""
-    who = {"worker": ref(b.get("ticket")) if ref else b.get("ticket"), "orchestrator": "the orchestrator",
-           "epic": "the epic"}[b["scope"]]
+    if b["scope"] == "worker":  # only the scope's own entry: an orchestrator or epic breach has no ticket to render
+        who = ref(b.get("ticket")) if ref else b.get("ticket")
+    else:
+        who = {"orchestrator": "the orchestrator", "epic": "the epic"}[b["scope"]]
     if not clock:
         return f"{who} is over its {b['kind']} cap"
     if b["kind"] == "spend":
         return f"{who} spent ${b['value']:.2f} of ${b['cap']:.2f}"
-    did = {"forks": "made {} forks", "minutes": "ran {} minutes", "split": "carried the split hint for {} turns"}[b["kind"]]
+    did = {"forks": "made {} forks", "minutes": "ran {} minutes", "split": "carried the split hint for {} turns",
+           "tokens": "used {} tokens", "cache_read": "read {} tokens from the cache"}[b["kind"]]
     return f"{who} {did.format(b['value'])}, cap {b['cap']}"
+
+
+def signal_text(b: dict, ref=None, clock: bool = True) -> str:
+    """The digest's line for one reached cap: what was reached, what drove an epic's, and the recommended action."""
+    drove = ""
+    if clock and b["scope"] == "epic" and b.get("top"):
+        drove = f" (${b['per_child']:.2f} per child; most on {ref(b['top']) if ref else b['top']})"
+    return f"Signal: {describe(b, ref, clock)}{drove}; recommended: {swarm.SIGNAL_TEXT[b['action']]}."
 
 
 def assess(led: dict, now: datetime | None = None, unread: list[dict] | None = None) -> dict:
@@ -420,15 +448,16 @@ def assess(led: dict, now: datetime | None = None, unread: list[dict] | None = N
     budget = swarm.budget_state(led)
     rows = led["tickets"]
     running = swarm.active_tickets(led)
-    breaches = []
-    if budget["state"] == "over":
-        breaches.append({"scope": "epic", "kind": "spend", "value": budget["spent"], "cap": budget["epic_usd"]})
+    dollars = swarm.spend_signals(led, budget)
+    breaches = [x for x in dollars if x["scope"] == "epic"]
     spend = led.get("spend") or {}
     own = (spend.get("orchestrators") or {}).get(spend.get("current")) or {}
+    orchestrator = {"scope": "orchestrator", "action": swarm.SIGNAL_ACTIONS["orchestrator"]}
     if cfg["split_turns"] is not None and own.get("split_streak") and own["split_streak"] >= cfg["split_turns"]:
-        breaches.append({"scope": "orchestrator", "kind": "split", "value": own["split_streak"], "cap": cfg["split_turns"]})
-    breaches += [{"scope": "worker", "ticket": o["ticket"], "worker": rows[o["ticket"]]["worker"].get("name"), "kind": "spend",
-                  "value": o["spent"], "cap": o["cap"]} for o in budget["over"]]
+        breaches.append({**orchestrator, "kind": "split", "value": own["split_streak"], "cap": cfg["split_turns"]})
+    breaches += [{**orchestrator, "kind": k, "value": own.get(k), "cap": cfg[k]} for k in VOLUME_KINDS
+                 if cfg[k] is not None and (own.get(k) or 0) >= cfg[k]]
+    breaches += [x for x in dollars if x["scope"] == "worker"]
     workers, missing = [], []
     for t, r in rows.items():
         if not r["worker"].get("name"):
@@ -444,13 +473,15 @@ def assess(led: dict, now: datetime | None = None, unread: list[dict] | None = N
             missing.append({"who": t, "why": "no reading yet: `swarm_budget.py sweep` reads it"})
         if t not in running:
             continue
-        common = {"scope": "worker", "ticket": t, "worker": r["worker"]["name"]}
+        common = {"scope": "worker", "ticket": t, "worker": r["worker"]["name"], "action": swarm.SIGNAL_ACTIONS["worker"]}
         if caps["forks"] is not None and forks > caps["forks"]:
             breaches.append({**common, "kind": "forks", "value": forks, "cap": caps["forks"]})
         if caps["minutes"] is not None and minutes > caps["minutes"]:
             breaches.append({**common, "kind": "minutes", "value": minutes, "cap": caps["minutes"]})
         if caps["split_turns"] is not None and streak and streak >= caps["split_turns"]:
             breaches.append({**common, "kind": "split", "value": streak, "cap": caps["split_turns"]})
+        breaches += [{**common, "kind": k, "value": reading[k], "cap": cfg[k]} for k in VOLUME_KINDS
+                     if reading and cfg[k] is not None and (reading.get(k) or 0) >= cfg[k]]
     if budget["epic_usd"] is not None and not own:
         missing.append({"who": "orchestrator", "why": "no reading yet: `swarm_budget.py sweep --session-id` reads it"})
     unread = missing if unread is None else unread
@@ -521,7 +552,7 @@ def sweep(key: str, session_id: str | None = None, now: datetime | None = None) 
     with swarm.edit(key) as locked:
         write_readings(locked, {t: v for t, v in readings.items() if t in locked["tickets"]}, session_id, orchestrator, stamp)
     report = assess(swarm.load(key), moment, unread)
-    if why and report["budget"]["epic_usd"] is not None:
+    if why and report["budget"]["epic_usd"] is not None and report["hard_stop"]["on"]:  # off, the epic cap stops nothing to hide
         report["refuse"].append(f"no orchestrator reading under the epic cap: {why}")
     apply_hard_stop(key, report)
     if report["hard_stop"]["state"] == "written":
@@ -531,8 +562,8 @@ def sweep(key: str, session_id: str | None = None, now: datetime | None = None) 
 
 
 def report_lines(report: dict, breaches: list[dict]) -> list[str]:
-    """What these breaches, the unread readings and a stop print as, here and in `swarm.py tick`."""
-    lines = [f"over-budget {x.get('ticket') or x['scope']} kind={x['kind']} value={x['value']} cap={x['cap']}" for x in breaches]
+    """What these breaches (one `signal` line each), the unread readings and a stop print as, here and in `swarm.py tick`."""
+    lines = [swarm.signal_line(x) for x in breaches]
     lines += [f"spend-unread {u['who']} why={json.dumps(u['why'], ensure_ascii=False)}" for u in report["unread"]]
     stop = report["hard_stop"]
     if stop["state"] != "none":
@@ -543,12 +574,14 @@ def report_lines(report: dict, breaches: list[dict]) -> list[str]:
 
 
 def tick_findings(report: dict) -> dict:
-    """What `swarm.py tick` adds to its report. `no_assign` closes the pool: a breach no dollar figure shows, a refusal.
-    A dollar breach is the tick's own, through `budget_state`, so it is left out here and prints once."""
+    """What `swarm.py tick` adds to its report. `signals` are the breaches no dollar figure shows, each with its recommended
+    action; a dollar breach is the tick's own (`swarm.spend_signals`), so it is left out here and prints once. `no_assign`
+    closes the pool: a refusal, and a breach only with `swarm.budget.hard_stop` armed. Off, a cap is a signal."""
     others = [x for x in report["breaches"] if x["kind"] != "spend"]
-    return {"no_assign": [f"over budget: {describe(x)}" for x in others] + report["refuse"], "over": others,
+    stops = [f"over budget: {describe(x)}" for x in others] if report["hard_stop"]["on"] else []
+    return {"no_assign": stops + report["refuse"], "over": others, "signals": others,
             "unread": report["unread"], "hard_stop": report["hard_stop"], "task_stops": report["task_stops"],
-            "lines": report_lines(report, others)}
+            "lines": report_lines(report, [])}
 
 
 def digest_lines(led: dict, report: dict, ref=None, clock: bool = True) -> list[str]:
@@ -567,15 +600,15 @@ def digest_lines(led: dict, report: dict, ref=None, clock: bool = True) -> list[
     if report["unread"]:
         who = ["the orchestrator" if u["who"] == "orchestrator" else ref(u["who"]) for u in report["unread"]]
         out.append(f"Spend unread: {', '.join(who)}.")
-    if b["state"] == "over":
-        out.append("Epic cap reached: nothing spawns until the owner raises the cap or ends the epic.")
+    if b["state"] == "over" and report["hard_stop"]["on"]:
+        out.append("Epic cap reached under swarm.budget.hard_stop: nothing spawns until the owner raises the cap or ends the epic.")
     stop = lease.stops(profile.context_root()).get(led["key"])
     if stop is not None:
         reason = stop.get("reason") or "no reason recorded"
         act = (f" The owner raises the cap or ends the epic, then `lease.py go {led['key']}` lifts it."
                if reason.startswith("budget") else "")
         out.append(f"STOP {ref(led['key'])} by the {stop.get('by', 'orchestrator')}: {reason}. Nothing spawns.{act}")
-    out += [f"Over budget: {describe(x, link, clock)}." for x in report["breaches"] if x["scope"] != "epic"]
+    out += [signal_text(x, link, clock) for x in report["breaches"]]
     out += [f"No spawn: {r}." for r in report["refuse"]]
     return out
 

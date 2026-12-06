@@ -234,7 +234,7 @@ class Changed(Case):
         self.ok(SWARM, "hold", KEY, KEY, "--releaser", "owner", "--reason", "paused")
 
     def test_a_hold_a_breach_and_a_stop_are_linked_too(self):
-        """Every key goes through the one link helper: HOLD, `Over budget:` and `STOP` included, in both forms."""
+        """Every key goes through the one link helper: HOLD, a `Signal:` line and `STOP` included, in both forms."""
         self.tracker("jira", "https://jira.example/browse/{key}")
         self.lively()
         for extra in ((), ("--chat",)):
@@ -242,18 +242,36 @@ class Changed(Case):
             self.assertEqual(bare_keys(out), [], out)
         full = self.render()
         self.assertIn("HOLD [#3](https://jira.example/browse/3):", full)
-        self.assertIn("Over budget: [#3](https://jira.example/browse/3) spent $0.75 of $0.50", full)
+        self.assertIn("Signal: [#3](https://jira.example/browse/3) spent $0.75 of $0.50; recommended: replace the worker", full)
 
     def test_a_breach_is_compared_by_who_and_which_cap_not_by_its_figures(self):
         """While a breach lives, spend moving alone is no change: no digest goes out every window."""
         self.lively()
         out = self.render()
-        self.assertIn("Over budget:", out)
+        self.assertIn("Signal:", out)
         self.post(NOW)
         self.patch("3", spent=0.9)
         self.assertEqual(self.ok(DIGEST, "due", KEY, "--now", "2026-11-05T17:00:00Z").strip(), "not due: unchanged")
         self.ok(SWARM, "hold", KEY, "4", "--releaser", "owner", "--reason", "new")
         self.assertEqual(self.ok(DIGEST, "due", KEY, "--now", "2026-11-05T17:00:00Z").strip(), "due")
+
+    def test_an_orchestrator_breach_renders_as_a_hand_off_signal(self):
+        """An orchestrator's breach has no ticket: the digest renders it, and `due` reads its facts (both raised
+        AttributeError on main), and the pool stays open."""
+        self.fixture()
+        led = json.loads(self.ledger_file().read_text(encoding="utf-8"))
+        led["spend"] = {"orchestrators": {"orch-sid": {"total": 1.0, "split_streak": 12}}, "current": "orch-sid"}
+        self.ledger_file().write_text(json.dumps(led), encoding="utf-8")
+        for extra in ((), ("--chat",)):
+            p = self.run_py(DIGEST, "render", KEY, "--now", NOW, *extra)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertNotIn("Traceback", p.stderr)
+        self.assertIn("Signal: the orchestrator carried the split hint for 12 turns, cap 10; recommended: hand off the "
+                      "orchestrator", self.render())
+        self.post(NOW)
+        p = self.run_py(DIGEST, "due", KEY, "--now", "2026-11-05T17:00:00Z")
+        self.assertNotIn("facts unavailable", p.stderr)
+        self.assertEqual(p.stdout.strip(), "not due: unchanged")
 
     def test_what_landed_after_the_render_is_not_stored_as_reported(self):
         """The facts of the rendered text are stored, not those of the ledger at `posted`."""

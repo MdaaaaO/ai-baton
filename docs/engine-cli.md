@@ -1450,16 +1450,20 @@ Every subcommand takes the epic key first:
             to a dropped row. A dropped row is never assigned, re-briefed or moved, `add --update` cannot change it, and no
             row can name it as a dependency
   approve   the owner's go on the plan, with its --decision line. `assign` refuses until then
-  assign    a worker takes the row: --kind, --name, --ref, --worktree, --branch. --rebrief moves no row. Either way the
+  assign    a worker takes the row: --kind, --name, --ref, --worktree, --branch. --rebrief moves no row; with a --name
+            other than the row's it replaces the worker in place (branch, head and PR kept). Either way the
             READY in force ends, because the head it named is about to move. Refused before the plan's go, under a STOP or
-            HOLD on the ticket or on either lane, at a budget cap, past the worker cap, or with a dependency not done; an
-            incident lane skips only the plan's go and the dependencies. After a FAIL on the merged commit only a new
-            --branch is taken and a re-brief is refused. --cap-usd above the current cap needs the owner's --decision line, also at the cap and
+            HOLD on the ticket or on either lane, at the epic cap with `swarm.budget.hard_stop` armed, past the worker cap,
+            or with a dependency not done; an incident lane skips only the plan's go and the dependencies. A run at its
+            dollar cap is replaced, not resumed: a re-brief, or an assign to the same --name, is refused with a line that
+            says to replace the worker, and a fresh --name starts a new run whose spend starts at zero (`run_base`). After
+            a FAIL on the merged commit only a new --branch is taken and a re-brief is refused. --cap-usd above the current cap needs the owner's --decision line, also at the cap and
             with --rebrief; a first cap or a lower one needs none
   status    the orchestrator's moves: pr, ready-to-merge (--head), parked (--reason), merged (--sha), blocked (a FAIL on
             the merged commit, --reason), done. A move the table does not have is refused, and so is `pr` on a PR already
             merged or closed, and `pr` or `ready-to-merge` on a row with a FAIL recorded
-  apply     one grammar line, CLAIMED, PR, READY or BLOCKED. A second copy of an id changes nothing. A line from a sender
+  apply     one grammar line, CLAIMED, PR, READY or BLOCKED. A second copy of an id changes nothing; another line under
+            an id already applied is refused (exit 3), naming both lines. A line from a sender
             that is not the row's worker is recorded and moves nothing. DONE moves no row and is refused
   progress  a new commit, status or comment restarts the clock (--head, --note); --spent records spend, which is not
             progress; --ref records the worker's ref after the spawn and moves no row; --stall counts a stall;
@@ -1468,11 +1472,13 @@ Every subcommand takes the epic key first:
   pass      `DW-<n> --evidence "…" --by verifier`, on a merged row with no FAIL recorded. The last DW moves the row to
             verified
   tick      the orchestrator's input: ready and assignable tickets, stalled workers (assigned and claimed only), READY
-            lines with no PR yet, open re-briefs, recorded FAILs, budget state, watches due, whether a digest is due, open decisions, STOPs and HOLDs
+            lines with no PR yet, open re-briefs, recorded FAILs, budget state, one `signal` line per reached cap with its
+            recommended action (`signals` in --json), watches due, whether a digest is due, open decisions, STOPs and HOLDs
             (--json). It writes what `swarm_budget.py sweep` writes: `spent`, each row's `spend` reading, the
-            epic's `spend` map and, when `swarm.budget.hard_stop` is armed, a STOP and its log line. A breach of a fork, minute or split cap, a cap that does not parse, a stop not
-            written, an epic cap with no orchestrator reading or a sweep that raises goes in `no_assign` and empties
-            `assignable`. --session-id names the orchestrator's session; without it this session counts only if its registry
+            epic's `spend` map and, when `swarm.budget.hard_stop` is armed, a STOP and its log line. A reached cap is a
+            signal and leaves `assignable` open; with the stop armed, the epic cap, a breach and an epic cap with no
+            orchestrator reading go in `no_assign` and empty `assignable`. A cap that does not parse, a stop not written or
+            a sweep that raises does so always. --session-id names the orchestrator's session; without it this session counts only if its registry
             row says `role: orchestrator` on this epic
   render    prints the `## Swarm` section and writes `sessions/<name>/prs.tsv` (repo, pr, head7, state, ticket; the state
             is the row's status; the header line alone means no open PR)
@@ -1500,7 +1506,8 @@ The file is `<content root>/state/swarm/<key>.json`. Times are UTC, `YYYY-MM-DDT
       "worker": {"kind": subagent|peer|headless|null, "name", "ref", "worktree", "branch"},
       "head": <the last known pushed sha>, "ready_head": <the sha of the READY in force, the one the gates pin>,
       "body": <PR body file>, "pr": n|null, "pr_state": open|merged|closed|null, "merged_sha", "merged_by",
-      "budget_cap": n|null, "cap_decision": <the line behind the last raise>, "spent": n, "last_progress", "stalls": n,
+      "budget_cap": n|null, "cap_decision": <the line behind the last raise>, "spent": n, "run_base": n, the row's
+      `spent` when its present worker took it (the run's spend is `spent` less this), "last_progress", "stalls": n,
       "stall_counted_at", "rebriefs": n, "rebrief_open": <time>|null, a re-brief with no READY or BLOCKED since,
       "fail": {"at", "merged_sha", "branch", "reason"}|null, a FAIL on the merged commit until a fix is assigned,
       "dws": [DW-n, …], "passes": {DW-n: {"evidence", "by", "at"}},
@@ -1511,10 +1518,10 @@ The file is `<content root>/state/swarm/<key>.json`. Times are UTC, `YYYY-MM-DDT
 
 Another script reads the file as plain JSON or imports this module: `load(key)`, `edit(key)` (a locked read-modify-write),
 `ledger_path(key)`, `tick_report(led)`, `budget_state(led)`, `worker_limit(led)` (the last two resolve ledger, then config,
-then default), `next_status(act, status)`, `parse_status_line(line)`, `STATUSES`, `MOVES`. Unknown keys in a row or in the file are kept. `edit` writes only when something changed.
+then default), `spend_signals(led)`, `signal_line(signal)`, `hard_stop_setting()`, `run_spent(row)`, `next_status(act, status)`, `parse_status_line(line)`, `STATUSES`, `MOVES`. Unknown keys in a row or in the file are kept. `edit` writes only when something changed.
 
 Config, defaults here: `swarm.stall_minutes` 90, `swarm.max_workers` 4, `swarm.budget.epic_usd` and
-`swarm.budget.worker_usd` none (no cap until `init` or `budget` sets one).
+`swarm.budget.worker_usd` none (no cap until `init` or `budget` sets one), `swarm.budget.hard_stop` false (a cap signals).
 
 Exit codes: 0 ok; 1 no such ledger or ticket; 2 bad usage, a malformed line, a failed read; 3 refused by a rule. Stdlib only.
 
@@ -1717,15 +1724,15 @@ options:
 ```text
 usage: swarm_budget.py [-h] {sweep,status,digest,caps,forget} ...
 
-swarm_budget.py — the swarm's budget brake: what each worker and the epic spent, who is past a cap, the hard stop.
+swarm_budget.py — the swarm's budget signals: what each worker and the epic spent, who is past a cap, the hard stop.
 
-`docs/swarm.md` is the contract: § The swarm tick step 6, § Authority matrix (only the owner raises a cap) and § STOP and
-the call in flight. `swarm.py tick` calls `sweep` inside the orchestrator's session; nothing runs between sessions. Spend is
+`docs/swarm.md` is the contract: § The swarm tick step 6, § Authority matrix (a cap is a signal, a stop is a setting; only
+the owner raises a cap) and § STOP and the call in flight. `swarm.py tick` calls `sweep` inside the orchestrator's session; nothing runs between sessions. Spend is
 counted at each return and each tick, so a cap can be overshot by one step. `swarm.py` holds the one dollar flag
 (`budget_state`): this script writes the `spent` fields it reads, and adds the breaches a dollar figure cannot show.
 
 Every subcommand takes the epic key first:
-  sweep    read every worker and the orchestrator, write `spent`, report the breaches. With `swarm.budget.hard_stop` on, a
+  sweep    read every worker and the orchestrator, write `spent`, print one `signal` line per breach. With `swarm.budget.hard_stop` on, a
            breach writes `STOP-<key>` through `lease.py stop`, prints what that says, and prints one line per running subagent:
            `task-stop <ticket> task=<agent id>` for the orchestrator's `TaskStop`, or `task-stop-unknown <ticket>` when its ref
            gives no id and that worker was not reached. It never touches a pid. --session-id names the orchestrator's session;
@@ -1743,12 +1750,18 @@ Every subcommand takes the epic key first:
 use. Each resolves assignment, then config, then default (the dollar cap has the ledger's `swarm.py budget` value between
 them): `swarm.budget.worker_usd` none, `swarm.budget.worker_forks` 4, `swarm.budget.worker_minutes` none,
 `swarm.budget.split_turns` 10. `swarm.budget.epic_usd` (none) is the epic's and `swarm.budget.hard_stop` (false) arms the
-stop. A key set to null is no cap, whichever key it is. A headless worker takes `spend_usd` as `--max-budget-usd`.
+stop. Two volume thresholds, config only, apply to a worker's run and to the orchestrator's session alike:
+`swarm.budget.tokens` 4000000 (uncached input, cache writes and output) and `swarm.budget.cache_read` 50000000 (cache-read
+tokens). A key set to null is no cap, whichever key it is. A headless worker takes `spend_usd` as `--max-budget-usd`.
 
-**A breach.** `spend` at or past the cap, `forks` or `minutes` past it, and `split`: the stats line's split hint on for
-`split_turns` consecutive turns, for a worker or for the orchestrator. Forks, minutes and split count only a worker that
-is running. The worker finishes the step, pushes, sends `BLOCKED <ticket> budget orchestrator` and starts nothing new
-(`docs/delegation.md` § The worker brief). Only the owner raises a cap.
+**A breach is a signal.** `spend` at or past the cap, `forks` or `minutes` past it, `tokens` or `cache_read` at or past
+it, and `split`: the stats line's split hint on for `split_turns` consecutive turns, for a worker or for the orchestrator.
+Forks, minutes, split and the volumes count only a worker that is running. Each breach is one line,
+`signal <ticket|orchestrator|epic> kind=… value=… cap=… action=replace-worker|hand-off` (an epic's adds `per_child=` and
+`top=`, what drove it), in the sweep, the tick and the digest; it closes no pool. The worker finishes the step, pushes,
+sends `BLOCKED <ticket> budget orchestrator` and starts nothing new (`docs/delegation.md` § The worker brief); a re-brief
+of a run past its dollar cap is refused (`swarm.py assign --rebrief`), so the orchestrator replaces the worker. Only with
+`swarm.budget.hard_stop` armed does a breach stop: the STOP below, and the tick's `no_assign`. Only the owner raises a cap.
 
 **A reading.** One record per transcript under the row's `spend`, keyed by the worker's `ref` (a session id, a subagent's
 agent id or a transcript's absolute path): `usage` is `session_stats.py`'s TOTAL, plus for a subagent the forks its own
@@ -1766,8 +1779,8 @@ second row naming the ref takes the meter at its first sweep; the row before it 
 **An orchestrator.** A session is recorded on the epic only when `--session-id` names it or its registry row says
 `role: orchestrator` on this epic, so one tick from another session cannot put that session's total on the figure.
 
-**Failing closed.** A cap that does not parse, a stop not written and an epic cap with no orchestrator reading this sweep refuse
-the next spawn (`refuse`). A `hard_stop` that is neither true, false nor null reads as true. A worker's transcript that cannot
+**Failing closed.** A cap that does not parse, a stop not written and, with the stop armed, an epic cap with no
+orchestrator reading this sweep refuse the next spawn (`refuse`). A `hard_stop` that is neither true, false nor null reads as true. A worker's transcript that cannot
 be read is a reported line (`spend-unread`) and closes nothing: that worker keeps its last figure until a reading or
 `swarm.py progress --spent` gives another.
 

@@ -2,8 +2,8 @@
 name: swarm-run
 description: "The swarm orchestrator's tick: assigns an approved epic's tickets, drains returns, integrates and verifies PRs, writes the digest. Use when running or resuming an epic's swarm, or on its tick wake-up. Not for one ticket (`ticket-pickup`) or a PR you own alone (`pr-watch`)."
 metadata:
-  version: "10"
-  updated: "2026-12-05"
+  version: "11"
+  updated: "2026-12-06"
   reviewed: "2026-11-11"
 user-invocable: true
 argument-hint: "<epic key>"
@@ -20,8 +20,8 @@ each call. `E=$BATON/context-db/bin`. Commands per step: `reference/commands.md`
 
 1. Register on the command line, never by an exported variable, which the target ignores:
    `make -C $BATON/context-db session-register NAME=<name> EPIC=<key> ROLE=orchestrator` (a successor adds
-   `SUCCESSOR_OF=<predecessor>`). Without the role `swarm.py tick` reads no orchestrator, an epic cap closes the pool,
-   and an epic `STOP` denies this session's own calls.
+   `SUCCESSOR_OF=<predecessor>`). Without the role `swarm.py tick` reads no orchestrator (with the hard stop armed, an
+   epic cap then closes the pool), and an epic `STOP` denies this session's own calls.
 2. `python3 $E/swarm.py show <key>` must find the ledger. None → `swarm-run: no task ledger for <key> — decompose and
    get the owner's go first`, and stop.
 3. A successor sends `ASSIGN <ticket> <file> rebrief=1` to every worker with an open assignment and a live run.
@@ -40,8 +40,8 @@ Run `/swarm-inbox <key> <peer lines…>` (a forked sweep): after the key, only t
 `python3 $E/swarm_msg.py held --key <key> <worker> - <<'V'` … `V`, one answer per line (`reference/commands.md` § held:
 drop `held`, pass the rest, a `conflict` is `swarm-inbox` § Steps, `other` is kept and read by you). It returns one `ITEM` line per new outbox and inbox
 line, peer line, tracker comment, PR event, chat item where the machine has chat, and due watch; `NO-OP` means nothing
-new. The sweep writes nothing: you act on each item and run its trailers, `MARK`, `SEEN` and `CLOSE-DRAFT`. `MARK`
-moves each read mark to the count the sweep read, so a line that arrived while it read stays unread; never run
+new. The sweep writes nothing: you act on each item (apply, ack) first, then run its trailers, `MARK`, `SEEN` and
+`CLOSE-DRAFT`, never the other way round: a line read and not applied is not brought back by a resend. `MARK` moves each read mark to the count the sweep read, so a line that arrived while it read stays unread; never run
 `swarm_msg.py drain` on those boxes at the tick, it marks to the length at that moment. A read-failed line is unknown,
 never quiet. A `STOP` or `HOLD` acts first. Status lines go through `swarm.py apply <key> "<line>"`; ack each id (`swarm_msg.py ack --as <your lane>`). An item `ref=<id>!conflict` is not applied as it stands: `swarm-inbox` § Steps says what to do. `swarm_msg.py pending`:
 re-send once with the same id; the next window makes the lane `unreachable` (step 5). Inside `swarm.reopen_minutes`
@@ -57,8 +57,8 @@ lease and run no child; otherwise, and headless, into the `Decisions` block. The
 
 ## 4. Assign
 
-Take only `assignable` from the tick; it is empty past `max_workers`, past the epic budget, before `plan_approved` or
-under a `STOP`, and `no_assign` says why: assign nothing and put the reason in the digest. Never assign around it.
+Take only `assignable` from the tick; it is empty past `max_workers`, before `plan_approved`, under a `STOP`, or past
+the epic cap with `swarm.budget.hard_stop` armed, and `no_assign` says why: assign nothing and put the reason in the digest. Never assign around it.
 
 - **Probe a peer first:** `ListAgents`, by ref; where the harness has no peer list, the registry row's heartbeat.
 - **Per ticket:** `ticket-pickup` for the sizing, the Done-when probe and the sketch (its launch step is replaced by
@@ -92,15 +92,19 @@ worktree voids that run, and its CI line is a placeholder until the run ends.
 
 ## 6. Budget
 
-Read the tick's `budget` and `no_assign`; `swarm_budget.py digest <key>` gives the digest's lines. Past the epic cap
-spawn nothing and say so. A hard stop prints `task-stop <ticket> task=<id>`: `TaskStop` that id; never a pid, never a
-pattern. A worker's own dollar breach is its `BLOCKED … budget` and leaves the pool open. Only the owner raises a cap.
+A cap is a signal, a stop is a setting (`docs/swarm.md` § Authority matrix). Read the tick's `budget`, `signals` and
+`no_assign`; `swarm_budget.py digest <key>` gives the digest's lines. Each `signal` line names its `action`:
+`replace-worker` → that worker's next re-brief is a fresh one, `swarm.py assign <key> <t> --rebrief --kind … --name
+<fresh lane>` with a new assignment file (a plain re-brief of a run past its cap is refused); `hand-off` (the epic or
+your own session) → finish the tick, tell the owner in the digest and `session-handoff`. Neither closes the pool. With
+`swarm.budget.hard_stop` armed a breach writes the STOP and prints `task-stop <ticket> task=<id>`: `TaskStop` that id;
+never a pid, never a pattern. Only the owner raises a cap.
 
 ## 7. Integrate
 
 For each `integrate` entry (a `READY` with no PR) or a peer's `PR` line, in this order (`reference/integrate.md`):
 
-1. **Draft PR** from the worker's body file: `gh pr create -R <owner/repo> --draft --base <default> --head <worker
+1. **Draft PR** from the worker's body file, as soon as its branch is on the remote (the hosted run starts only on a PR): `gh pr create -R <owner/repo> --draft --base <default> --head <worker
    branch> --title "<title>" --body-file <file> </dev/null`, the title passing `commit_style.py title`, then
    `swarm.py status <key> <t> pr --pr <n>`. It stays a draft until the review overview, the miss check and the
    verifier's `phase=read` are all back, because a repo's own auto-merge can merge a non-draft PR once its gates hold.
@@ -114,7 +118,7 @@ For each `integrate` entry (a `READY` with no PR) or a peer's `PR` line, in this
    which the digest's Decisions block shows. Where the repo's auto-merge would still take it,
    stop at `NEEDS owner` before `gh pr ready`: marking it ready arms that merge.
 4. **Review:** the `review-runner` overview (`model: sonnet` for a diff of 20 changed lines or fewer, by `git diff
-   --shortstat`) and the miss check (`docs/miss-check.md`). Findings → the findings into the worker's assignment file under the store, then `ASSIGN <t> <file> rebrief=1` with one
+   --shortstat`) and the miss check (`docs/miss-check.md`), yours at the first push and after each fix round (the builder writes `Miss check: pending the orchestrator's run`). Findings → the findings into the worker's assignment file under the store, then `ASSIGN <t> <file> rebrief=1` with one
    sentence in `note="…"` (300 characters at most) naming them, then resume that worker. A clean review needs no wake. After `swarm.fix_rounds`
    (default 2) re-briefs with findings, only a `BLOCK`, a failed check or a finding that loses or exposes data starts
    another; the rest is answered in the thread and listed as follow-ups in the close comment and the digest.
