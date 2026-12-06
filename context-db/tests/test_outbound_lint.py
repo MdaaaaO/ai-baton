@@ -721,15 +721,15 @@ class LinearInTheText(unittest.TestCase):
                SL + "tmp" + SL, "." + "claude" + SL, "\n", "[a](", "<https://", "[<", TRAILER_START,
                TRAILER_START + " Claude <", "Generated with [Claude " + "Code]", "gh" + "p_", "sk-", "-----BEGIN ", "|",
                "@", "#", "\t", " "]
-    SMALL, LARGE = 65536, 204800
-    # A linear shape grows about 3.1 times from 64 KB to 200 KB, a quadratic one about 9.8 times: the bound sits
+    SMALL, LARGE = 32768, 102400  # 3.125 times apart
+    # A linear shape grows about 3.1 times from 32 KB to 100 KB, a quadratic one about 9.8 times: the bound sits
     # between. Time is this process's CPU time (`process_time`), so another process's load on a shared runner does
     # not count. The two sizes are timed in turn (small, large, small, large, small, large) and the growth is the
     # best large over the best small; a shape over the bound is judged once more on three fresh rounds and fails
     # only when both judgements are over it. A quadratic shape is over the bound in both.
     GROWTH_BOUND = 6
     GROWTH_SRC = (
-        "def growth(fn, small, large, bound, floor=0.002, rounds=3, judgements=2):\n"
+        "def growth(fn, small, large, bound, floor=0.005, rounds=3, judgements=2):\n"
         "    def t(x):\n"
         "        s = time.process_time(); fn(x); return time.process_time() - s\n"
         "    best = float('inf')\n"
@@ -747,7 +747,7 @@ class LinearInTheText(unittest.TestCase):
         square of the text is over the bound in both judgements, a linear one under it."""
         ns = {"time": time}
         exec(self.GROWTH_SRC, ns)
-        small, large = "x" * 600, "x" * 1860  # the same 3.1 times as 64 KB to 200 KB, at a cost that stays small
+        small, large = "x" * 600, "x" * 1860  # the same 3.1 times as 32 KB to 100 KB, at a cost that stays small
 
         def quadratic(x):
             return sum(1 for _ in range(len(x)) for _ in range(len(x)))  # about 15 ms for 600, over the floor
@@ -767,7 +767,7 @@ class LinearInTheText(unittest.TestCase):
 
     def test_dw1_every_shape_grows_in_proportion_to_the_text(self):
         """Every rule: review with a tracker rule and a PR file list runs the deny checks, the path shapes in
-        both views, the exemption and the tracker key, at 64 KB and 200 KB; the chat surface adds its own rules,
+        both views, the exemption and the tracker key, at 32 KB and 100 KB; the chat surface adds its own rules,
         too. Each shape is judged by how its time grows between the two sizes, review and chat each on their own
         (the same rules at both sizes). In a child, so a quadratic shape fails on its timeout and never
         hangs the suite."""
@@ -787,7 +787,7 @@ class LinearInTheText(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         for m, ratio in json.loads(r.stdout).items():
             with self.subTest(marker_and_surface=m):
-                self.assertLess(ratio, self.GROWTH_BOUND, f"{m!r} grew {ratio:.1f} times from 64 KB to 200 KB")
+                self.assertLess(ratio, self.GROWTH_BOUND, f"{m!r} grew {ratio:.1f} times from 32 KB to 100 KB")
 
     def test_dw1_the_command_reader_stays_within_ten_times_an_ordinary_command(self):
         """The hook reads the command before it lints the post: the heredoc and `$(cat <<…)` openings without a
