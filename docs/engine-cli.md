@@ -1330,7 +1330,9 @@ comment, a chat message, a doc comment, a report).
 
 Rules, one list each, so every posting path and every after-the-fact finder reads the same shapes:
   local-path     a workspace path (`.context/`, `.worktrees/`, `.claude/`, a scratchpad, `/tmp/`, `.cache/tmp`,
-                 the kit's temp dirs, `/run/user/`, a home dir, `~/`) — `PATH_SHAPES`, `PATH_RE`
+                 the kit's temp dirs, `/run/user/`, a home dir, `~/`) — `PATH_SHAPES`, `PATH_RE` — in the line as
+                 typed and in the line as GitHub renders it (`RENDER_STEPS`: an entity, a backslash escape, an
+                 HTML tag, a percent-encoded `.` or `/`, a zero-width character, emphasis touching the path)
   secret         a token or key shape — `leak_shapes.SECRET_SHAPES`, imported as it is; the hit line names the
                  kind only, never the matched text
   attribution    an AI attribution line or trailer — `ATTRIBUTION_RE` (commit_style.py's pattern)
@@ -1360,7 +1362,8 @@ when it names a FILE the PR changes, read as GitHub renders the text:
      nothing: those split the lint's lines but not the rendered paragraph.
 So `./x`, `../x`, an absolute or URL form, a longer or shorter name, another case, a `previous_filename`, a name
 split by a marker (``.claude/`x` ``, `.claude/x*.y*`) and every other shape (a home dir, `/tmp/`, `~/`) stay
-refused. `PATH_SHAPES` is unchanged. The posting scripts check every exempt path against GitHub's live file list
+refused. A hit only the rendered line holds (`&#46;claude/x`, `.claude\/x`, `_.claude/x_`) is never exempt: the
+list names the plain spelling only. The posting scripts check every exempt path against GitHub's live file list
 before anything posts (`submit-review.sh`, `reply-threads.sh`).
 
 Posts from a tool call (the PreToolUse hook, `ctx_adapter.py hook pre-tool-use`, and `session_retro.py`):
