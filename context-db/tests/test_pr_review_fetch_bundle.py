@@ -28,13 +28,6 @@ def row(name, status="modified", changes=2, previous=None):
     return r
 
 
-# The shared stub gh answers neither the compare call nor the diff read, so each fetch retried both after fetch-context.sh's
-# `sleep 2`. A no-op `sleep` first on the test's PATH keeps every call and its retry, without the wait (as test_pr_review_voice).
-def no_wait(bin_dir: Path) -> None:
-    (bin_dir / "sleep").write_text("#!/bin/sh\nexit 0\n")
-    (bin_dir / "sleep").chmod(0o755)
-
-
 def moved_head(sha=NEW_HEAD):
     pr = json.loads(base_tests.PR_JSON)
     pr["head"]["sha"] = sha
@@ -47,7 +40,6 @@ class FreshBundle(unittest.TestCase):
         self.h = base_tests.FetchContextStub("run_fetch")   # the fixture of test_pr_review_scripts, none of its cases
         self.h.setUp()
         self.addCleanup(shutil.rmtree, self.h.tmp, True)
-        no_wait(self.h.tmp / "bin")
         self.run_fetch = self.h.run_fetch
         gh = self.h.tmp / "bin" / "gh"
         text = gh.read_text()
