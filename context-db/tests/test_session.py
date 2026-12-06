@@ -494,7 +494,7 @@ class RegistrySafety(unittest.TestCase):
         doc = (self.root / "sessions" / "t-mk.md").read_text(encoding="utf-8")
         self.assertIn(f"working_on: {text}\n", doc)
         self.assertIn(f"responsibilities: {text}\n", doc)
-        self.assertEqual([p.name for p in Path(self.tmp.name).rglob("PWNED*")] + [p.name for p in BIN.parent.rglob("PWNED*")], [])
+        self.assertEqual([p.name for p in Path(self.tmp.name).glob("PWNED*")] + [p.name for p in BIN.parent.glob("PWNED*")], [])
 
     def test_a_newline_cannot_forge_a_field(self):
         r = run("session.py", "register", "--name", "t-nl", "--no-stats", "--working", "a\nstatus: ended", root=self.root)

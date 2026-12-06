@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 
@@ -35,6 +36,11 @@ def env_for(root: Path, **extra: str) -> dict:
 def run(root: Path, script: str, *args: str, **extra: str) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(BIN / script), *args], env=env_for(root, **extra), cwd=BIN,
                           capture_output=True, text=True)
+
+
+def pwned_markers(*dirs):
+    """Names of PWNED* files directly in the given directories (the ones a command-injection marker could land in)."""
+    return [p.name for d in dirs for p in Path(d).glob("PWNED*")]
 
 
 class ContextRoot(unittest.TestCase):
@@ -766,7 +772,21 @@ class NewSh(ContextRoot):
                             f"TITLE={title}"], env=env_for(self.root), cwd=self.root, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(f"title: {title}\n", (self.root / "repos" / "mk-title.md").read_text(encoding="utf-8"))
-        self.assertEqual([p.name for p in self.root.parent.rglob("PWNED*")] + [p.name for p in BIN.parent.rglob("PWNED*")], [])
+        # the marker such a command would make lands in make's cwd (self.root) or in the dir `make -C` enters
+        self.assertEqual(pwned_markers(self.root, BIN.parent), [])
+
+    def test_pwned_markers_sees_cwd_and_kit_dir_and_ignores_the_temp_root(self):
+        kit = Path(tempfile.mkdtemp(dir=self.root))
+        (self.root / "PWNED-x").write_text("", encoding="utf-8")
+        (kit / "PWNED-y").write_text("", encoding="utf-8")
+        self.assertEqual(sorted(pwned_markers(self.root, kit)), ["PWNED-x", "PWNED-y"])
+        # sibling dirs of the temp root vanish mid-walk: the search must never scan the shared parent
+        real, parent = os.scandir, str(self.root.parent)
+        def guarded(path="."):
+            self.assertNotEqual(os.fspath(path), parent, "walked the shared temp root")
+            return real(path)
+        with mock.patch("os.scandir", guarded):
+            pwned_markers(self.root, kit)
 
     def test_env_store_template_override_wins(self):
         tdir = self.root / "reference" / "env" / "_templates"
