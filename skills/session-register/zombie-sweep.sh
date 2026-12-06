@@ -36,7 +36,9 @@
 # heartbeats then end the rows on their own (final stats written) within a minute. Before each SIGTERM it writes one
 # notice to the owner's terminal (`ps -o tty=`; only when the owner is in that terminal's foreground group, written non-blocking): the session, when its row ended, SIGTERM / exit code 143, no work lost,
 # the pane may be closed — and logs `NOTIFIED <names> owner=<pid>`, or `NOTICE SKIPPED <names> owner=<pid>` (no
-# terminal, or the write failed) just before the KILLED line; a skipped notice never stops the kill.
+# terminal, or the write failed) just before the KILLED line; a skipped notice never stops the kill. The notice names
+# the caller: `--caller NAME` (or $ZOMBIE_SWEEP_CALLER) → "The sweep run by NAME"; none, run under heartbeat.sh → "The daily
+# sweep"; none otherwise → "A sweep run by hand".
 # Leases: list mode names what a sweep would free ("would free", no write); --kill frees them.
 # Standby rows: the same split — list mode prints "would retire <name>" for a `standby` row past its `expires`
 # (`swarm.standby_hours`), --kill retires it; each is followed by `owns: <tickets, PRs>`.
@@ -46,19 +48,22 @@
 # CONTEXT_ROOT overrides the workspace's .context/ root; TMPDIR the log dir, exactly as for heartbeat.sh.
 set -u
 KITDIR=$(cd "$(dirname "$0")/../.." && pwd)
-kill_mode=0; min_ended=0
-usage() { echo "usage: zombie-sweep.sh [--kill] [--min-ended-minutes N]" >&2; exit 2; }
+kill_mode=0; min_ended=0; caller=${ZOMBIE_SWEEP_CALLER:-}
+usage() { echo "usage: zombie-sweep.sh [--kill] [--min-ended-minutes N] [--caller NAME]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --kill) kill_mode=1 ;;
     --min-ended-minutes) [ $# -ge 2 ] || usage; min_ended=$2; shift ;;
     --min-ended-minutes=*) min_ended=${1#*=} ;;
+    --caller) [ $# -ge 2 ] || usage; caller=$2; shift ;;
+    --caller=*) caller=${1#*=} ;;
     -h|--help) awk 'NR > 1 && /^set -u$/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
     *) usage ;;
   esac
   shift
 done
 case "$min_ended" in ''|*[!0-9]*) usage;; esac
+case "$caller" in *[!A-Za-z0-9._-]*) usage;; esac
 CTX=${CONTEXT_ROOT:-$(python3 "$KITDIR/context-db/bin/kit_profile.py" context 2>/dev/null)}
 [ -n "$CTX" ] && [ -d "$CTX/sessions" ] || { echo "zombie-sweep: no sessions/ under '$CTX' (set CONTEXT_ROOT)" >&2; exit 2; }
 BATON_TMP="${TMPDIR:-/tmp}/ai-baton-$(id -u 2>/dev/null || echo 0)"
@@ -68,6 +73,15 @@ anc=" "; p=$$
 while [ -n "$p" ] && [ "$p" != 0 ] && [ "$p" != 1 ]; do
   anc="$anc$p "; p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
 done
+
+# Who ran this sweep, for the notice: --caller NAME (or ZOMBIE_SWEEP_CALLER) wins; else `heartbeat` when a
+# heartbeat.sh is in the ancestry (its scheduled tick, which passes no flag); else `manual`.
+if [ -z "$caller" ]; then
+  caller=manual
+  for p in $anc; do
+    case "$(ps -o args= -p "$p" 2>/dev/null)" in *heartbeat.sh*) caller=heartbeat; break;; esac
+  done
+fi
 
 comm_of() { ps -o comm= -p "$1" 2>/dev/null | tr -d ' '; }   # empty = no such process; comm only, never argv
 
@@ -114,7 +128,7 @@ ended_hm() {
 # O_NOCTTY by python3 (no `timeout` binary needed), so a stopped or hung terminal skips the notice at once and the
 # sweep never waits on it. Never fatal to a caller.
 notify_owner() {
-  local owner=$1 nms=$2 tty dev nm hm="" rest=$2 when msg grp tpg pg word=session
+  local owner=$1 nms=$2 tty dev nm hm="" rest=$2 when msg grp tpg pg word=session who
   tty=$(ps -o tty= -p "$owner" 2>/dev/null | tr -d ' ')
   case "$tty" in ''|'?'|'??'|'-') return 1;; /*) dev=$tty;; *) dev=/dev/$tty;; esac
   [ -w "$dev" ] || return 1
@@ -130,7 +144,12 @@ notify_owner() {
   nms=$(printf %s "$nms" | tr -cd '[:alnum:]._,-')   # a name is data: no control bytes reach the terminal
   case "$nms" in *,*) word=sessions;; esac
   if [ -n "$hm" ]; then when="did its handoff at ${hm}Z"; else when="did its handoff"; fi
-  msg=$(printf 'ai-baton: %s %s %s.\nThe daily sweep ends this process now (SIGTERM, exit code 143).\nNo work is lost. You can close this pane.\n' "$word" "$nms" "$when")
+  case "$caller" in
+    heartbeat) who="The daily sweep";;
+    manual) who="A sweep run by hand";;
+    *) who="The sweep run by $caller";;
+  esac
+  msg=$(printf 'ai-baton: %s %s %s.\n%s ends this process now (SIGTERM, exit code 143).\nNo work is lost. You can close this pane.\n' "$word" "$nms" "$when" "$who")
   python3 -c 'import os, sys
 fd = os.open(sys.argv[1], os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
 data = (sys.argv[2] + "\n").encode()
