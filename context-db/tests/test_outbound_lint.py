@@ -760,8 +760,11 @@ class LinearInTheText(unittest.TestCase):
     def test_dw1_a_quadratic_path_fails_the_relative_bound(self):
         """The relative bound of the size tests, against a baseline of about the same cost as the path it judges:
         a path that costs 12 times the baseline is over a bound of 3 times, one that costs the same is under."""
-        n = 1_600_000  # about 0.05 s: the constant of the bound is a small part of it
+        n = 1_000_000
         base = best_time(lambda: sum(1 for _ in range(n)), 2)
+        while base < 0.1:  # a baseline of 0.1 s or more: 12 times it is 1.2 s against a bound of 0.55 s, 2.2 times
+            n *= 2         # over, on any CPU, so the constant 0.25 s of the bound cannot flip the two cases
+            base = best_time(lambda: sum(1 for _ in range(n)), 2)
         self.assertGreater(best_time(lambda: sum(1 for _ in range(n * 12)), 1), relative_bound(base, 3))
         self.assertLess(best_time(lambda: sum(1 for _ in range(n)), 2), relative_bound(base, 3))
 
