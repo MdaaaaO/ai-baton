@@ -4,7 +4,7 @@ description: "Checklist for opening a PR: sizing gate, commit and push (sign-que
 metadata:
   version: "49"
   updated: "2026-12-05"
-  reviewed: "2026-11-04"
+  reviewed: "2026-12-05"
   facts: "slack.review-venue,slack.channel,slack.user,github.review_bot,github.owner_teams,tracker.kind,tracker.mcp_tools.edit,tracker.url_template"
 ---
 

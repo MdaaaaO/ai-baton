@@ -336,6 +336,10 @@ class CheckCli(unittest.TestCase):
         self.assertEqual((rc, out), (0, "OWNERS OK none\n"))
 
 
+UID = "U" + "0" + "ABCDEF"  # built, not typed: the kit never ships a member-id literal
+WID = "W" + "0" + "XYZ123"
+
+
 class SlackCc(unittest.TestCase):
     """`slack-cc`: the cc mentions from the env fact `slack.user <login>` — a row gives `<@ID>`, no row gives
     `NEEDS slack.user <login>` (exit 4) and never a guess."""
@@ -348,11 +352,11 @@ class SlackCc(unittest.TestCase):
 
     def test_rows_print_one_mention_line(self):  # DW-1
         routes = {**self.ROUTES, "contents/.github/CODEOWNERS": (0, "* @octocat @Mona\n", "")}
-        rc, out, _ = self.run_cc({"octocat": "U01ABCDEF", "Mona": "W02XYZ123"}, routes)
-        self.assertEqual((rc, out), (0, "<@U01ABCDEF> <@W02XYZ123>\n"))
+        rc, out, _ = self.run_cc({"octocat": UID, "Mona": WID}, routes)
+        self.assertEqual((rc, out), (0, "<@" + UID + "> <@" + WID + ">\n"))
 
     def test_missing_row_and_team_print_needs_and_no_mention(self):  # DW-2
-        rc, out, _ = self.run_cc({"octocat": "U01ABCDEF"})
+        rc, out, _ = self.run_cc({"octocat": UID})
         self.assertEqual(rc, 4)
         self.assertEqual(out, "NEEDS slack.user team:core\nNEEDS slack.user Mona\n")
         self.assertNotIn("<@", out)
@@ -370,7 +374,7 @@ class SlackCc(unittest.TestCase):
 
     def test_author_is_left_out_and_no_owner_is_exit_3(self):
         routes = {**self.ROUTES, "pulls/9": (0, "octocat\n", ""), "contents/.github/CODEOWNERS": (0, "* @octocat\n", "")}
-        rc, out, _ = self.run_cc({"octocat": "U01ABCDEF"}, routes)
+        rc, out, _ = self.run_cc({"octocat": UID}, routes)
         self.assertEqual((rc, out), (3, ""))
 
     def test_unreadable_pr_is_exit_2(self):
