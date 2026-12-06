@@ -61,7 +61,7 @@ was once an orchestrator and later acts as a worker in the same key still reads 
 false `resend`.
 
 Exit codes: 0 ok; 1 absent (`ack`: no such id); 2 bad usage, a refused line or an I/O error;
-`parse-verdict` also 3 (empty input; `held`: the id is held by another line), 4 (a second non-empty line), 5 (one line, not the verdict grammar), 6 (the verifier's own `NEEDS <system>.<kind> <name>` return: a missing fact, not noise). Stdlib only.
+`held` also 3 (conflict), 4 (other); `parse-verdict` also 3 (empty input), 4 (a second non-empty line), 5 (one line, not the verdict grammar), 6 (the verifier's own `NEEDS <system>.<kind> <name>` return: a missing fact, not noise). Stdlib only.
 """
 from __future__ import annotations
 import argparse
