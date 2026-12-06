@@ -19,8 +19,11 @@ Usage:
       Appends one validated record to <worker>'s outbox, or with --inbox to its inbox.
       An id names one line: a line whose id that box already holds with other content is refused, naming both lines.
       `note`, `reason` and `ran` hold 300 characters at most, checked by `format` and `send`; a longer one already in a
-      box is read as it stands, and a re-send of a record the box holds is never capped. A second send of an id that box already holds appends one copy, marked `resent`, with a fresh `at`; a further one
-      changes nothing. The copy sits after the read mark, so `drain` shows the line again.
+      box is read as it stands, and a re-send of a record the box holds is never capped. "The same line" is the parsed line (word, fields, values), so spacing, field order and quote style do not
+      make a conflict. A second send of an id that box already holds appends one copy, marked `resent`, with a fresh `at`;
+      a further one changes nothing. The copy sits after the read mark, so a worker's `drain` shows it again; the tick's
+      `inbox.py local` drops a copy whose original it already read (a line is read once), so for the orchestrator a
+      resend matters only while the original was not read.
   swarm_msg.py parse-verdict <line | ->
       Reads the verifier's one return line (`agents/verifier.md` § Return), `PASS|FAIL <ticket> <head> phase=read|merged|gates
       <ids> · <why>`, and prints it as JSON: `verdict`, `ticket`, `head`, `phase`, `ids`, `tail`. Exit 3: nothing on the
@@ -445,17 +448,35 @@ def taken_ids(key: str) -> set[str]:
     return {r.get("id", "") for _, _, recs in all_boxes(key) for r in recs}
 
 
+def canon(line: str):
+    """A line as the record it parses to (word, fields, values), so spacing, field order and quote style compare equal;
+    a text line (NEEDS, DECISION, Assumed:) or one that does not parse compares as its stripped text."""
+    try:
+        return {k: v for k, v in parse_line(line).items() if k != "line"}
+    except MsgError:
+        return str(line).strip()
+
+
+def holds(path: Path, rec: dict) -> bool:
+    """The box already holds this very line (by id and parsed line): sending it again is a resend."""
+    want = canon(rec["line"])
+    return any(r.get("id") == rec["id"] and canon(str(r.get("line") or "")) == want for r in read_records(path))
+
+
 def append(key: str, worker: str, which: str, rec: dict, to: str) -> str:
     """Append one record. `sent` for a new id; `resent` when that file already holds the id once (a copy with a fresh `at`
     and `resent` set); `no change` from the third send on."""
     path = box(key, worker, which)
     with locked(str(path)):
         held = [r for r in read_records(path) if r.get("id") == rec["id"]]
-        for r in held:
-            if r.get("line") != rec["line"]:
-                raise MsgError(f"id {rec['id']} already names {r.get('word')} line {r.get('line')!r} in {worker}/{which}, "
-                               f"so {rec['word']} line {rec['line']!r} cannot take it: give each line a fresh id "
-                               "(format without --id)")
+        want = canon(rec["line"])
+        same = [r for r in held if canon(str(r.get("line") or "")) == want]
+        if held and not same:   # an equal held line first: a legacy box with two lines on one id still resends its own
+            r = held[0]
+            raise MsgError(f"id {rec['id']} already names {r.get('word')} line {r.get('line')!r} in {worker}/{which}, "
+                           f"so {rec['word']} line {rec['line']!r} cannot take it: give each line a fresh id "
+                           "(format without --id)")
+        held = same
         if len(held) > 1:
             return "no change"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -522,7 +543,7 @@ def cmd_send(a) -> int:
     rec = parse_any(literal(a.line))
     which, to = ("in", lane_dir(a.worker)) if a.inbox else ("out", ORCHESTRATOR)
     path = box(a.key, lane_dir(a.worker), which)
-    if not any(r.get("id") == rec["id"] and r.get("line") == rec["line"] for r in read_records(path)):
+    if not holds(path, rec):
         check_caps(rec)   # a new line is capped; a re-send of a record the box holds never is
     result = append(a.key, lane_dir(a.worker), which, rec, to)
     note = f"no change: id {rec['id']} was sent twice already" if result == "no change" else result
@@ -592,6 +613,7 @@ def cmd_ack(a) -> int:
     acked = {(r.get("from"), r.get("re")) for _, _, recs in boxes for r in recs if r.get("word") == "ACK"}
     status = 0
     for target in a.ids:
+        target = target.removesuffix("!conflict")   # the ref `inbox.py local` prints for a conflict item: the bare id is acked
         found = next(((d, w, r) for d, w, recs in boxes for r in recs if r.get("id") == target and r.get("to") == me), None)
         if found is None:
             print(f"no line {target} sent to {me}", file=sys.stderr)

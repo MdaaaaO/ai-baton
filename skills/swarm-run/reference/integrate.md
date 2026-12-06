@@ -71,7 +71,7 @@ names only the gates still open. After the run, post the plan file back: `gh iss
 
 ## The return, read
 
-Pass the line to `swarm_msg.py parse-verdict` first: exit 0 = a verdict (JSON), 3 empty, 4 a second line, 5 off the grammar (none is a verdict: run the verifier again), 6 `NEEDS <system>.<kind> <name>` (resolve the fact, then re-run).
+Pass the line to `python3 $E/swarm_msg.py parse-verdict -` on stdin through a quoted heredoc (`<<'V'` … `V`), never as a shell argument: its notes carry backticks the shell would run. Exit 0 = a verdict (JSON), 3 empty, 4 a second line, 5 off the grammar (none is a verdict: run the verifier once more; if it fails again, read the return yourself and treat it as the verifier's `NEEDS`), 6 `NEEDS <system>.<kind> <name>` (resolve the fact, then re-run).
 
 | Return | Step |
 |---|---|

@@ -42,7 +42,7 @@ line, peer line, tracker comment, PR event, chat item where the machine has chat
 new. The sweep writes nothing: you act on each item and run its trailers, `MARK`, `SEEN` and `CLOSE-DRAFT`. `MARK`
 moves each read mark to the count the sweep read, so a line that arrived while it read stays unread; never run
 `swarm_msg.py drain` on those boxes at the tick, it marks to the length at that moment. A read-failed line is unknown,
-never quiet. A `STOP` or `HOLD` acts first. Status lines go through `swarm.py apply <key> "<line>"`; ack each id (`swarm_msg.py ack --as <your lane>`). `swarm_msg.py pending`:
+never quiet. A `STOP` or `HOLD` acts first. Status lines go through `swarm.py apply <key> "<line>"`; ack each id (`swarm_msg.py ack --as <your lane>`). An item `ref=<id>!conflict` is not applied as it stands: `swarm-inbox` § Steps says what to do. `swarm_msg.py pending`:
 re-send once with the same id; the next window makes the lane `unreachable` (step 5). Inside `swarm.reopen_minutes`
 a miss is a wait, never a loss.
 
@@ -135,8 +135,9 @@ For each `integrate` entry (a `READY` with no PR) or a peer's `PR` line, in this
 
 ## 8. Verify
 
-Read each verifier return with `swarm_msg.py parse-verdict` (`reference/integrate.md` § The return, read): exit 0 is a
-verdict; 3, 4 or 5 is no verdict, so re-run the verifier; 6 is its `NEEDS`, resolve the fact first. Each `READY` head before its merge → a fresh `verifier`, `PHASE: read` (`reference/integrate.md` has the line): `FAIL` → a
+Read each verifier return on stdin, never as a shell argument (its notes carry backticks the shell would run):
+`python3 $E/swarm_msg.py parse-verdict - <<'V'` … `V` (`reference/integrate.md` § The return, read): exit 0 is a
+verdict; 3, 4 or 5 is no verdict (one re-run, then read the return yourself as a `NEEDS`); 6 is its `NEEDS`, resolve the fact first. Each `READY` head before its merge → a fresh `verifier`, `PHASE: read` (`reference/integrate.md` has the line): `FAIL` → a
 re-brief; `PASS` opens step 7's gate for that head only, at the next tick. Each merged PR → a fresh `verifier`, `PHASE:
 merged`; it alone calls `swarm.py pass`. A `FAIL` → `swarm.py status <key> <t> blocked --reason "…"`, and the fix is a new
 assignment on a new branch. All passed → `ticket-close`, then `swarm.py status <key> <t> done`. Gate runs (`docs/swarm.md`

@@ -186,6 +186,12 @@ class Verdict(unittest.TestCase):
             self.assertEqual(run(Path("."), "parse-verdict", bad).returncode, 5, bad)
 
 
+    def test_a_verdict_with_backticks_on_stdin_keeps_its_notes(self):
+        v = "PASS 811 a1b2c3d phase=read DW-1 · re-ran `make ci` and `rm -rf x`"
+        r = run(Path("."), "parse-verdict", "-", stdin=v + "\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["tail"], "re-ran `make ci` and `rm -rf x`")
+
     def test_exit_3_5_and_6_each_have_a_named_case(self):
         P = Path(".")
         self.assertEqual(run(P, "parse-verdict", "").returncode, 3)
@@ -216,6 +222,30 @@ class Resends(BoxCase):
         self.assertEqual(len(self.box("worker-a", "in")), 2)
         self.assertEqual(run(self.root, "send", "--key", "e1", "--inbox", "worker-a",
                              line.replace("abc123", "abc124")).returncode, 2)  # a new 400-char line is still refused
+
+    def test_a_legacy_box_with_two_lines_on_one_id_resends_its_own_original(self):
+        c = f"CLAIMED 123 feat/x v=1 id=abc123 from=worker-a"
+        r = f"READY 123 {SHA} v=1 id=abc123 from=worker-a"
+        d = self.root / "state" / "swarm" / "e1" / "worker-a"
+        d.mkdir(parents=True)
+        recs = [{"word": w, "ticket": "123", "line": ln, "id": "abc123", "from": "worker-a", "to": "orchestrator",
+                 "at": "2020-01-01T00:00:00Z"} for w, ln in (("CLAIMED", c), ("READY", r))]
+        (d / "out.ndjson").write_text("".join(json.dumps(x) + "\n" for x in recs))
+        self.assertIn("resent", self.send("worker-a", c).stdout)
+        self.assertEqual(len(self.box("worker-a", "out")), 3)
+
+    def test_spacing_field_order_and_quote_style_are_the_same_line(self):
+        a = 'ASSIGN 123 brief.md lease=client v=1 id=abc123 from=orchestrator note="fix it"'
+        b = "ASSIGN   123 brief.md  v=1 id=abc123 from=orchestrator lease=client note='fix it'"
+        self.send("worker-a", a, "--inbox")
+        self.assertIn("resent", self.send("worker-a", b, "--inbox").stdout)
+
+    def test_ack_takes_the_conflict_ref_as_printed(self):
+        line = self.fmt("READY", "123", SHA, "--from", "worker-a", "--id", "abc123")
+        self.send("worker-a", line)
+        r = run(self.root, "ack", "--key", "e1", "--as", "orchestrator", "abc123!conflict")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("acked abc123", r.stdout)
 
     def test_the_same_id_with_another_head_is_refused_naming_both_lines(self):
         a = self.fmt("READY", "123", "aaaaaaa", "--from", "worker-a", "--id", "abc123")

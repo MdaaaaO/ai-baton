@@ -1658,8 +1658,11 @@ Usage:
       Appends one validated record to <worker>'s outbox, or with --inbox to its inbox.
       An id names one line: a line whose id that box already holds with other content is refused, naming both lines.
       `note`, `reason` and `ran` hold 300 characters at most, checked by `format` and `send`; a longer one already in a
-      box is read as it stands, and a re-send of a record the box holds is never capped. A second send of an id that box already holds appends one copy, marked `resent`, with a fresh `at`; a further one
-      changes nothing. The copy sits after the read mark, so `drain` shows the line again.
+      box is read as it stands, and a re-send of a record the box holds is never capped. "The same line" is the parsed line (word, fields, values), so spacing, field order and quote style do not
+      make a conflict. A second send of an id that box already holds appends one copy, marked `resent`, with a fresh `at`;
+      a further one changes nothing. The copy sits after the read mark, so a worker's `drain` shows it again; the tick's
+      `inbox.py local` drops a copy whose original it already read (a line is read once), so for the orchestrator a
+      resend matters only while the original was not read.
   swarm_msg.py parse-verdict <line | ->
       Reads the verifier's one return line (`agents/verifier.md` § Return), `PASS|FAIL <ticket> <head> phase=read|merged|gates
       <ids> · <why>`, and prints it as JSON: `verdict`, `ticket`, `head`, `phase`, `ids`, `tail`. Exit 3: nothing on the

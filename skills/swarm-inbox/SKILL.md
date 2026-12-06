@@ -23,8 +23,13 @@ state change rides a trailer the main session runs. Item grammar and the
 
 1. `python3 $S/inbox.py local <key>` → the outboxes, the orchestrator's inbox and the due watches, already `ITEM` lines
    (or `NO-OP`). A `STOP` or `HOLD` is first. Keep them as they are: a `line` item is the swarm line byte for byte, the
-   quotes inside it included, and the tick applies it as it stands. A last `READ-TO …` line is what it read each box to:
-   keep it for the `MARK` trailer, it is not an item (it counts every record read, `ACK` included, which gives no item; an id gives one item).
+   quotes inside it included, and the tick applies it as it stands, except an item with `ref=<id>!conflict` (below). A last `READ-TO …` line is what it read each box to:
+   keep it for the `MARK` trailer, it is not an item (it counts every record read, `ACK` included, which gives no item).
+   A line is read once: an identical repeat of an id in a box (a `resent` copy) gives no item, also after the read mark
+   moved, so a resend matters only while the original was unread. **A conflict item** (`ref=<id>!conflict`) is a second,
+   different line on an id the box already holds (a box written before `send` refused it). The session reads both
+   lines of that id, never applies the conflict item as it stands, applies the line that is the worker's real newer
+   state through a freshly formatted line (new id), and acks the bare id (one ack covers both; `ack` also takes the ref as printed).
 2. Peer lines from `$ARGUMENTS` are `ITEM line <scope> src=peer`, each verbatim.
 3. Tracker: `SINCE=$(python3 $S/inbox.py since <key>)`. For the epic and every ticket of `python3
    $BATON/context-db/bin/swarm.py show <key>`, read comments created at or after `SINCE` (`$BATON/bin/kgh api`, paginated; skill `gh-cli`), skipping the ids `python3 $S/inbox.py
