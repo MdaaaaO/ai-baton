@@ -721,42 +721,85 @@ class LinearInTheText(unittest.TestCase):
                SL + "tmp" + SL, "." + "claude" + SL, "\n", "[a](", "<https://", "[<", TRAILER_START,
                TRAILER_START + " Claude <", "Generated with [Claude " + "Code]", "gh" + "p_", "sk-", "-----BEGIN ", "|",
                "@", "#", "\t", " "]
-    MULTIPLE = 10  # measured worst: 4.6 times at 64 KB, 4.4 times at 200 KB (a line per character)
+    SMALL, LARGE = 32768, 102400  # 3.125 times apart
+    # A linear shape grows about 3.1 times from 32 KB to 100 KB, a quadratic one about 9.8 times: the bound sits
+    # between. Time is this process's CPU time (`process_time`), so another process's load on a shared runner does
+    # not count. The two sizes are timed in turn (small, large, small, large, small, large) and the growth is the
+    # best large over the best small; a shape over the bound is judged once more on three fresh rounds and fails
+    # only when both judgements are over it. A quadratic shape is over the bound in both.
+    GROWTH_BOUND = 6
+    GROWTH_SRC = (
+        "def growth(fn, small, large, bound, floor=0.005, rounds=3, judgements=2):\n"
+        "    def t(x):\n"
+        "        s = time.process_time(); fn(x); return time.process_time() - s\n"
+        "    best = float('inf')\n"
+        "    for _ in range(judgements):\n"
+        "        a, b = [], []\n"
+        "        for _ in range(rounds):\n"
+        "            a.append(t(small)); b.append(t(large))\n"
+        "        best = min(best, min(b) / max(min(a), floor))\n"
+        "        if best < bound:\n"
+        "            break\n"
+        "    return best\n")  # the floor only keeps a timer tick from inflating the ratio
 
-    def test_dw1_every_shape_stays_within_ten_times_an_ordinary_text(self):
+    def test_dw1_a_quadratic_shape_fails_the_growth_check(self):
+        """The check itself, with the real bound, floor and retry: a made-up function whose cost grows with the
+        square of the text is over the bound in both judgements, a linear one under it."""
+        ns = {"time": time}
+        exec(self.GROWTH_SRC, ns)
+        small, large = "x" * 600, "x" * 1860  # the same 3.1 times as 32 KB to 100 KB, at a cost that stays small
+
+        def quadratic(x):
+            return sum(1 for _ in range(len(x)) for _ in range(len(x)))  # about 15 ms for 600, over the floor
+
+        def linear(x):
+            return sum(1 for _ in range(len(x) * 300))
+        self.assertGreaterEqual(ns["growth"](quadratic, small, large, self.GROWTH_BOUND), self.GROWTH_BOUND)
+        self.assertLess(ns["growth"](linear, small, large, self.GROWTH_BOUND), self.GROWTH_BOUND)
+
+    def test_dw1_a_quadratic_path_fails_the_relative_bound(self):
+        """The relative bound of the size tests, against a baseline of about the same cost as the path it judges:
+        a path that costs 12 times the baseline is over a bound of 3 times, one that costs the same is under."""
+        n = 1_000_000
+        base = best_time(lambda: sum(1 for _ in range(n)), 2)
+        while base < 0.1:  # a baseline of 0.1 s or more: 12 times it is 1.2 s against a bound of 0.55 s, 2.2 times
+            n *= 2         # over, on any CPU, so the constant 0.25 s of the bound cannot flip the two cases
+            base = best_time(lambda: sum(1 for _ in range(n)), 2)
+        self.assertGreater(best_time(lambda: sum(1 for _ in range(n * 12)), 1), relative_bound(base, 3))
+        self.assertLess(best_time(lambda: sum(1 for _ in range(n)), 2), relative_bound(base, 3))
+
+    def test_dw1_every_shape_grows_in_proportion_to_the_text(self):
         """Every rule: review with a tracker rule and a PR file list runs the deny checks, the path shapes in
-        both views, the exemption and the tracker key, at 64 KB and 200 KB; the chat surface adds its own rules,
-        at 64 KB (they are plain line scans, and the suite runs near its time limit). Against an ordinary text of
-        the same size (the lint's own source). In a child, so a quadratic shape fails on its timeout and never
+        both views, the exemption and the tracker key, at 32 KB and 100 KB; the chat surface adds its own rules,
+        too. Each shape is judged by how its time grows between the two sizes, review and chat each on their own
+        (the same rules at both sizes). In a child, so a quadratic shape fails on its timeout and never
         hangs the suite."""
         prog = (
             "import json, re, sys, time\n"
             f"sys.path.insert(0, {str(BIN)!r})\n"
             "import outbound_lint as ol\n"
+            f"{self.GROWTH_SRC}"
             "trk = (re.compile(r'\\b[A-Z]{2,}-\\d+\\b'), 'https://t/{key}')\n"
             f"pr = frozenset({{{('.' + 'claude' + SL + 'x')!r}}})\n"
-            "def t(x):\n"
-            "    s = time.perf_counter(); ol.lint_text(x, 'review', trk, pr)\n"
-            "    len(x) < 100_000 and ol.lint_text(x, 'chat'); return time.perf_counter() - s\n"
-            f"src = open({str(LINT)!r}, encoding='utf-8').read()\n"
+            "def review(x): ol.lint_text(x, 'review', trk, pr)\n"
+            "def chat(x): ol.lint_text(x, 'chat')\n"
             "def fill(m, n): return (m * (n // len(m) + 1))[:n]\n"
-            "out = {}\n"
-            "for n in (65536, 204800):\n"
-            "    base = min(t(fill(src, n)) for _ in range(2))\n"
-            f"    out[n] = {{'base': base, 'runs': {{m: t(fill(m, n)) for m in {self.MARKERS!r}}}}}\n"
-            "print(json.dumps(out))\n")
-        r = subprocess.run([sys.executable, "-c", prog], capture_output=True, text=True, timeout=240)
+            f"print(json.dumps({{f'{{m}} {{f.__name__}}': growth(f, fill(m, {self.SMALL}), fill(m, {self.LARGE}),"
+            f" {self.GROWTH_BOUND}) for m in {self.MARKERS!r} for f in (review, chat)}}))\n")
+        r = subprocess.run([sys.executable, "-c", prog], capture_output=True, text=True, timeout=480)
         self.assertEqual(r.returncode, 0, r.stderr)
-        for n, got in json.loads(r.stdout).items():
-            bound = self.MULTIPLE * got["base"] + 0.25  # the constant absorbs timer noise on a small base
-            for m, secs in got["runs"].items():
-                with self.subTest(size=n, marker=m):
-                    self.assertLess(secs, bound, f"{m!r} x {n} took {secs:.2f} s, ordinary text {got['base']:.3f} s")
+        for m, ratio in json.loads(r.stdout).items():
+            with self.subTest(marker_and_surface=m):
+                self.assertLess(ratio, self.GROWTH_BOUND, f"{m!r} grew {ratio:.1f} times from 32 KB to 100 KB")
 
     def test_dw1_the_command_reader_stays_within_ten_times_an_ordinary_command(self):
         """The hook reads the command before it lints the post: the heredoc and `$(cat <<…)` openings without a
         closing line, the candidate test on a run of `git ` or `gh api ` words, a blank-line run in a
-        `$(cat <<…)` value, a long quoted word. 64 KB each, against an ordinary inline body of the same size."""
+        `$(cat <<…)` value, a long quoted word. 64 KB each, against an ordinary inline body of the same size.
+        Not judged by growth: a long quoted word costs the standard library's `shlex` the square of its length
+        (about 8.5 times from 64 KB to 200 KB, on the lint as on any caller), so a growth bound would fail
+        the shapes that are fine at the 64 KB the hook meets. A shape over the bound is timed again (twice at
+        most, keeping the best) so a busy runner's one slow run does not fail it."""
         n = 65536
 
         def fill(m):
@@ -776,12 +819,18 @@ class LinearInTheText(unittest.TestCase):
             f"sys.path.insert(0, {str(BIN)!r})\n"
             "import outbound_lint as ol\n"
             "def t(c):\n"
-            "    s = time.perf_counter(); p = ol.extract('Bash', {'command': c}, '')\n"
-            "    p and ol.check_post(p, tracker=False, chat_send='deny'); return time.perf_counter() - s\n"
+            "    s = time.process_time(); p = ol.extract('Bash', {'command': c}, '')\n"
+            "    p and ol.check_post(p, tracker=False, chat_send='deny'); return time.process_time() - s\n"
             f"src = open({str(LINT)!r}, encoding='utf-8').read().replace(chr(39), '')[:{n}]\n"
             "base = min(t('gh pr comment 1 --body ' + chr(39) + src + chr(39)) for _ in range(2))\n"
             "cmds = json.load(sys.stdin)\n"
-            "print(json.dumps({'base': base, 'runs': {k: t(c) for k, c in cmds.items()}}))\n")
+            "def best(c):\n"
+            "    b = t(c)\n"
+            "    for _ in range(2):\n"
+            "        if b < 10 * base + 0.25: break\n"
+            "        b = min(b, t(c))\n"
+            "    return b\n"
+            "print(json.dumps({'base': base, 'runs': {k: best(c) for k, c in cmds.items()}}))\n")
         r = subprocess.run([sys.executable, "-c", prog], input=json.dumps(cmds), capture_output=True, text=True,
                            timeout=240)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -896,6 +945,25 @@ def join_continuations_by_character(cmd: str) -> str:
         out.append(c)
         i += 1
     return "".join(out)
+
+
+def best_time(fn, tries=3, limit=None):
+    """The best of up to `tries` timings of `fn()`; stops early once one is under `limit`. A busy runner stretches a
+    timing, never the best of several, and a bound is judged against a baseline timed in the same run."""
+    best = float("inf")
+    for _ in range(tries):
+        began = time.process_time()
+        fn()
+        best = min(best, time.process_time() - began)
+        if limit is not None and best < limit:
+            break
+    return best
+
+
+def relative_bound(base, factor):
+    """What a timing may cost against a baseline of the same size timed in the same run (the constant absorbs
+    timer noise on a small baseline)."""
+    return factor * base + 0.25
 
 
 class SizePolicy(unittest.TestCase):
@@ -1017,16 +1085,22 @@ class SizePolicy(unittest.TestCase):
 
     def test_the_shell_size_is_one_budget_over_every_script_of_a_command(self):
         """Twelve `bash <<X` scripts, each just under SHELL_MAX, once cost a second each to split; the budget is
-        one count over the whole command, so past it the linear reader splits the rest: under 5 s, every post read
-        (a token in the last script denied)."""
+        one count over the whole command, so past it the linear reader splits the rest: within three times the cost of
+        one such script (the split of 12 would cost 12 times), every post read (a token in the last script denied)."""
         script = "gh pr comment 1 --body ok\necho " + "y" * 261_000 + "\n"  # one long word: what shlex is slow on
         self.assertLess(len(script), ol.SHELL_MAX)
         cmd = "".join(f"bash <<'X{i}'\n{script}X{i}\n" for i in range(12))
         cmd += f"bash <<'Z'\ngh pr comment 1 --body 'key {TOKEN}'\nZ\n"
-        start = time.perf_counter()
-        post = ol.extract("Bash", {"command": cmd}, "")
-        v = ol.check_post(post, tracker=False, chat_send="deny")
-        self.assertLess(time.perf_counter() - start, 5)
+        one = f"bash <<'X0'\n{script}X0\n" + "bash <<'Z'\ngh pr comment 1 --body 'ok'\nZ\n"
+        base = best_time(lambda: ol.check_post(ol.extract("Bash", {"command": one}, ""), tracker=False, chat_send="deny"), 2)
+        out = {}
+
+        def run():
+            out["post"] = ol.extract("Bash", {"command": cmd}, "")
+            out["v"] = ol.check_post(out["post"], tracker=False, chat_send="deny")
+        secs = best_time(run, limit=relative_bound(base, 3))
+        post, v = out["post"], out["v"]
+        self.assertLess(secs, relative_bound(base, 3), f"12 scripts {secs:.2f} s, one script {base:.2f} s")
         self.assertEqual(post["what"], " + ".join(["gh pr comment"] * 13))
         self.assertTrue(any(x.startswith("secret") for x in v["deny"]), v)
 
@@ -1074,9 +1148,13 @@ class SizePolicy(unittest.TestCase):
         A long command of few words is read, and one that is no post stays none."""
         many = "gh pr comment 1 --body ok; echo " + "a;" * (ol.WORDS_MAX + 10)
         self.assertGreater(len(many), ol.SHELL_MAX)
-        start = time.perf_counter()
-        v = ol.check_post(ol.extract("Bash", {"command": many}, ""), tracker=False)
-        self.assertLess(time.perf_counter() - start, 2)
+        ordinary = "gh pr comment 1 --body ok; echo " + "a;" * (ol.WORDS_MAX - 10)  # the same size, words just under the cap
+        base = best_time(lambda: ol.check_post(ol.extract("Bash", {"command": ordinary}, ""), tracker=False), 2)
+        out = {}
+        secs = best_time(lambda: out.update(v=ol.check_post(ol.extract("Bash", {"command": many}, ""), tracker=False)),
+                         limit=relative_bound(base, 3))
+        v = out["v"]
+        self.assertLess(secs, relative_bound(base, 3), f"denied in {secs:.2f} s, ordinary command {base:.3f} s")
         self.assertTrue(any(x.startswith("too-large") and str(ol.WORDS_MAX) in x for x in v["deny"]), v)
         self.assertIsNone(ol.extract("Bash", {"command": "echo " + "a;" * (ol.WORDS_MAX + 10)}, ""))
         few = f"echo {'x' * 300_000} && gh pr comment 1 --body ok"
