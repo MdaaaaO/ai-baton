@@ -218,15 +218,12 @@ def _post_candidate(data: dict) -> bool:
     return isinstance(cmd, str) and bool(re.search(_POST_RE, cmd.replace("\\\n", "")))
 
 
-_GH_API_AT = r"(?<![\w.-])gh\s+api\b"
-_GH_PR_AT = r"(?<![\w.-])gh\s+(?:pr|issue)\s"
-_GIT_AT = r"(?<![\w.-])git\b"
-_POST_RE = (r"(?<![\w.-])gh\s+(?!\s)(?:api\b(?:(?!" + _GH_API_AT + r")[^\n])*?"
-            r"(?:\s-[fFX]|\s--(?:field|raw-field|input|method)\b|\bgraphql\b)"
-            r"|(?:pr|issue)\s+(?!\s)(?:(?:(?!" + _GH_PR_AT + r")[^\n;&|])*\s)?"
-            r"(?:create|comment|edit|review|merge|close|reopen)\b"
-            r"|release\s+(?:create|edit)\b)"
-            r"|" + _GIT_AT + r"(?:(?!" + _GIT_AT + r")[^\n])*?\bcommit\b")
+# outbound_lint's `POST_CANDIDATE_RE` written out: its pieces (`_GH_API_AT`, `_GH_PR_AT`, `_GIT_AT`) have their one
+# home there, and importing it here would load the lint on every call (a test holds the two strings equal).
+_POST_RE = (r"(?<![\w.-])gh\s+(?!\s)(?:api\b(?:(?!(?<![\w.-])gh\s+api\b)[^\n])*?(?:\s-[fFX]|\s--(?:field|"
+            r"raw-field|input|method)\b|\bgraphql\b)|(?:pr|issue)\s+(?!\s)(?:(?:(?!(?<![\w.-])gh\s+(?:pr|"
+            r"issue)\s)[^\n;&|])*\s)?(?:create|comment|edit|review|merge|close|reopen)\b|release\s+(?:create|"
+            r"edit)\b)|(?<![\w.-])git\b(?:(?!(?<![\w.-])git\b)[^\n])*?\bcommit\b")
 _MCP_WRITE = (r"(?:^|_)(?:create|add|update|submit|send|post|reply|push|merge|schedule|comment|edit|"
               r"write|draft|review)(?:_|$)")
 
