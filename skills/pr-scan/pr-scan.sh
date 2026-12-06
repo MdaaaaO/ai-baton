@@ -156,10 +156,10 @@ mark_run(){
   if [ -n "$drows" ]; then
     # the ledger-append runs inside this lock (with_lock: flock, else the lock dir), so the check and the write are one step
     mark_dead_locked(){
-      local fresh ledj
+      local fresh
       # an unparseable ledger fails the mark (the sweep reads the same failure as exit 4): never "no runner_dead yet"
-      ledj=$(jq -sc . "$LEDGER" 2>/dev/null) || { echo "pr-scan --mark-only: $LEDGER is not valid JSONL — not writing runner_dead" >&2; return 5; }
-      fresh=$(jq -c --argjson led "$ledj" '. as $r | select(
+      jq -s . "$LEDGER" >/dev/null 2>&1 || { echo "pr-scan --mark-only: $LEDGER is not valid JSONL — not writing runner_dead" >&2; return 5; }
+      fresh=$(jq -c --slurpfile led "$LEDGER" '. as $r | select(
           [$led[] | select(.repo == $r.repo and .pr == $r.pr and .head == $r.head) | .status] as $st
           | ($st | to_entries | map(select(.value | IN("surfaced","announced","handed","runner_dead") | not)) | (last.key // -1)) as $last
           | $st[($last + 1):] | any(. == "runner_dead") | not)' <<<"$drows") || return 5

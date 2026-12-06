@@ -232,6 +232,16 @@ class DeadRunner(ScanHarness, unittest.TestCase):
             self.assertEqual(m.returncode, 0, m.stdout + m.stderr)
         self.assertEqual(self.count("runner_dead"), 1)
 
+    def test_a_ledger_past_128_kib_still_writes_the_report(self):
+        env, dirs = self.two_sweeps()
+        led = self.state_dir / "ledger.jsonl"
+        pad = "".join(json.dumps({"repo": REPO, "pr": 900 + i % 50, "head": "f" * 40, "status": "reviewed", "ts": "2026-01-01T00:00:00Z", "note": "x" * 40}) + "\n" for i in range(1500))
+        led.write_text(led.read_text() + pad)
+        self.assertGreater(led.stat().st_size, 128 * 1024)
+        m = self.mark(env, dirs[0])
+        self.assertEqual(m.returncode, 0, m.stdout + m.stderr)
+        self.assertEqual(self.count("runner_dead"), 1)
+
     def test_an_unparseable_ledger_fails_the_mark_and_writes_no_report(self):
         env, dirs = self.two_sweeps()
         led = self.state_dir / "ledger.jsonl"
