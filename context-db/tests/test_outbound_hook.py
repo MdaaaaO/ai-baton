@@ -195,6 +195,17 @@ class Hook(unittest.TestCase):
         self.assertEqual(len(lines), 1, lines)
         self.assertIn("not checked", lines[0])
 
+    def test_a_text_past_the_size_limit_is_denied_on_a_token_and_names_the_checks_it_skipped(self):  # #930
+        body = self.t / "big.md"
+        line = "an ordinary line of prose\n"
+        body.write_text(line * (ol.LINT_MAX // len(line) + 1) + f"the key is {TOKEN}\n", encoding="utf-8")
+        reason = self.denied(bash(f"gh pr comment 5 -F {body}"))
+        self.assertIn("GitHub token", reason)
+        self.assertIn("skipped in the body: local-path", reason)  # the warning rides along with the deny
+        self.assertNotIn(TOKEN, reason)
+        body.write_text(line * (ol.LINT_MAX // len(line) + 1), encoding="utf-8")
+        self.assertIn("skipped in the body: local-path", self.passes(bash(f"gh pr comment 5 -F {body}")))
+
     def test_a_missing_or_broken_env_store_still_denies_a_token(self):
         self.assertFalse(self.env_dir.exists())
         self.denied(bash(f'gh pr comment 5 --body "{TOKEN}"'))

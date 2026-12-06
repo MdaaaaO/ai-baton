@@ -8,6 +8,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import random
+import re
 import shutil
 import subprocess
 import sys
@@ -683,35 +685,6 @@ class RenderedSpellings(unittest.TestCase):
         # a path the typed line already shows is reported once, not again for its rendered twin
         self.assertEqual(self.verdicts(f"see *{ctx}x*"), [("block", ctx)])
 
-    def test_every_render_step_is_linear(self):
-        """The rendered view and the path shapes run on every hook call: no step may backtrack over a run of its own
-        markers, and no path shape over a run the view hands it (`a-%2F` becomes `a-/`). Each
-        marker and alternation, repeated to 200 KB on one line, lints within a bound tied to an ordinary 200 KB text
-        (a quadratic step takes minutes there). Run in a child so a regression fails on its timeout, never hangs."""
-        markers = ["*", "_", "~", "\\", "&", "&#", "&#x", "&a", "<", "<a", "<a ", "<!--", "-->", "%", "%2", "`",
-                   "_*~", "*_", "\\*", "~/", "*.", "_.", "~.", "&#46", "<b>", "\u200b", "`*", "\\&", "<!--*",
-                   # what feeds the path shapes, the home shape's segment run above all
-                   "a/", "a-%2F", "](a%2F", "a-&#47;", "a&sol;", "a\\/", "</b>", "</", "a*/", "-/", "a_/", "a~/",
-                   "_a_/", "```\n", "    ```\n", "&#8203;"]
-        prog = (
-            "import json, sys, time\n"
-            f"sys.path.insert(0, {str(BIN)!r})\n"
-            "import outbound_lint as ol\n"
-            "n = 200_000\n"
-            "def t(x):\n"
-            "    s = time.perf_counter(); ol.lint_text(x, 'review'); return time.perf_counter() - s\n"
-            f"src = open({str(LINT)!r}, encoding='utf-8').read()\n"
-            "base = min(t((src * (n // len(src) + 1))[:n]) for _ in range(2))\n"
-            f"out = {{m: t((m * (n // len(m) + 1))[:n]) for m in {markers!r}}}\n"
-            "print(json.dumps({'base': base, 'runs': out}))\n")
-        r = subprocess.run([sys.executable, "-c", prog], capture_output=True, text=True, timeout=180)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        got = json.loads(r.stdout)
-        bound = 10 * got["base"] + 0.5
-        for m, secs in got["runs"].items():
-            with self.subTest(marker=m):
-                self.assertLess(secs, bound, f"{m!r} x 200 KB took {secs:.2f} s, ordinary text {got['base']:.3f} s")
-
     def test_every_caller_reads_the_spellings(self):
         for what, text in SPELLINGS.items():
             with self.subTest(what=what):
@@ -719,6 +692,269 @@ class RenderedSpellings(unittest.TestCase):
                 self.assertEqual([c for c, _ in self.verdicts(text, "comment")], ["warn"])  # warn off review
                 post = ol.extract("Bash", {"command": f"gh pr comment 1 --body 'see {text}'"}, "")
                 self.assertTrue(ol.check_post(post, tracker=False)["warn"])  # the hook: a warning, as before
+
+
+TRAILER_START = "Co-" + "Authored-By:"
+TOKEN = "gh" + "p_" + "Ab3" * 12  # the GitHub token shape, assembled
+TRAILER = TRAILER_START + " Claude <noreply@" + "anthropic.com>"
+
+
+class LinearInTheText(unittest.TestCase):
+    """#930: the pre-tool hook lints every outgoing text inside a 10 s limit and fails open, so no check may cost
+    more than a bounded multiple of an ordinary text of the same size, however the text is built."""
+
+    # Each run, repeated to the size on one line (a line break is a marker too). The first block is #899's (the render
+    # steps and what feeds the path shapes); then the shapes #930 found quadratic: a home dir between web URLs, a
+    # `[` or `<https://` run (the tracker rule's link strip), runs of attribution openings, a line per character.
+    MARKERS = ["*", "_", "~", "\\", "&", "&#", "&#x", "&a", "<", "<a", "<a ", "<!--", "-->", "%", "%2", "`",
+               "_*~", "*_", "\\*", "~/", "*.", "_.", "~.", "&#46", "<b>", "​", "`*", "\\&", "<!--*",
+               "a/", "a-%2F", "](a%2F", "a-&#47;", "a&sol;", "a\\/", "</b>", "</", "a*/", "-/", "a_/", "a~/",
+               "_a_/", "```\n", "    ```\n", "&#8203;",
+               "/", "[", "(", "``", "https://", "https://" + "/" * 40, "https://x " + SL + "home" + SL + "u" + SL + " ",
+               SL + "tmp" + SL, "." + "claude" + SL, "\n", "[a](", "<https://", "[<", TRAILER_START,
+               TRAILER_START + " Claude <", "Generated with [Claude " + "Code]", "gh" + "p_", "sk-", "-----BEGIN ", "|",
+               "@", "#", "\t", " "]
+    MULTIPLE = 10  # measured worst: 4.6 times at 64 KB, 4.4 times at 200 KB (a line per character)
+
+    def test_dw1_every_shape_stays_within_ten_times_an_ordinary_text(self):
+        """Every rule: review with a tracker rule and a PR file list runs the deny checks, the path shapes in
+        both views, the exemption and the tracker key, at 64 KB and 200 KB; the chat surface adds its own rules,
+        at 64 KB (they are plain line scans, and the suite runs near its time limit). Against an ordinary text of
+        the same size (the lint's own source). In a child, so a quadratic shape fails on its timeout and never
+        hangs the suite."""
+        prog = (
+            "import json, re, sys, time\n"
+            f"sys.path.insert(0, {str(BIN)!r})\n"
+            "import outbound_lint as ol\n"
+            "trk = (re.compile(r'\\b[A-Z]{2,}-\\d+\\b'), 'https://t/{key}')\n"
+            f"pr = frozenset({{{('.' + 'claude' + SL + 'x')!r}}})\n"
+            "def t(x):\n"
+            "    s = time.perf_counter(); ol.lint_text(x, 'review', trk, pr)\n"
+            "    len(x) < 100_000 and ol.lint_text(x, 'chat'); return time.perf_counter() - s\n"
+            f"src = open({str(LINT)!r}, encoding='utf-8').read()\n"
+            "def fill(m, n): return (m * (n // len(m) + 1))[:n]\n"
+            "out = {}\n"
+            "for n in (65536, 204800):\n"
+            "    base = min(t(fill(src, n)) for _ in range(2))\n"
+            f"    out[n] = {{'base': base, 'runs': {{m: t(fill(m, n)) for m in {self.MARKERS!r}}}}}\n"
+            "print(json.dumps(out))\n")
+        r = subprocess.run([sys.executable, "-c", prog], capture_output=True, text=True, timeout=240)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for n, got in json.loads(r.stdout).items():
+            bound = self.MULTIPLE * got["base"] + 0.25  # the constant absorbs timer noise on a small base
+            for m, secs in got["runs"].items():
+                with self.subTest(size=n, marker=m):
+                    self.assertLess(secs, bound, f"{m!r} x {n} took {secs:.2f} s, ordinary text {got['base']:.3f} s")
+
+    def test_dw1_the_command_reader_stays_within_ten_times_an_ordinary_command(self):
+        """The hook reads the command before it lints the post: the heredoc and `$(cat <<…)` openings without a
+        closing line, the candidate test on a run of `git ` or `gh api ` words, a blank-line run in a
+        `$(cat <<…)` value, a long quoted word. 64 KB each, against an ordinary inline body of the same size."""
+        n = 65536
+
+        def fill(m):
+            return (m * (n // len(m) + 1))[:n]
+        cmds = {
+            "heredoc openings": "gh pr comment 1 --body x\n" + fill("x <<A\n"),
+            "distinct heredoc openings": "gh pr comment 1 --body x\n" + "".join(f"x <<A{i}\n" for i in range(n // 9)),
+            "cat substitutions": 'gh pr comment 1 --body "' + fill("$(cat <<A\n") + '"',
+            "git words in a backtick word": "gh pr comment 1 --body \"`x` " + fill("git ") + '"',
+            "gh api words": "echo '" + fill("gh api ") + "'; gh pr comment 1 --body x",
+            "gh pr words": "echo '" + fill("gh pr x ") + "'; gh pr comment 1 --body x",
+            "a blank-line run in a value": "gh pr comment 1 --body \"$(cat <<A\nx" + "\n" * n + 'y)"',
+            "continuations": "gh pr comment 1 --body x " + fill("\\\n"),
+        }
+        prog = (
+            "import json, sys, time\n"
+            f"sys.path.insert(0, {str(BIN)!r})\n"
+            "import outbound_lint as ol\n"
+            "def t(c):\n"
+            "    s = time.perf_counter(); p = ol.extract('Bash', {'command': c}, '')\n"
+            "    p and ol.check_post(p, tracker=False, chat_send='deny'); return time.perf_counter() - s\n"
+            f"src = open({str(LINT)!r}, encoding='utf-8').read().replace(chr(39), '')[:{n}]\n"
+            "base = min(t('gh pr comment 1 --body ' + chr(39) + src + chr(39)) for _ in range(2))\n"
+            "cmds = json.load(sys.stdin)\n"
+            "print(json.dumps({'base': base, 'runs': {k: t(c) for k, c in cmds.items()}}))\n")
+        r = subprocess.run([sys.executable, "-c", prog], input=json.dumps(cmds), capture_output=True, text=True,
+                           timeout=240)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        for k, secs in got["runs"].items():
+            with self.subTest(command=k):
+                self.assertLess(secs, 10 * got["base"] + 0.25, f"{k} took {secs:.2f} s, ordinary {got['base']:.3f} s")
+
+    def test_the_linear_readers_give_the_answers_of_the_patterns_they_replace(self):
+        """Each reader that replaced a pattern scan answers as the pattern does, on random texts made of the
+        pieces the pattern reads (a fixed seed, so a failure repeats)."""
+        rnd = random.Random(930)
+
+        def gen(parts, k=40):
+            return "".join(rnd.choice(parts) for _ in range(rnd.randint(0, k)))
+        attr = [TRAILER_START, TRAILER_START.lower(), " Claude", "Claude", " Opus 4.5", " Code", "-4", " ", "\t", "<",
+                ">", "x", "noreply@" + "anthropic.com", "<noreply@" + "anthropic.com>", "Generated with [Claude " + "Code]",
+                ":", "\r", "\v", "\n"]
+        link = ["[", "]", "(", ")", "<", ">", "https://", "http://", "a", " ", "x]", "](", "<https://", "\t"]
+        cand = ["gh", " ", "  ", "\n", "api", "pr", "issue", "release", "create", "comment", "edit", "-f", " -f",
+                " --field", "graphql", "git", "commit", ";", "&", "|", "x", ".", "-", "review", "\t", "--input"]
+        shell = ["'", '"', "\\", "\n", "\\\n", "a", " ", "$", "`"]
+        here = ["<<", "<<-", "'", '"', "EOF", "EO", "E", "A", "\n", " ", "\t", "x", "$(cat ", ")", "cat > f ", "$(",
+                "<<'EOF'", "EOFX"]
+        unheredoc = re.compile(r"\s*\$\(\s*cat\s*<<-?\s*['\"]?(\w+)['\"]?\n(.*?)\n\s*\1\s*\n?\s*\)\s*$", re.S)
+        with unittest.mock.patch.object(ol, "_ATTR_DIRECT", 0):  # the windowed reading on every line
+            for _ in range(3000):
+                x = gen(attr)
+                line = x.replace("\n", "")
+                self.assertEqual(ol._attribution(line), [m.group(0) for m in ol.ATTRIBUTION_RE.finditer(line)], x)
+                lines = x.splitlines() or [""]
+                want: dict = {}
+                for n, ln in enumerate(lines, 1):
+                    want.setdefault(n, []).extend(("secret", what) for rx, what in ol.SECRET_RES if rx.search(ln))
+                    want.setdefault(n, []).extend(("attribution", m.group(0)) for m in ol.ATTRIBUTION_RE.finditer(ln))
+                self.assertEqual(ol._deny_hits(x, lines), {n: v for n, v in want.items() if v}, x)
+        for _ in range(3000):
+            x = gen(link)
+            self.assertEqual(ol._strip_links(x), ol.LINK_RE.sub("", x), x)
+            x = gen(cand)
+            self.assertEqual(ol.post_candidate(x), bool(ol.POST_CANDIDATE_RE.search(x)), x)
+            x = gen(shell)
+            self.assertEqual(ol.join_continuations(x), join_continuations_by_character(x), x)
+            x = gen(here)
+            self.assertEqual([(m.start(), m.end(), m.group(1), m.group(2), m.group(3), m.group(4)) for m in ol._heredocs(x)],
+                             [(m.start(), m.end(), m.group(1), m.group(2), m.group(3), m.group(4))
+                              for m in ol.HEREDOC_RE.finditer(x)], x)
+            f = lambda m: f"<{m.group(1)}|{m.group(2)}|{m.group(3)}>"  # noqa: E731
+            self.assertEqual(ol._cut_substs(x, f), ol.SUBST_RE.sub(f, x), x)
+            m = unheredoc.match(x)
+            self.assertEqual(ol._unheredoc(x), m.group(2) if m else x, x)
+
+    def test_the_attribution_reading_was_worked_out_on_this_pattern(self):
+        """`_attribution` reads the shape of commit_style.py's pattern (where each alternative opens and ends): a
+        change there must come back to it, and this test says so."""
+        self.assertEqual(ol.ATTRIBUTION_RE.pattern,
+                         r"Generated with \[Claude Code\]"
+                         r"|Co-Authored-By:\s*Claude(?:\s+(?:Code|Opus|Sonnet|Haiku|Fable)(?:[\s-]?\d+(?:\.\d+)*)?)?\s*<[^>\n]*>"
+                         r"|Co-Authored-By:[^\n<]*<noreply@anthropic\.com>")
+        self.assertEqual(ol.ATTRIBUTION_RE.flags & re.I, re.I)
+
+
+def join_continuations_by_character(cmd: str) -> str:
+    """origin/main's `join_continuations`, one character at a time: the reference the chunked one is held to."""
+    out, i, n, sq, dq = [], 0, len(cmd), False, False
+    while i < n:
+        c = cmd[i]
+        if sq:
+            out.append(c)
+            sq = c != "'"
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            if cmd[i + 1] == "\n":
+                i += 2
+                continue
+            out.append(cmd[i:i + 2])
+            i += 2
+            continue
+        if c == "'" and not dq:
+            sq = True
+        elif c == '"':
+            dq = not dq
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+class SizePolicy(unittest.TestCase):
+    """#930, the owner's decision of 2026-12-05: past `LINT_MAX` the secret and attribution checks still read all of
+    the text and the result names the checks it skipped; nothing a GitHub body can hold is ever skipped."""
+
+    def big(self, *inserts: str) -> str:
+        filler = "an ordinary line of prose here\n"
+        n = ol.LINT_MAX // len(filler) + 10
+        lines = [filler.rstrip("\n")] * n
+        for i, x in enumerate(inserts):
+            lines[(i + 1) * n // (len(inserts) + 1)] = x
+        return "\n".join(lines) + "\n"
+
+    def test_dw2_past_the_size_the_deny_checks_read_all_of_it_and_the_result_names_what_it_skipped(self):
+        home = SL + "home" + SL + "someone" + SL + "x"
+        text = self.big(f"see {home}", TRAILER, f"key {TOKEN}") + f"the last line holds {TOKEN}"
+        self.assertGreater(len(text), ol.LINT_MAX)
+        n_last = len(text.splitlines())
+        hits = ol.lint_text(text, "comment")
+        rules = [(h["rule"], h["cls"]) for h in hits]
+        self.assertIn(("attribution", "block"), rules)
+        self.assertEqual([h["line"] for h in hits if h["rule"] == "secret"][-1], n_last)  # the very end is read
+        self.assertNotIn("local-path", [r for r, _ in rules])
+        skipped = [h for h in hits if h["rule"] == "skipped"]
+        self.assertEqual(len(skipped), 1)
+        self.assertEqual((skipped[0]["cls"], skipped[0]["line"]), ("warn", 0))
+        self.assertIn("local-path", skipped[0]["match"])
+        self.assertIn(str(ol.LINT_MAX), skipped[0]["match"])
+        self.assertNotIn(TOKEN, json.dumps(hits))
+        # the names follow the rules that would have run: the tracker key with a tracker, the chat rules on chat
+        trk = (re.compile(r"KEY-\d+"), "")
+        self.assertIn("tracker-key", [h for h in ol.lint_text(text, "comment", trk) if h["rule"] == "skipped"][0]["match"])
+        self.assertIn("chat-mention", [h for h in ol.lint_text(text, "chat") if h["rule"] == "skipped"][0]["match"])
+        # on review and reply a local path blocks, so a skipped path check blocks there too
+        self.assertEqual([h["cls"] for h in ol.lint_text(text, "review") if h["rule"] == "skipped"], ["block"])
+        # the hook's verdict: denied for the token and the trailer, the skipped checks named as a warning
+        verdict = ol.check_post({"surface": "comment", "what": "gh pr comment", "texts": [("body", text)],
+                                 "chat": None, "footer": False}, tracker=False)
+        self.assertTrue(any(d.startswith("secret") for d in verdict["deny"]))
+        self.assertTrue(any(d.startswith("attribution") for d in verdict["deny"]))
+        self.assertTrue(any(w.startswith("skipped in the body: local-path") for w in verdict["warn"]), verdict["warn"])
+        r = run_lint(text, "--surface", "comment")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("warn skipped line 0: local-path", r.stdout)
+
+    def test_nothing_a_github_body_holds_is_skipped(self):
+        self.assertGreaterEqual(ol.LINT_MAX, 125_000)  # release notes, the largest body GitHub takes
+        self.assertEqual(ol.SHELL_MAX, ol.LINT_MAX)
+        home = SL + "home" + SL + "someone" + SL + "x"
+        text = ("x" * 99 + "\n") * (ol.LINT_MAX // 100 - 1) + f"see {home}"
+        self.assertLessEqual(len(text), ol.LINT_MAX)
+        self.assertEqual([h["rule"] for h in ol.lint_text(text, "comment")], ["local-path"])
+
+    def test_dw2_a_command_past_the_shell_size_is_read_whole(self):
+        body = self.big(f"key {TOKEN}").replace("'", "")
+        cmd = f"gh pr comment 1 --body '{body}'"
+        post = ol.extract("Bash", {"command": cmd}, "")
+        self.assertEqual([t for _, t in post["texts"]], [cmd])
+        self.assertIn("read whole", post["texts"][0][0])
+        verdict = ol.check_post(post, tracker=False)
+        self.assertTrue(any(d.startswith("secret") for d in verdict["deny"]))
+        self.assertTrue(any("skipped" in w for w in verdict["warn"]))
+        self.assertIsNone(ol.extract("Bash", {"command": f"echo '{body}'"}, ""))  # no post candidate: still no post
+
+    def test_dw2_a_body_file_past_the_old_one_mib_bound_is_read(self):
+        tmp = Path(tempfile.mkdtemp(prefix="kit-size-test."))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        f = tmp / "body.md"
+        f.write_text(("prose " * 20 + "\n") * (3 * (1 << 20) // 121) + TOKEN + "\n", encoding="utf-8")
+        verdict = ol.check_post(ol.extract("Bash", {"command": f"gh pr comment 1 --body-file {f}"}, str(tmp)),
+                                tracker=False)
+        self.assertTrue(any(d.startswith("secret") for d in verdict["deny"]), verdict)
+        self.assertEqual(verdict["unchecked"], [])
+
+
+class FencedTextOneReader(unittest.TestCase):
+    """#930: the retro's and the self-assessment's `path_hit` read a fenced block the way `lint_text` does."""
+
+    def test_dw3_path_hit_and_lint_text_agree_on_a_path_inside_a_fenced_block(self):
+        spelled = "&#46;" + "claude" + SL + "x"  # an entity: a fenced block shows it as typed, so no path
+        plain = "." + "claude" + SL + "x"  # a path typed as it is: one inside a fence too
+        cases = {
+            f"```\nsee {spelled}\n```": False,
+            f"~~~\nsee {spelled}\n~~~": False,
+            f"```\nsee {plain}\n```": True,
+            f"see {spelled}": True,
+            f"```\nx\n```\nsee {spelled}": True,  # after the fence closes the line renders again
+            f"    ```\nsee {spelled}": True,  # four spaces of indent open no fence
+        }
+        for text, want in cases.items():
+            with self.subTest(text=text):
+                lint = any(h["rule"] == "local-path" for h in ol.lint_text(text, "comment"))
+                self.assertEqual((bool(ol.path_hit(text)), lint), (want, want))
 
 
 if __name__ == "__main__":
