@@ -182,14 +182,51 @@ class PreviewShowsWhatPosts(unittest.TestCase):
     def controls(text):
         return sum(1 for ch in text if ch != "\n" and (ord(ch) < 32 or ord(ch) == 127))
 
+    @staticmethod
+    def blocks(out):
+        """The per-comment blocks of a preview's stdout (the part before `-- body --`): a block starts at a `!! path shown`
+        note or at a `  - ` anchor line (two spaces: a typed line is always indented six, so it cannot fake a start)."""
+        found, prev_path_note = [], False
+        for line in out.split("-- body --")[0].splitlines(keepends=True)[2:]:  # past the `==` and `event:` lines
+            if line.startswith("!! path shown"):
+                found.append(line)
+                prev_path_note = True
+            elif line.startswith("  - ") and not prev_path_note:
+                found.append(line)
+            elif line.startswith("  - "):
+                found[-1] += line
+                prev_path_note = False
+            else:
+                found[-1] += line
+                prev_path_note = False
+        return found
+
+    @staticmethod
+    def digest_of(out):
+        return next(l.split()[-1] for l in out.splitlines() if l.startswith("digest:"))
+
+    # The three TEXTS tests read the same previews: one request carries every text as an inline comment (blocks are told
+    # apart by `blocks`), one run per text carries it as the review body. Run once per process, shared by the tests.
+    _text_runs = {}
+
+    def text_runs(self):
+        if not self._text_runs:
+            comments = [{"path": "k.py", "line": 4, "body": t} for t in self.TEXTS]
+            req = self.tmp / "req.json"
+            req.write_text(json.dumps({"event": "COMMENT", "body": "", "comments": comments}))
+            r = subprocess.run(["bash", str(SUBMIT), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD,
+                                "--request", str(req)], env=self.env(FILES2), capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self._text_runs["comment"] = r.stdout
+            self._text_runs["body"] = [self.previews(t, "body") for t in self.TEXTS]
+        return self._text_runs["comment"], self._text_runs["body"]
+
     def test_no_two_distinct_texts_give_the_same_preview(self):
-        for where in ("comment", "body"):
-            seen = {}
-            for text in self.TEXTS:
-                out = self.previews(text, where)
-                self.assertNotIn(out, seen, f"{text!r} and {seen.get(out)!r} share a preview ({where})")
-                seen[out] = text
-            self.assertEqual(len(seen), len(self.TEXTS))
+        comment_out, body_outs = self.text_runs()
+        blocks = self.blocks(comment_out)
+        self.assertEqual(len(blocks), len(self.TEXTS), "a text faked or hid an anchor line")
+        self.assertEqual(len(set(blocks)), len(self.TEXTS), "two texts share a comment preview")
+        self.assertEqual(len(set(body_outs)), len(self.TEXTS), "two texts share a body preview")
 
     def request_preview(self, path, comment, body="", files=None):
         """Preview one request (typed path, comment, review body) and return (stdout, the payload the stub gh would receive)."""
@@ -199,8 +236,7 @@ class PreviewShowsWhatPosts(unittest.TestCase):
         r = subprocess.run(["bash", str(SUBMIT), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD,
                             "--request", str(req)], env=self.env(files), capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        digest = next(l.split()[-1] for l in r.stdout.splitlines() if l.startswith("digest:"))
-        return r.stdout, digest  # the digest is over the posted bytes: equal digests = identical payloads
+        return r.stdout, self.digest_of(r.stdout)  # the digest is over the posted bytes: equal digests = identical payloads
 
     def test_the_verifiers_pair_gives_two_previews(self):
         a, _ = self.request_preview("a\tb.py", "x\\u0007")  # path with a real TAB, comment: typed backslash-u0007
@@ -216,17 +252,26 @@ class PreviewShowsWhatPosts(unittest.TestCase):
         texts = ["x", "x\x07", "x\\u0007", "x\\x07"]
         bodies = ["", "x", "x\n", "y\x07", "y\\u0007"]
         files = [{"filename": p, "status": "modified", "patch": PATCH2} for p in paths]
+        pairs = [(p, c) for p in paths for c in texts]
         seen = {}
-        for p in paths:
-            for c in texts:
-                for b in bodies:
-                    out, digest = self.request_preview(p, c, b, files)
-                    if out in seen:
-                        # only requests that post the same bytes may share a preview: the review body loses its trailing
-                        # line feed before the marker, so "x" and "x\n" post identically (compared by the digest)
-                        self.assertEqual(digest, seen[out][1], f"{(p, c, b)!r} and {seen[out][0]!r} share a preview")
-                    else:
-                        seen[out] = ((p, c, b), digest)
+        for b in bodies:  # one run per review body: every (path, comment) pair rides in it as its own inline comment
+            req = self.tmp / "req.json"
+            req.write_text(json.dumps({"event": "COMMENT", "body": b,
+                                       "comments": [{"path": p, "line": 4, "body": c} for p, c in pairs]}))
+            r = subprocess.run(["bash", str(SUBMIT), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD,
+                                "--request", str(req)], env=self.env(files), capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            blocks = self.blocks(r.stdout)
+            self.assertEqual(len(blocks), len(pairs), f"a path or comment faked or hid an anchor line (body {b!r})")
+            self.assertEqual(len(set(blocks)), len(pairs), f"two (path, comment) pairs share a preview (body {b!r})")
+            shown = r.stdout.split("digest:")[0]
+            # only requests that post the same bytes may share a preview: the review body loses its trailing
+            # line feed before the marker, so "x" and "x\n" post identically (compared by the digest)
+            if shown in seen:
+                self.assertEqual(self.digest_of(r.stdout), seen[shown][1], f"bodies {b!r} and {seen[shown][0]!r} share a preview")
+            else:
+                seen[shown] = (b, self.digest_of(r.stdout))
+        self.assertEqual(len(seen), len(bodies) - 1)  # the one shared pair is "x" and "x\n"
 
     def test_the_read_4_pair_is_refused_not_previewed(self):
         bad = "RIGHT]-3 [RIGHT]\n      hello\n  - k.py:2[RIGHT"
@@ -295,7 +340,9 @@ class PreviewShowsWhatPosts(unittest.TestCase):
     def test_no_two_accepted_requests_that_post_different_bytes_share_a_preview(self):
         # vary every posted field of one comment; extra keys and bad closed-set values are refused, never previewed.
         # A pair may share a preview only when it posts the same bytes (same digest): null/absent side and start_side.
-        seen, accepted = {}, 0
+        # Every accepted combination rides in one request as its own comment; the combinations that show the same block
+        # are then swapped for one another, request by request, and every such request must carry the one digest.
+        accepted, refused = [], {}
         for line in (3, 4):
             for side in (None, "RIGHT", "LEFT", "RIGHT]", "R\nIGHT"):
                 for start_line in (None, 2, 3, 4):
@@ -305,43 +352,75 @@ class PreviewShowsWhatPosts(unittest.TestCase):
                             for k, v in (("side", side), ("start_line", start_line), ("start_side", start_side)):
                                 if v is not None:
                                     c[k] = v
-                            r = self.preview([c], files=FILES2)
-                            bad = (extra or side not in (None, "RIGHT", "LEFT") or start_side not in (None, "RIGHT", "LEFT")
-                                   or (start_line is None and start_side is not None) or ((start_line or 0) > line and (start_side or "RIGHT") == (side or "RIGHT")))
-                            if bad:
-                                self.assertEqual(r.returncode, 2, f"{c}: {r.stdout}{r.stderr}")
+                            why = ("extra key" if extra else "side" if side not in (None, "RIGHT", "LEFT")
+                                   else "start_side" if start_side not in (None, "RIGHT", "LEFT")
+                                   else "start_side without start_line" if start_line is None and start_side is not None
+                                   else "start after line" if (start_line or 0) > line and (start_side or "RIGHT") == (side or "RIGHT")
+                                   else None)
+                            if why:  # one run per refusal reason and bad value: the loop of the rest only repeated them
+                                refused.setdefault((why, repr(side if why == "side" else start_side if why == "start_side" else None)), c)
                                 continue
-                            if r.returncode != 0:  # an anchor outside the patch: refused with exit 2 before any preview
-                                self.assertEqual(r.returncode, 2, f"{c}: {r.stdout}{r.stderr}")
+                            # k.py's patch (PATCH2) holds RIGHT 1..4 and LEFT 1..3 in its first hunk; an anchor outside
+                            # it is refused by test_refuses_anchors_outside_the_patch_with_one_line
+                            if any(n is not None and n > (3 if sd == "LEFT" else 4)
+                                   for n, sd in ((line, side), (start_line, start_side or side))):
                                 continue
-                            accepted += 1
-                            digest = next(l.split()[-1] for l in r.stdout.splitlines() if l.startswith("digest:"))
-                            shown = r.stdout.split("digest:")[0]
-                            if shown in seen:
-                                self.assertEqual(digest, seen[shown][1], f"{c} and {seen[shown][0]} share a preview")
-                            else:
-                                seen[shown] = (c, digest)
-        self.assertGreater(accepted, 10)
-        self.assertGreater(len({d for _, d in seen.values()}), 5)
+                            accepted.append(c)
+        for key, c in refused.items():
+            r = self.preview([c], files=FILES2)
+            self.assertEqual(r.returncode, 2, f"{key} {c}: {r.stdout}{r.stderr}")
+        self.assertGreaterEqual(len(refused), 6)
+
+        def run(comments):
+            r = self.preview(comments, files=FILES2)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            return r.stdout
+        out = run(accepted)
+        shown = self.blocks(out)
+        self.assertEqual(len(shown), len(accepted), "a field faked or hid an anchor line")
+        groups = {}
+        for i, blk in enumerate(shown):
+            groups.setdefault(blk, []).append(i)
+        self.assertGreater(len(accepted), 10)
+        self.assertGreater(len(groups), 5)
+        digests = {self.digest_of(out)}
+        for k in range(max(len(g) for g in groups.values())):
+            swapped = [accepted[groups[shown[i]][k % len(groups[shown[i]])]] for i in range(len(accepted))]
+            digests.add(self.digest_of(run(swapped)))
+        self.assertEqual(len(digests), 1, "two requests that show the same comment post different bytes")
 
     def test_the_note_is_at_column_zero_only_for_a_text_with_a_control_character_and_counts_them(self):
-        for where in ("comment", "body"):
-            for text in self.TEXTS:
-                out = self.previews(text, where)
-                n = self.controls(text)
-                notes = [l for l in out.splitlines() if l.startswith("!! ")]
-                if n == 0:
-                    self.assertEqual(notes, [], f"{text!r}: {out}")
-                    for line in text.split("\n"):  # printed as typed, indented
-                        self.assertIn("      " + line + "\n", out)
-                else:
-                    self.assertEqual(len(notes), 2, f"{text!r}: {out}")  # at the text, once in the summary
-                    self.assertEqual(notes[0], f"!! {where} shown JSON-escaped ({n} control characters):")
-                    self.assertIn(f"{n} control characters (", notes[1])
-                    self.assertIn(f"{n} in the body)" if where == "body" else f"{n} in inline comments, 0 in the body)", notes[1])
-                    for ch in text:
-                        if ch != "\n" and (ord(ch) < 32 or ord(ch) == 127):
-                            self.assertNotIn(ch, out)  # no raw control character reaches the terminal
+        comment_out, body_outs = self.text_runs()
+        blocks = self.blocks(comment_out)
+        for text, blk in zip(self.TEXTS, blocks):
+            n = self.controls(text)
+            notes = [l for l in blk.splitlines() if l.startswith("!! ")]
+            if n == 0:
+                self.assertEqual(notes, [], f"{text!r}: {blk}")
+                for line in text.split("\n"):  # printed as typed, indented
+                    self.assertIn("      " + line + "\n", blk)
+            else:
+                self.assertEqual(notes, [f"!! comment shown JSON-escaped ({n} control characters):"], f"{text!r}: {blk}")
+        total = sum(self.controls(t) for t in self.TEXTS)  # the one summary note at the end counts them all
+        summary = [l for l in comment_out.splitlines() if l.startswith("!! shown JSON-escaped in this preview")]
+        self.assertEqual(len(summary), 1, comment_out)
+        self.assertIn(f"{total} control characters (0 in paths, {total} in inline comments, 0 in the body)", summary[0])
+        for text, out in zip(self.TEXTS, body_outs):
+            n = self.controls(text)
+            notes = [l for l in out.splitlines() if l.startswith("!! ")]
+            if n == 0:
+                self.assertEqual(notes, [], f"{text!r}: {out}")
+                for line in text.split("\n"):
+                    self.assertIn("      " + line + "\n", out)
+            else:
+                self.assertEqual(len(notes), 2, f"{text!r}: {out}")  # at the text, once in the summary
+                self.assertEqual(notes[0], f"!! body shown JSON-escaped ({n} control characters):")
+                self.assertIn(f"{n} control characters (", notes[1])
+                self.assertIn(f"{n} in the body)", notes[1])
+        for out in (comment_out, *body_outs):
+            for ch in set("".join(self.TEXTS)):
+                if ch != "\n" and (ord(ch) < 32 or ord(ch) == 127):
+                    self.assertNotIn(ch, out)  # no raw control character reaches the terminal
 
     def test_json_escaping_of_a_triggered_text(self):
         out = self.previews("a\\b\x07\tc\x1b\x7f\x08\x0c\r", "comment")
@@ -349,17 +428,17 @@ class PreviewShowsWhatPosts(unittest.TestCase):
 
     def test_the_payload_is_unchanged_for_every_text(self):
         # the digest is over the posted bytes: the same request gives the same digest whatever the display does
-        for text in self.TEXTS:
-            for where in ("comment", "body"):
-                out = self.previews(text, where)
-                digest = next(l.split()[-1] for l in out.splitlines() if l.startswith("digest:"))
-                marker = "<!-- pr-review:v1 head=%s base=%s by=tester -->" % (HEAD, BASE)
-                c = {"path": "k.py", "line": 4, "side": "RIGHT", "body": text if where == "comment" else "x"}
-                body = (text if where == "body" else "").rstrip("\n") + "\n\n" + marker
-                keyed = {"commit_id": HEAD, "event": "COMMENT", "body": body, "comments": [c]}
-                raw = json.dumps(keyed, separators=(",", ":"), ensure_ascii=False).replace("\x7f", "\\u007f")  # jq -c writes DEL escaped
-                want = hashlib.sha256(raw.encode()).hexdigest()
-                self.assertEqual(digest, want, repr(text))
+        comment_out, body_outs = self.text_runs()
+        marker = "<!-- pr-review:v1 head=%s base=%s by=tester -->" % (HEAD, BASE)
+
+        def want(body, comments):
+            keyed = {"commit_id": HEAD, "event": "COMMENT", "body": body.rstrip("\n") + "\n\n" + marker, "comments": comments}
+            raw = json.dumps(keyed, separators=(",", ":"), ensure_ascii=False).replace("\x7f", "\\u007f")  # jq -c writes DEL escaped
+            return hashlib.sha256(raw.encode()).hexdigest()
+        self.assertEqual(self.digest_of(comment_out),
+                         want("", [{"path": "k.py", "line": 4, "side": "RIGHT", "body": t} for t in self.TEXTS]))
+        for text, out in zip(self.TEXTS, body_outs):
+            self.assertEqual(self.digest_of(out), want(text, [{"path": "k.py", "line": 4, "side": "RIGHT", "body": "x"}]), repr(text))
 
     def test_a_file_without_a_patch_is_noted_not_refused(self):
         r = self.preview([{"path": "a.txt", "line": 99, "body": "x"}], files=[{"filename": "a.txt", "status": "added"}])

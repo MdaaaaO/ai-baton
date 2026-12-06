@@ -188,9 +188,13 @@ class Pin(Base):
     def test_the_tag_is_named_in_one_place(self):
         """No other kit file pins a ctx-store version of its own: a second copy would drift from CTX_VERSION."""
         pin = re.compile(r"ctx(?:-store)?\W{0,3}v?\d+\.\d+\.\d+|CTX_VERSION\s*=")
-        hits = sorted(str(p.relative_to(KIT)) for p in KIT.rglob("*")
-                      if p.is_file() and p.suffix in (".py", ".sh", ".md", ".json", ".mk", ".env", ".yml")
-                      and not {".git", ".worktrees", "tests", "__pycache__"} & set(p.relative_to(KIT).parts)
+        skip = {".git", ".worktrees", "tests", "__pycache__"}
+        files = []
+        for root, dirs, names in os.walk(KIT):
+            dirs[:] = [d for d in dirs if d not in skip]
+            files.extend(Path(root, n) for n in names if n not in skip)  # a worktree's `.git` is a file
+        hits = sorted(str(p.relative_to(KIT)) for p in files
+                      if p.suffix in (".py", ".sh", ".md", ".json", ".mk", ".env", ".yml")
                       and p.name != "CHANGELOG.md" and pin.search(p.read_text(encoding="utf-8", errors="replace")))
         self.assertEqual(hits, ["context-db/bin/ctx_adapter.py"])
 
