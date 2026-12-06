@@ -974,7 +974,7 @@ class SizePolicy(unittest.TestCase):
                       f'PAD={pad} gh pr comment 1 --body "$(cat body.md)"'):
             with self.subTest(shape=shape[:40]):
                 v = self.verdict(shape, d)
-                self.assertTrue(any(x.startswith("attribution in the body source body.md") for x in v["deny"]), v)
+                self.assertTrue(any(x.startswith("attribution in the body") for x in v["deny"]), v)
         v = self.verdict(f"gh pr comment 1 --label {pad} --body-file gone.md", d)  # a named body file is missing
         self.assertTrue(any("gone.md (a missing or unreadable file)" in u for u in v["unchecked"]), v)
 
@@ -982,7 +982,7 @@ class SizePolicy(unittest.TestCase):
         """Twelve `bash <<X` scripts, each just under SHELL_MAX, once cost a second each to split; the budget is
         one count over the whole command, so past it the command is read whole: under 5 s, a token in the last
         script still denied."""
-        script = "gh pr comment 1 --body ok\n" + ("echo " + "y" * 95 + "\n") * (262_000 // 101)
+        script = "gh pr comment 1 --body ok\necho " + "y" * 261_000 + "\n"  # one long word: what shlex is slow on
         self.assertLess(len(script), ol.SHELL_MAX)
         cmd = "".join(f"bash <<'X{i}'\n{script}X{i}\n" for i in range(12))
         cmd += f"bash <<'Z'\ngh pr comment 1 --body 'key {TOKEN}'\nZ\n"

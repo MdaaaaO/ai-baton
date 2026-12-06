@@ -51,14 +51,17 @@ Posts from a tool call (the PreToolUse hook, `ctx_adapter.py hook pre-tool-use`,
   a GitHub MCP write, a chat send or draft (a Slack MCP tool told by its name) — or None. `scan()` reads the command
   whole (continuations, heredocs, stdin, `$(cat <<'EOF' …)`, wrappers, `bash -c`). A text it cannot read is None in
   the post's texts: "not checked", never clean — a value holding `$X`/`$(…)`/a backtick, stdin from a program, a
-  missing body file, one past `BODY_MAX` (8 MiB) or one the command writes first, a command the candidate test
+  missing body file or one the command writes first, a command the candidate test
   (`POST_CANDIDATE_RE`, the one list of posting forms) matches whose quotes do not parse or whose post form sits on
   no command word (`ssh h gh pr comment …`; `_unexplained`). Only a call that is positively no post is None: a read,
-  a post form that types no text, a mention. A candidate whose shell words run past `SHELL_MAX` (= `LINT_MAX`) is
-  not split into words: the whole command is the post's one text, so the deny checks still read all of it.
+  a post form that types no text, a mention. A candidate whose shell words run past `SHELL_MAX` (= `LINT_MAX`),
+  summed over every script the command holds, is not split into words: the whole command is one text, beside every
+  file it names as a body source, so the deny checks still read all of it (the path warnings read the raw command).
+  A text, file or command past `BODY_MAX` (8 MiB) is not read and is denied for its size.
   `check_post(post)` is the hook's verdict: `secret` and `attribution` deny (a commit message is checked for those
-  two only); a chat send that is not a draft is denied unless the env store's `outbound.chat_send` is `allow`;
-  every other hit, a missing session footer on a new PR and a text it could not read are warnings.
+  two only), as does `too-large`; a chat send that is not a draft is denied unless the env store's
+  `outbound.chat_send` is `allow`; every other hit, a missing session footer on a new PR and a text it could not
+  read are warnings.
 
 Usage:
   outbound_lint.py <file | -> --surface review|reply|pr|comment|chat|doc-comment|report [--items] [--json]

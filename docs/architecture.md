@@ -125,6 +125,11 @@ the shape lists. It runs in two places:
     name in a variable (`"$GH" pr comment`); a mail send; a `gh` call other than the forms above.
   - **fail open**: an error anywhere in the lint lets the call through and writes one line to the scratch dir's
     `hooks.log`; so does a text it could not read.
+  - **size**: every check is linear in the text, so the hook stays inside its 10 s limit. Past `LINT_MAX` only the
+    secret and attribution checks run, on all of the text, and one `skipped` result names the rules that did not
+    (it blocks on `review` and `reply`, it is a warning in the hook). A command whose shell words pass `SHELL_MAX`,
+    summed over the scripts it holds, is read whole, with every body file it names. Past `BODY_MAX` nothing is read,
+    so the hook denies the call and names the size. The constants and their reasons are in `outbound_lint.py`.
 - **After the session**: `session_retro.py` finds the posts with the same parser (`outbound_lint.scan`, `_opts`,
   `_gh`) and reports them as candidates; it reads `gh pr|issue|api` and `git commit` as it did before, and it also
   looks for `gh` past the command word, a finder that may over-find.
