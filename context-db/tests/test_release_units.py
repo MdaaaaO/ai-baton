@@ -136,33 +136,31 @@ class ReleaseBumps(unittest.TestCase):
             self.assertEqual(rc, 1); self.assertIn("agents/helper.md: `metadata.version` is missing or not an integer", err)
             self.assertIn('version: "3"', k.text("skills/changed/SKILL.md"))  # nothing written when one unit fails
 
-    def test_cli_from_the_repo_defaults_to_today(self):
-        from datetime import date
+    def test_cli_from_the_repo_defaults_to_today_in_utc(self):
+        from datetime import datetime, timezone
         with tempfile.TemporaryDirectory() as tmp:
             k = Kit(tmp)
             k.write("skills/changed/run.sh", "#!/bin/sh\n"); k.commit("feat: x")
             p = subprocess.run([sys.executable, str(BIN / "release_units.py")], cwd=k.root, env=hermetic_env(k.root),
                                capture_output=True, text=True)
             self.assertEqual(p.returncode, 0, p.stderr)
-            self.assertIn(f'updated: "{date.today().isoformat()}"', k.text("skills/changed/SKILL.md"))
+            self.assertIn(f'updated: "{datetime.now(timezone.utc).date().isoformat()}"', k.text("skills/changed/SKILL.md"))
 
-    def test_the_default_date_is_local_today_and_inside_the_gates_window(self):
-        # the date release_units writes is the machine's local today; review_gate accepts up to tomorrow in UTC,
-        # which no local today on Earth (UTC-12 .. UTC+14) exceeds, so the gate never refuses the script's own bump
-        from datetime import date, datetime, timedelta, timezone
+    def test_the_default_date_is_utc_today_and_inside_the_gates_window(self):
+        # the gate's window for a bump row: the base tip's commit date in UTC .. tomorrow in UTC; the script writes
+        # UTC today, which is never before a commit already made nor past tomorrow
+        from datetime import datetime, timezone
         import review_gate as gate
         with tempfile.TemporaryDirectory() as tmp:
             k = Kit(tmp)
             k.write("skills/changed/run.sh", "#!/bin/sh\n"); k.commit("feat: x")
             rc, out, err = k.run()
             self.assertEqual((rc, err), (0, ""), out)
-            today = date.today().isoformat()
+            today = datetime.now(timezone.utc).date().isoformat()
             self.assertIn(f"bump  skills/changed/SKILL.md  3 → 4  updated {today}", out)
             self.assertLessEqual(today, gate.latest_date())
-            self.assertGreaterEqual(today, "2026-09-01")  # on or after the base's date: the gate's lower bound
-            for east in (14, -12):  # the extreme zones: their today never passes tomorrow in UTC
-                there = (datetime.now(timezone.utc) + timedelta(hours=east)).date().isoformat()
-                self.assertLessEqual(there, gate.latest_date(), east)
+            tip = int(sh(k.root, "git", "show", "-s", "--format=%ct", "HEAD"))
+            self.assertGreaterEqual(today, datetime.fromtimestamp(tip, timezone.utc).date().isoformat())
 
 
 if __name__ == "__main__":

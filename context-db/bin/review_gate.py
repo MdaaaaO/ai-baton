@@ -311,7 +311,7 @@ def release_findings(base: str, head: str, release: str, cwd: Path, files: dict[
     plan itself — `release_units.plan` against the last `v*` tag reachable from the BASE, over every unit changed on
     the base since that tag — and then holds ONE rule: every file under a unit at the head equals the base's file,
     except that a unit on a bump row has, in its frontmatter only, `metadata.version` at the planned number and
-    `metadata.updated` inside the gate's window (on or after the base's date, no later than tomorrow in UTC). The
+    `metadata.updated` inside the gate's window (from the base tip's commit date to tomorrow, both in UTC). The
     expected text is built with the release script's own `set_meta` on the base text, so writer and judge cannot
     drift. Any other difference — a line, an added, deleted or renamed file, a keep row's unit — is refused. No
     reachable tag, or a plan that cannot be computed: refused. `files` is unused (the rule reads both trees whole)."""
@@ -331,6 +331,8 @@ def release_findings(base: str, head: str, release: str, cwd: Path, files: dict[
     other = ("a release PR carries the planned bumps and nothing else under a unit: restore it from the base (merge "
              "the base in, or cut the release again, if the base changed it after the cut)")
     t_base, t_head = unit_tree(base, cwd), unit_tree(head, cwd)
+    # a bump row's `updated` is the release date: no older than the base tip's commit (UTC), never the unit's old date
+    cut = datetime.fromtimestamp(int(git("show", "-s", "--format=%ct", base, cwd=cwd).strip()), timezone.utc).date().isoformat()
     out: list[str] = []
     done: set[str] = set()  # paths already refused with a more specific message
     judged = {row[0] for row in planned}
@@ -352,11 +354,10 @@ def release_findings(base: str, head: str, release: str, cwd: Path, files: dict[
                        f"since {tag} and {what}: `metadata.version` is {v_head!r}, the plan says {want}; {again} ({RULE_BUMP})")
             done.add(unit)
             continue
-        _vb, u_base = meta(show(base, unit, cwd))
-        if not ru.DATE.match(u_head or "") or (u_base and u_head < u_base) or u_head > latest_date():
+        if not ru.DATE.match(u_head or "") or u_head < cut or u_head > latest_date():
             out.append(f"[STOP] {unit}:{meta_line(after, 'updated')} — release {release}: `metadata.updated` is "
-                       f"{u_head!r} (base {u_base!r}); the bump sets the release date, on or after the base's and no "
-                       f"later than tomorrow in UTC ({RULE_BUMP})")
+                       f"{u_head!r}; the bump sets the release date: a YYYY-MM-DD from {cut} (the base tip's commit "
+                       f"date in UTC) to {latest_date()} (tomorrow in UTC); {again} ({RULE_BUMP})")
             done.add(unit)
             continue
         try:

@@ -233,7 +233,9 @@ class KitReleaseMarketplaceRef(unittest.TestCase):
         self.clone(self.ws / ".claude")
         r = subprocess.run([MAKE, "-s", "-f", str(KIT / "workspace.mk"), f"_CREL={self.crel}", "kit_release"],
                            cwd=self.ws, env=self.env, capture_output=True, text=True)
-        self.assertNotEqual(r.returncode, 0)
+        # the recipe's documented `exit 1`; make itself then exits 2 and names the recipe's code
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertRegex(r.stderr, r"\[[^]]*kit_release\] Error 1\b")
         self.assertIn("bumping the changed units failed on release/v0.2.0", r.stdout)
         self.assertTrue((self.ws / ".worktrees" / "kit_release-run").is_dir())
 

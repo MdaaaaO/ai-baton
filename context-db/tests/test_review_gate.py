@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -25,6 +26,7 @@ from tests import hermetic_env  # noqa: E402
 
 LEAK = "C0" + "AB12CD3EF"  # Slack-shaped, assembled
 TOKEN = "ghp_" + "A" * 24
+TODAY = datetime.now(timezone.utc).date().isoformat()  # release_units' default: UTC, the gate's clock
 MAIL = "someone@" + "corp-example" + ".io"
 UNIT = """---
 name: demo
@@ -331,10 +333,10 @@ class ReleasePr(unittest.TestCase):
         release(r, "0.2.0"); r.commit("chore(release): 0.2.0")
         return r
 
-    def bump(self, r: "Repo") -> str:
+    def bump(self, r: "Repo", day: str | None = None) -> str:
         import release_units
         with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(release_units.main(["--repo", str(r.root), "--date", "2026-12-05"]), 0)
+            self.assertEqual(release_units.main(["--repo", str(r.root), *(["--date", day] if day else [])]), 0)
         r.commit("chore(release): bump changed units")
         return out.getvalue()
 
@@ -429,18 +431,55 @@ class ReleasePr(unittest.TestCase):
                                    "branch does not; cut the release again from the current base")
 
     def test_a_bump_rows_updated_date_sits_in_the_window(self):
-        # WARN 2: the bump row's `updated` check — before the base's date, past tomorrow in UTC, not a date
-        for bad in ("2026-08-31", "2099-01-01", "soon"):
-            with self.subTest(bad), tempfile.TemporaryDirectory() as tmp:
+        # the window: the base tip's commit date in UTC .. tomorrow in UTC. The unit's own old date, a day before the
+        # tip, past tomorrow, and a value only the YYYY-MM-DD check catches (it sorts inside the window) are refused
+        now = datetime.now(timezone.utc)
+        cut = (now - timedelta(days=3)).date().isoformat()
+        early = (now - timedelta(days=4)).date().isoformat()
+        tomorrow = gate.latest_date()
+        for day, ok in (("2026-09-01", False), (early, False), ("2099-01-01", False), (TODAY + "x", False),
+                        (cut, True), (TODAY, True), (tomorrow, True)):
+            with self.subTest(day), tempfile.TemporaryDirectory() as tmp:
                 r = self.released(tmp)
-                self.bump(r)
-                r.write("skills/demo/SKILL.md", UNIT.format(v="2", u=bad, req="", body="")); r.commit(bad)
-                self.assert_refused(r, f"skills/demo/SKILL.md:6 — release 0.2.0: `metadata.updated` is {bad!r} (base '2026-09-01')")
+                sh(r.root, "git", "checkout", "-q", "main")
+                env = {**hermetic_env(r.root), "GIT_COMMITTER_DATE": f"{cut}T12:00:00Z"}
+                subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "tip"], cwd=r.root, env=env, check=True)
+                sh(r.root, "git", "checkout", "-q", "release/v0.2.0"); sh(r.root, "git", "merge", "-q", "main")
+                self.bump(r, cut)
+                self.assertEqual(r.gate(), [])
+                r.write("skills/demo/SKILL.md", UNIT.format(v="2", u=day, req="", body="")); r.commit(day)
+                if ok:
+                    self.assertEqual(r.gate(), [])
+                else:
+                    self.assert_refused(r, f"skills/demo/SKILL.md:6 — release 0.2.0: `metadata.updated` is {day!r}; the "
+                                           f"bump sets the release date: a YYYY-MM-DD from {cut} (the base tip's commit "
+                                           f"date in UTC) to {tomorrow} (tomorrow in UTC)")
+
+    def test_a_mode_change_of_the_bumped_unit_file_is_refused(self):
+        # the bump row's own file: the right text with an executable bit is still not the planned bump
+        with tempfile.TemporaryDirectory() as tmp:
+            r = self.released(tmp)
+            self.bump(r)
+            os.chmod(r.root / "skills/demo/SKILL.md", 0o755); r.commit("chmod")
+            self.assert_refused(r, "skills/demo/SKILL.md:1 — release 0.2.0: this file differs from the base's beyond "
+                                   "its planned bump; " + self.OTHER)
+
+    def test_version_must_rise_for_a_release(self):
+        # a CHANGELOG heading with VERSION unchanged or lowered is no release: the ordinary rule judges it
+        for version in ("0.1.0", "0.0.9"):
+            with self.subTest(version), tempfile.TemporaryDirectory() as tmp:
+                r = Repo(tmp)
+                sh(r.root, "git", "checkout", "-q", "main"); release(r, "0.1.0"); r.commit("0.1.0")
+                sh(r.root, "git", "checkout", "-q", "pr"); sh(r.root, "git", "merge", "-q", "main")
+                r.write("VERSION", version + "\n")
+                r.write("CHANGELOG.md", f"# Changelog\n\n## {version} (2026-12-05)\n\n- again\n\n## 0.1.0 (2026-12-05)\n\n- a change\n")
+                r.commit("heading")
+                self.assertIsNone(gate.release_version("main", "HEAD", r.root))
 
     def test_any_other_change_under_a_unit_is_refused_naming_the_file(self):
         # NIT 3 / NIT 4 and the attacker's list: a deletion, a rename, a mode change, a frontmatter key besides the
         # bump, a body line shaped like a version line — each passes no release PR
-        demo = UNIT.format(v="2", u="2026-12-05", req="", body="  version: 7\n")
+        demo = UNIT.format(v="2", u=TODAY, req="", body="  version: 7\n")
         cases = {
             "delete": (lambda r: r.rm("skills/demo/README.md"),
                        ["skills/demo/README.md:1 — release 0.2.0: this file is gone; "]),
@@ -449,7 +488,7 @@ class ReleasePr(unittest.TestCase):
                         "skills/demo/run.sh:1 — release 0.2.0: this file is gone; "]),
             "mode": (lambda r: os.chmod(r.root / "skills/demo/run.sh", 0o755),
                      ["skills/demo/run.sh:1 — release 0.2.0: this file differs from the base's; "]),
-            "frontmatter": (lambda r: r.write("skills/demo/SKILL.md", demo.replace("  reviewed: \"2026-09-01\"", "  reviewed: \"2026-12-05\"")),
+            "frontmatter": (lambda r: r.write("skills/demo/SKILL.md", demo.replace("  reviewed: \"2026-09-01\"", "  reviewed: \"2026-12-01\"")),
                             ["skills/demo/SKILL.md:1 — release 0.2.0: this file differs from the base's beyond its planned bump; "]),
             "body version line": (lambda r: r.write("skills/demo/SKILL.md", demo.replace("  version: 7", "  version: 8")),
                                   ["skills/demo/SKILL.md:1 — release 0.2.0: this file differs from the base's beyond its planned bump; "]),

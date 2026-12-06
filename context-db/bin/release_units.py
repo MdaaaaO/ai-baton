@@ -17,8 +17,8 @@ Left as it is:
   release_units.py [--repo DIR] [--since REF] [--date YYYY-MM-DD] [--dry-run]
 
 `--since` defaults to the newest `v[0-9]*` tag reachable from HEAD (`git describe`, the tag lookup conventional-release
-uses). `--date` defaults to today's local date, which is never later than tomorrow in UTC (UTC+14 is the furthest
-zone ahead), the latest `updated` the gate accepts. Prints one line per changed unit (`bump`, `keep`) and a summary.
+uses). `--date` defaults to today in UTC, the gate's clock: on a release PR it accepts a bumped unit's `updated` from the
+base tip's commit date in UTC to tomorrow in UTC. Prints one line per changed unit (`bump`, `keep`) and a summary.
 Exit 0 done (also when nothing needed a bump), 1 a unit's version or updated line is missing or not an integer
 (nothing is written) or a write failed, 2 a usage error, no release tag, or a failed git call. Stdlib only.
 """
@@ -27,7 +27,7 @@ import argparse
 import re
 import subprocess
 import sys
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -131,13 +131,14 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="bump metadata.version/updated of every unit changed since the last release tag")
     ap.add_argument("--repo", type=Path, default=None, help="the kit checkout (default: the working directory's git top level)")
     ap.add_argument("--since", default=None, help="the ref to diff from (default: the newest v[0-9]* tag reachable from HEAD)")
-    ap.add_argument("--date", default=None, help="metadata.updated to set, YYYY-MM-DD (default: today)")
+    ap.add_argument("--date", default=None, help="metadata.updated to set, YYYY-MM-DD (default: today in UTC)")
     ap.add_argument("--dry-run", action="store_true", help="print what would be bumped, write nothing")
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:
         return 0 if e.code == 0 else 2
-    day = a.date if a.date is not None else date.today().isoformat()
+    # UTC, the gate's clock: on or after the base tip's commit date, never past tomorrow in UTC
+    day = a.date if a.date is not None else datetime.now(timezone.utc).date().isoformat()
     try:
         if not DATE.match(day):
             raise ValueError(day)
