@@ -723,26 +723,28 @@ class LinearInTheText(unittest.TestCase):
                "@", "#", "\t", " "]
     SMALL, LARGE = 65536, 204800
     # A linear shape grows about 3.1 times from 64 KB to 200 KB, a quadratic one about 9.8 times: the bound sits
-    # between. A busy runner can stretch one timing, and a burst of load can hit one size and not the other, so the
-    # two sizes are timed in turn (small, large, small, large, ...) and a shape is judged by its lowest growth: the
-    # ratio of any one round, or of the per-size bests over the rounds so far. A round is added (six at most) only
-    # while that lowest growth is over the bound; a quadratic shape stays near 9.8 in every round and fails.
+    # between. Time is this process's CPU time (`process_time`), so another process's load on a shared runner does
+    # not count. The two sizes are timed in turn (small, large, small, large, small, large) and the growth is the
+    # best large over the best small; a shape over the bound is judged once more on three fresh rounds and fails
+    # only when both judgements are over it. A quadratic shape is over the bound in both.
     GROWTH_BOUND = 6
     GROWTH_SRC = (
-        "def growth(fn, small, large, bound, floor=0.002, rounds=6):\n"
+        "def growth(fn, small, large, bound, floor=0.002, rounds=3, judgements=2):\n"
         "    def t(x):\n"
-        "        s = time.perf_counter(); fn(x); return time.perf_counter() - s\n"
-        "    a, b, best = [], [], float('inf')\n"
-        "    for _ in range(rounds):\n"
-        "        a.append(t(small)); b.append(t(large))\n"
-        "        best = min(best, b[-1] / max(a[-1], floor), min(b) / max(min(a), floor))\n"
+        "        s = time.process_time(); fn(x); return time.process_time() - s\n"
+        "    best = float('inf')\n"
+        "    for _ in range(judgements):\n"
+        "        a, b = [], []\n"
+        "        for _ in range(rounds):\n"
+        "            a.append(t(small)); b.append(t(large))\n"
+        "        best = min(best, min(b) / max(min(a), floor))\n"
         "        if best < bound:\n"
         "            break\n"
         "    return best\n")  # the floor only keeps a timer tick from inflating the ratio
 
     def test_dw1_a_quadratic_shape_fails_the_growth_check(self):
         """The check itself, with the real bound, floor and retry: a made-up function whose cost grows with the
-        square of the text is over the bound in every round (up to the six the check takes), a linear one under it."""
+        square of the text is over the bound in both judgements, a linear one under it."""
         ns = {"time": time}
         exec(self.GROWTH_SRC, ns)
         small, large = "x" * 600, "x" * 1860  # the same 3.1 times as 64 KB to 200 KB, at a cost that stays small
@@ -814,8 +816,8 @@ class LinearInTheText(unittest.TestCase):
             f"sys.path.insert(0, {str(BIN)!r})\n"
             "import outbound_lint as ol\n"
             "def t(c):\n"
-            "    s = time.perf_counter(); p = ol.extract('Bash', {'command': c}, '')\n"
-            "    p and ol.check_post(p, tracker=False, chat_send='deny'); return time.perf_counter() - s\n"
+            "    s = time.process_time(); p = ol.extract('Bash', {'command': c}, '')\n"
+            "    p and ol.check_post(p, tracker=False, chat_send='deny'); return time.process_time() - s\n"
             f"src = open({str(LINT)!r}, encoding='utf-8').read().replace(chr(39), '')[:{n}]\n"
             "base = min(t('gh pr comment 1 --body ' + chr(39) + src + chr(39)) for _ in range(2))\n"
             "cmds = json.load(sys.stdin)\n"
@@ -947,9 +949,9 @@ def best_time(fn, tries=3, limit=None):
     timing, never the best of several, and a bound is judged against a baseline timed in the same run."""
     best = float("inf")
     for _ in range(tries):
-        began = time.perf_counter()
+        began = time.process_time()
         fn()
-        best = min(best, time.perf_counter() - began)
+        best = min(best, time.process_time() - began)
         if limit is not None and best < limit:
             break
     return best
