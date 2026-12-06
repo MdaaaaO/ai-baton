@@ -596,20 +596,20 @@ class TrivialCheckRefusesEarly(unittest.TestCase):
 
 
 class SelfModeSkillText(unittest.TestCase):
+    def test_the_self_contract_states_the_no_post_rule_and_the_ledger_row(self):
+        skill = (KIT / "skills" / "pr-review" / "SKILL.md").read_text()
+        self.assertIn("[--self]", skill.split("---", 2)[1])
+        self.assertIn("`--self` (`reference/self.md`)", skill)
+        ref = (KIT / "skills" / "pr-review" / "reference" / "self.md").read_text()
+        for needle in ("never calls `submit-review.sh` or `reply-threads.sh`", "posts nothing", "no commit, no push",
+                       '"status":"self_reviewed"', "scripts/ledger-append.sh", "refuses", "differs from the reviewed head"):
+            self.assertIn(needle, ref)
+
     def test_the_other_paths_of_the_skill_are_still_there(self):
         skill = (KIT / "skills" / "pr-review" / "SKILL.md").read_text()
         for h in ("## Auto-approve path for trivial PRs", "## Unattended auto-COMMENT path for direct review requests",
                   "## Not in scope"):
             self.assertIn(h, skill)
-
-    def test_the_self_section_states_the_no_post_rule_and_the_ledger_row(self):
-        skill = (KIT / "skills" / "pr-review" / "SKILL.md").read_text()
-        head = skill.split("---", 2)[1]
-        self.assertIn("[--self]", head)
-        sec = skill.split("## `--self`", 1)[1].split("\n## ", 1)[0]
-        for needle in ("never calls `submit-review.sh` or `reply-threads.sh`", "posts nothing", "no commit, no push",
-                       '"status":"self_reviewed"', "scripts/ledger-append.sh", "refuses", "differs from the reviewed head"):
-            self.assertIn(needle, sec)
 
 
 if __name__ == "__main__":
