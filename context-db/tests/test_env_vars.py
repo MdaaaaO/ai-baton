@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -38,7 +39,8 @@ def walk_files(kit: Path):
     out = []
     for root, dirs, files in os.walk(kit):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
-        out.extend(Path(root, f) for f in files if f not in SKIP_DIRS)  # a worktree's `.git` is a file
+        # a worktree's `.git` is a file; a dangling symlink or a FIFO is no file to read (rglob + is_file() skipped them too)
+        out.extend(Path(root, f) for f in files if f not in SKIP_DIRS and os.path.isfile(os.path.join(root, f)))
     return sorted(out)
 
 
@@ -182,6 +184,21 @@ def discovery_config_keys(kit: Path = KIT) -> set[str]:
             if fact.get("target") == "config":
                 keys.add(fact["key"])
     return keys
+
+
+class WalkFiles(unittest.TestCase):
+    def test_a_dangling_symlink_and_the_skipped_directories_are_not_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            kit = Path(d)
+            (kit / "skills").mkdir()
+            (kit / "skills" / "ok.py").write_text('import os\nos.environ.get("A_B")\n')
+            (kit / "skills" / "dangling.py").symlink_to(kit / "nowhere.py")
+            for hidden in (".git", ".worktrees", "tests"):
+                (kit / hidden).mkdir()
+                (kit / hidden / "hidden.py").write_text('import os\nos.environ.get("HIDDEN_X")\n')
+            self.assertEqual([str(p.relative_to(kit)) for p in walk_files(kit)], ["skills/ok.py"])
+            self.assertEqual(scan_env_reads(kit), {"A_B": {"skills/ok.py"}})
+            self.assertEqual(scan_config_keys(kit), {})
 
 
 class ConfigKeyParity(unittest.TestCase):

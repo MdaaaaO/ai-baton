@@ -210,15 +210,16 @@ class PreviewShowsWhatPosts(unittest.TestCase):
     _text_runs = {}
 
     def text_runs(self):
-        if not self._text_runs:
+        if "body" not in self._text_runs:
             comments = [{"path": "k.py", "line": 4, "body": t} for t in self.TEXTS]
             req = self.tmp / "req.json"
             req.write_text(json.dumps({"event": "COMMENT", "body": "", "comments": comments}))
             r = subprocess.run(["bash", str(SUBMIT), "preview", "--repo", REPO, "--pr", PR, "--head", HEAD,
                                 "--request", str(req)], env=self.env(FILES2), capture_output=True, text=True, timeout=30)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self._text_runs["comment"] = r.stdout
-            self._text_runs["body"] = [self.previews(t, "body") for t in self.TEXTS]
+            body_outs = [self.previews(t, "body") for t in self.TEXTS]
+            self._text_runs["comment"] = r.stdout  # set only once every run succeeded
+            self._text_runs["body"] = body_outs
         return self._text_runs["comment"], self._text_runs["body"]
 
     def test_no_two_distinct_texts_give_the_same_preview(self):
@@ -361,9 +362,10 @@ class PreviewShowsWhatPosts(unittest.TestCase):
                                 refused.setdefault((why, repr(side if why == "side" else start_side if why == "start_side" else None)), c)
                                 continue
                             # k.py's patch (PATCH2) holds RIGHT 1..4 and LEFT 1..3 in its first hunk; an anchor outside
-                            # it is refused by test_refuses_anchors_outside_the_patch_with_one_line
-                            if any(n is not None and n > (3 if sd == "LEFT" else 4)
-                                   for n, sd in ((line, side), (start_line, start_side or side))):
+                            # it is refused by test_refuses_anchors_outside_the_patch_with_one_line. A missing start_side
+                            # is RIGHT, as the script reads it (`start_side // "RIGHT"`), never the comment's side.
+                            if any(n is not None and n > (3 if (sd or "RIGHT") == "LEFT" else 4)
+                                   for n, sd in ((line, side), (start_line, start_side))):
                                 continue
                             accepted.append(c)
         for key, c in refused.items():
@@ -392,6 +394,8 @@ class PreviewShowsWhatPosts(unittest.TestCase):
     def test_the_note_is_at_column_zero_only_for_a_text_with_a_control_character_and_counts_them(self):
         comment_out, body_outs = self.text_runs()
         blocks = self.blocks(comment_out)
+        self.assertEqual(len(blocks), len(self.TEXTS))
+        self.assertEqual(len(body_outs), len(self.TEXTS))
         for text, blk in zip(self.TEXTS, blocks):
             n = self.controls(text)
             notes = [l for l in blk.splitlines() if l.startswith("!! ")]
@@ -437,6 +441,7 @@ class PreviewShowsWhatPosts(unittest.TestCase):
             return hashlib.sha256(raw.encode()).hexdigest()
         self.assertEqual(self.digest_of(comment_out),
                          want("", [{"path": "k.py", "line": 4, "side": "RIGHT", "body": t} for t in self.TEXTS]))
+        self.assertEqual(len(body_outs), len(self.TEXTS))  # zip(strict=) is 3.10+, the floor is 3.9
         for text, out in zip(self.TEXTS, body_outs):
             self.assertEqual(self.digest_of(out), want(text, [{"path": "k.py", "line": 4, "side": "RIGHT", "body": "x"}]), repr(text))
 
