@@ -21,6 +21,7 @@ from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
 PR_SCAN = KIT / "skills" / "pr-scan" / "pr-scan.sh"
+LEDGER_APPEND = KIT / "skills" / "pr-review" / "scripts" / "ledger-append.sh"
 TRIVIAL = KIT / "skills" / "pr-review" / "scripts" / "trivial-check.py"
 OWNER = "acme"
 REPO = "acme/widgets"
@@ -269,16 +270,36 @@ class EnrichmentCache(unittest.TestCase):
                 self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
                 self.assertGreaterEqual(len(self.api_calls()), 3, self.api_calls())
 
-    def test_a_self_reviewed_ledger_row_does_not_stop_the_sweep(self):
-        # #870: `/pr-review --self` ends with one `self_reviewed` row, written through ledger-append.sh
+    def _append_self_reviewed(self):
         row = json.dumps({"status": "self_reviewed", "repo": REPO, "pr": PR_NUM, "head": HEAD,
                           "ts": "2026-01-03T00:00:00Z", "fixed": 2, "skipped": 1})
-        ap = subprocess.run(["bash", str(KIT / "skills" / "pr-review" / "scripts" / "ledger-append.sh"),
-                             str(self.state_dir / "ledger.jsonl")], input=row + "\n", capture_output=True, text=True, timeout=60)
+        ap = subprocess.run(["bash", str(LEDGER_APPEND), str(self.state_dir / "ledger.jsonl")],
+                            input=row + "\n", capture_output=True, text=True, timeout=60)
         self.assertEqual(ap.returncode, 0, ap.stderr)
+
+    def test_a_self_reviewed_row_leaves_another_authors_pr_unaffected(self):
+        # regression guard (#870): passes on origin/main too; the row is no decision on the head
+        self._append_self_reviewed()
         r = self.run_scan()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.row()["pr"], PR_NUM)
+
+    def test_an_own_pr_with_a_self_reviewed_row_stays_out_of_the_queue(self):
+        self._append_self_reviewed()
+        own = json.dumps([{"number": PR_NUM, "updatedAt": T1, "isDraft": False,
+                           "author": {"login": ME}, "headRefOid": HEAD}])
+        r = self.run_scan(STUB_SWEEP_JSON=own)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        queue = json.loads((self.scanout / "latest" / "queue.json").read_text())
+        self.assertEqual([x for x in queue if x["pr"] == PR_NUM], [], queue)
+
+    def test_ledger_append_takes_the_self_reviewed_shape_and_refuses_a_row_without_a_head(self):
+        self._append_self_reviewed()
+        got = json.loads((self.state_dir / "ledger.jsonl").read_text().splitlines()[-1])
+        self.assertEqual((got["status"], got["fixed"], got["skipped"]), ("self_reviewed", 2, 1))
+        bad = subprocess.run(["bash", str(LEDGER_APPEND), str(self.state_dir / "ledger.jsonl")],
+                             input='{"status":"self_reviewed","repo":"a/b","pr":1}\n', capture_output=True, text=True, timeout=60)
+        self.assertEqual(bad.returncode, 1, bad.stderr)
 
     def test_a_row_we_reviewed_or_with_our_open_thread_rereads_its_threads(self):
         reviewed = [{"user": {"login": ME}, "state": "COMMENTED", "body": "", "commit_id": HEAD, "id": 1}]
@@ -572,6 +593,17 @@ class TrivialCheckRefusesEarly(unittest.TestCase):
                 for read in ("/files", "/reviews", "graphql", "/check-runs", "/status"):
                     self.assertIn(read, calls)
                 self.assertTrue(out["eligible"], out)
+
+
+class SelfModeSkillText(unittest.TestCase):
+    def test_the_self_section_states_the_no_post_rule_and_the_ledger_row(self):
+        skill = (KIT / "skills" / "pr-review" / "SKILL.md").read_text()
+        head = skill.split("---", 2)[1]
+        self.assertIn("[--self]", head)
+        sec = skill.split("## `--self`", 1)[1].split("\n## ", 1)[0]
+        for needle in ("never calls `submit-review.sh` or `reply-threads.sh`", "posts nothing", "no commit, no push",
+                       '"status":"self_reviewed"', "scripts/ledger-append.sh", "refuses", "differs from the reviewed head"):
+            self.assertIn(needle, sec)
 
 
 if __name__ == "__main__":

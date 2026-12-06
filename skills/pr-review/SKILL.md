@@ -2,7 +2,7 @@
 name: pr-review
 description: "Reviews another's PR as the user: snapshot, trap KB, Opus pass, walks findings, posts one review, replies in threads, writes notes back to the KB and self-assessment; a trivial PR auto-approves via Sonnet. Use when reviewing a PR pr-scan surfaces or the user names; the user's own only on their explicit ask."
 metadata:
-  version: "79"
+  version: "80"
   updated: "2026-12-06"
   reviewed: "2026-11-04"
   facts: "systems.jira,systems.datalake,systems.slack,tracker.mcp_tools.search,datalake.mcp_tools.probe"
@@ -88,22 +88,18 @@ never an archive move; what it could not write it prints (exit 12), and those ar
    never assign it. **Re-review watch** (`pr-scan-monitor.sh --pr`): after a COMMENT or REQUEST_CHANGES with a posted finding, offer it once; `reference/walk.md` § 5c holds the rest.
 
 ## `--self` — review your own PR and fix the findings *(main session)*
-The PR must be the user's own (`gh pr view` author = the review login); otherwise stop with one line. Steps 0-4 run unchanged.
-Step 5 becomes a fix list: one `AskUserQuestion` per 4 findings, **Fix** · **Deep dive** · **Skip**; a Fix is applied to the
-working tree only: no commit, no push. The session never calls `submit-review.sh` or `reply-threads.sh` and posts nothing
-(steps 6-7 do not run). Step 8's flush runs as above, minus the `kb_flush` row. The run ends with one ledger row,
-`{"status":"self_reviewed","repo","pr","head","fixed","skipped"}`, through `scripts/ledger-append.sh`; `pr-scan.sh` reads it as no decision on the head.
-
-## Auto-approve path for trivial PRs *(`auto-runner` + main session)*
-Docs-only PRs and dependency patch bumps that pass `scripts/trivial-check.py` skip steps 3–5 (`pr-scan` flags them `A`). The
-whole contract: `reference/auto-approve.md`.
-
-## Unattended auto-COMMENT path for direct review requests *(`review-runner` + main session; opt-in)*
-
-For PRs `pr-scan` flags `C` (`auto_comment` in `config.json`, `mode` off by default): steps 1–4 run unchanged, only the walk and
-the Submit prompt are skipped, and only for a `COMMENT` with no STOP finding — or an `APPROVE` on a clean sheet when
-`auto_comment.approve_on_clean` is `live` (`shadow` posts the COMMENT and ledgers the verdict). Clean-sheet definition: the
-header of `scripts/submit-review.sh`; spawn, `on_stop`, modes, logging, kill switch: `reference/runner.md` § `--unattended`.
+The PR must be the user's own (`gh pr view` author = the review login). If it is not, `--self` refuses with one line and
+says to run a normal review (no `--self`). Steps 0-4 run as above, with these differences: `own-pr` and `draft` in the
+`preflight:` line are expected, not flags (no § 0b question), and the authoring session's own claim on the PR is not a
+collision; the claim is released at the end of the run, not at a post.
+Step 5 becomes a fix list: one `AskUserQuestion` per 4 findings, **Fix** · **Deep dive** · **Skip**. A Fix is applied only in
+the checkout of the PR's head branch (found, else made as a worktree), in the working tree: no commit, no push. If that
+checkout's `HEAD` differs from the reviewed head, nothing is applied: the user re-runs `--self`.
+The session never calls `submit-review.sh` or `reply-threads.sh` and posts nothing (steps 6-7 do not run). Step 8's flush runs
+as above, minus the `kb_flush` row and minus the `ticket-open` offer in item 4 unless the user asks for it. The run ends with
+one ledger row through `scripts/ledger-append.sh`:
+`{"status":"self_reviewed","repo","pr","head","ts","fixed","skipped"}`, with `fixed` and `skipped` the counts of the fix list's
+Fix and Skip answers; `pr-scan.sh` reads it as no decision on the head.
 
 **The user's own PRs** never arrive as `C` rows (`pr-scan` excludes them) and the submit refuses them (exit 8) — except when the
 user explicitly asked for reviews of their own PRs (a lane told to review every PR of one epic, theirs included): then the
@@ -112,6 +108,6 @@ lane's `submit-review.sh` calls, which admit a `COMMENT` only (never APPROVE or 
 it from config, or for a lane the user did not point at their own PRs.
 
 ## Not in scope
-Our own PRs (`pr-open`, `pr-watch`, `pr-event-brief`) beyond the opt-in COMMENT above; merging (`pr-merge.sh` in `pr-watch`);
+Our own PRs (`pr-open`, `pr-watch`, `pr-event-brief`) beyond the opt-in COMMENT above and `--self`; merging (`pr-merge.sh` in `pr-watch`);
 re-requesting the `github.review_bot`; review asks — Slack drafts only where `systems.slack` (`pr-open`); unattended
 REQUEST_CHANGES.
