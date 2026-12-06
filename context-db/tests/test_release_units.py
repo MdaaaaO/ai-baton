@@ -146,6 +146,29 @@ class ReleaseBumps(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertIn(f'updated: "{datetime.now(timezone.utc).date().isoformat()}"', k.text("skills/changed/SKILL.md"))
 
+    def test_a_clock_behind_the_base_tip_writes_the_tips_date_and_a_second_run_changes_nothing(self):
+        # the cutter's clock (injected) is two days behind the newest commit's UTC date: the script writes that
+        # commit's date, the gate's floor, not its own today; the ordinary case is the test below
+        from datetime import datetime, timedelta, timezone
+        from unittest import mock
+        import review_gate as gate
+        with tempfile.TemporaryDirectory() as tmp:
+            k = Kit(tmp)
+            k.write("skills/changed/run.sh", "#!/bin/sh\n"); k.commit("feat: x")
+            tip = gate.commit_day("HEAD", k.root)
+            behind = (datetime.fromisoformat(tip) - timedelta(days=2)).date().isoformat()
+            with mock.patch.object(release_units, "utc_today", return_value=behind):
+                rc, out, err = k.run()
+                self.assertEqual((rc, err), (0, ""), out)
+                self.assertIn(f"bump  skills/changed/SKILL.md  3 → 4  updated {tip}", out)
+                k.commit("chore(release): bump changed units")
+                before = k.text("skills/changed/SKILL.md")
+                rc, out, _err = k.run()
+                self.assertEqual(rc, 0)
+                self.assertIn("keep  skills/changed/SKILL.md  4 (already 4 > 3 at v0.1.0)", out)
+                self.assertEqual(k.text("skills/changed/SKILL.md"), before)
+                self.assertEqual(sh(k.root, "git", "status", "--porcelain"), "")
+
     def test_the_default_date_is_utc_today_and_inside_the_gates_window(self):
         # the gate's window for a bump row: the base tip's commit date in UTC .. tomorrow in UTC; the script writes
         # UTC today, which is never before a commit already made nor past tomorrow

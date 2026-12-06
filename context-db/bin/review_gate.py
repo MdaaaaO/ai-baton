@@ -285,6 +285,17 @@ def meta_line(text: str, key: str) -> int:
     return 1
 
 
+def commit_day(ref: str, cwd: Path = KIT) -> str:
+    """The UTC date of `ref`'s committer time: the floor of a release's bumped `updated`. The gate reads it at the
+    base tip; release_units.release_day reads the newest of the commits since the tag on the release branch, a set
+    that holds the base tip, so the script never writes a date this floor refuses."""
+    return utc_day(int(git("show", "-s", "--format=%ct", ref, cwd=cwd).strip()))
+
+
+def utc_day(ts: int) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).date().isoformat()
+
+
 def is_unit_file(path: str) -> bool:
     """`skills/<x>/SKILL.md` or `agents/<x>.md`: the file that carries a unit's frontmatter."""
     parts = path.split("/")
@@ -332,7 +343,7 @@ def release_findings(base: str, head: str, release: str, cwd: Path, files: dict[
              "the base in, or cut the release again, if the base changed it after the cut)")
     t_base, t_head = unit_tree(base, cwd), unit_tree(head, cwd)
     # a bump row's `updated` is the release date: no older than the base tip's commit (UTC), never the unit's old date
-    cut = datetime.fromtimestamp(int(git("show", "-s", "--format=%ct", base, cwd=cwd).strip()), timezone.utc).date().isoformat()
+    cut = commit_day(base, cwd)
     out: list[str] = []
     done: set[str] = set()  # paths already refused with a more specific message
     judged = {row[0] for row in planned}
@@ -357,7 +368,7 @@ def release_findings(base: str, head: str, release: str, cwd: Path, files: dict[
         if not ru.DATE.match(u_head or "") or u_head < cut or u_head > latest_date():
             out.append(f"[STOP] {unit}:{meta_line(after, 'updated')} — release {release}: `metadata.updated` is "
                        f"{u_head!r}; the bump sets the release date: a YYYY-MM-DD from {cut} (the base tip's commit "
-                       f"date in UTC) to {latest_date()} (tomorrow in UTC); {again} ({RULE_BUMP})")
+                       f"date in UTC) to {latest_date()} (tomorrow in UTC); {again}; a date past tomorrow means the cutting machine's clock is ahead: check it first ({RULE_BUMP})")
             done.add(unit)
             continue
         try:

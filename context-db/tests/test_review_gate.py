@@ -454,6 +454,25 @@ class ReleasePr(unittest.TestCase):
                     self.assert_refused(r, f"skills/demo/SKILL.md:6 — release 0.2.0: `metadata.updated` is {day!r}; the "
                                            f"bump sets the release date: a YYYY-MM-DD from {cut} (the base tip's commit "
                                            f"date in UTC) to {tomorrow} (tomorrow in UTC)")
+                    if day == "2099-01-01":
+                        self.assertIn("the cutting machine's clock is ahead: check it first", r.gate()[0])
+
+    def test_a_release_cut_by_a_clock_behind_the_base_tip_passes_its_own_gate(self):
+        # the base tip is committed two days after the cutter's (injected) today; release_units writes the tip's
+        # date and the gate, whose floor is that date, passes it
+        from unittest import mock
+        import release_units
+        with tempfile.TemporaryDirectory() as tmp:
+            r = self.released(tmp)
+            ahead = (datetime.now(timezone.utc) + timedelta(hours=12)).date().isoformat()
+            sh(r.root, "git", "checkout", "-q", "main")
+            env = {**hermetic_env(r.root), "GIT_COMMITTER_DATE": f"{ahead}T00:30:00Z"}
+            subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "tip"], cwd=r.root, env=env, check=True)
+            sh(r.root, "git", "checkout", "-q", "release/v0.2.0"); sh(r.root, "git", "merge", "-q", "main")
+            behind = (datetime.fromisoformat(ahead) - timedelta(days=2)).date().isoformat()
+            with mock.patch.object(release_units, "utc_today", return_value=behind):
+                self.assertIn(f"updated {ahead}", self.bump(r))
+            self.assertEqual(r.gate(), [])
 
     def test_a_mode_change_of_the_bumped_unit_file_is_refused(self):
         # the bump row's own file: the right text with an executable bit is still not the planned bump

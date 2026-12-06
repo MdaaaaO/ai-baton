@@ -17,8 +17,8 @@ Left as it is:
   release_units.py [--repo DIR] [--since REF] [--date YYYY-MM-DD] [--dry-run]
 
 `--since` defaults to the newest `v[0-9]*` tag reachable from HEAD (`git describe`, the tag lookup conventional-release
-uses). `--date` defaults to today in UTC, the gate's clock: on a release PR it accepts a bumped unit's `updated` from the
-base tip's commit date in UTC to tomorrow in UTC. Prints one line per changed unit (`bump`, `keep`) and a summary.
+uses). `--date` defaults to the later of today in UTC and the newest commit date (UTC) since the tag: on a release PR the gate
+accepts a bumped unit's `updated` from the base tip's commit date in UTC to tomorrow in UTC (release_day). Prints one line per changed unit (`bump`, `keep`) and a summary.
 Exit 0 done (also when nothing needed a bump), 1 a unit's version or updated line is missing or not an integer
 (nothing is written) or a write failed, 2 a usage error, no release tag, or a failed git call. Stdlib only.
 """
@@ -127,18 +127,32 @@ def plan(cwd: Path, since: str, ref: str = "HEAD") -> list[tuple[str, int | None
     return out
 
 
+def utc_today() -> str:
+    """Today in UTC, the gate's clock (a test injects a skewed one here)."""
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def release_day(cwd: Path, since: str, today: str) -> str:
+    """The `updated` a bump writes: the later of `today` (UTC) and the newest commit date (UTC) since `since` up to
+    HEAD. The gate's floor is the base tip's commit date (review_gate.commit_day); the base tip is one of these
+    commits, so a cutter whose clock is behind, or who cuts minutes after a merge that landed past UTC midnight,
+    still writes a date the gate accepts. A clock more than a day ahead writes a date the gate refuses as too late,
+    and its message says to check the clock."""
+    stamps = [int(t) for t in git(cwd, "log", "--format=%ct", f"{since}..HEAD").split()]
+    return max([today, *(gate.utc_day(t) for t in stamps)])
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="bump metadata.version/updated of every unit changed since the last release tag")
     ap.add_argument("--repo", type=Path, default=None, help="the kit checkout (default: the working directory's git top level)")
     ap.add_argument("--since", default=None, help="the ref to diff from (default: the newest v[0-9]* tag reachable from HEAD)")
-    ap.add_argument("--date", default=None, help="metadata.updated to set, YYYY-MM-DD (default: today in UTC)")
+    ap.add_argument("--date", default=None, help="metadata.updated to set, YYYY-MM-DD (default: the later of today in UTC and the newest commit date since the tag)")
     ap.add_argument("--dry-run", action="store_true", help="print what would be bumped, write nothing")
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:
         return 0 if e.code == 0 else 2
-    # UTC, the gate's clock: on or after the base tip's commit date, never past tomorrow in UTC
-    day = a.date if a.date is not None else datetime.now(timezone.utc).date().isoformat()
+    day = a.date if a.date is not None else utc_today()
     try:
         if not DATE.match(day):
             raise ValueError(day)
@@ -151,6 +165,8 @@ def main(argv: list[str] | None = None) -> int:
         since = a.since or last_tag(cwd)
         git(cwd, "rev-parse", "--verify", "--quiet", f"{since}^{{commit}}")
         rows = plan(cwd, since)
+        if a.date is None:
+            day = release_day(cwd, since, day)
         writes = {}
         for unit, v_tag, _v_head, action in rows:
             if action == "bump":
