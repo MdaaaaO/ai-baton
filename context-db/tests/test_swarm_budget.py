@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -285,19 +285,41 @@ class SpendReading(BudgetCase):
         self.write_subagent(ORCH, "w7", [turn("w7-1", usd=3.0)])
         self.plan("7")
         self.assign("7", "w7", "subagent", "--cap-usd", "2")
-        self.assertIn("over-budget 7 kind=spend value=3.0 cap=2.0", self.sweep())
-        self.assertIn("over-budget 7 spent=3.00 cap=2.00", self.ok(SWARM, "tick", EPIC))
+        self.assertIn("signal 7 kind=spend value=3.00 cap=2.00 action=replace-worker", self.sweep())
+        self.assertIn("signal 7 kind=spend value=3.00 cap=2.00 action=replace-worker", self.ok(SWARM, "tick", EPIC))
 
-    def test_past_the_epic_cap_tick_assigns_nothing_and_the_digest_says_so(self):
+    def epic_over(self, **config) -> None:
+        if config:
+            self.config(**config)
         self.write_session(ORCH, [turn("o1", usd=11.0)])
         self.plan("7", "8", epic_usd=10)
         self.assign("7", None)
+        self.ok(SWARM, "progress", EPIC, "7", "--spent", "4")
         self.sweep("--session-id", ORCH)
-        tick = self.ok(SWARM, "tick", EPIC)
+
+    def test_past_the_epic_cap_the_tick_and_the_digest_signal_the_owner_and_the_pool_stays_open(self):
+        """DW-3: the epic cap is one signal line with its action, what drove it, and `assignable` open."""
+        self.epic_over()
+        tick = self.ok(SWARM, "tick", EPIC, "--session-id", ORCH)
+        self.assertEqual(re.findall(r"(?m)^signal epic .*$", tick),
+                         ["signal epic kind=spend value=15.00 cap=10.00 action=owner per_child=4.00 top=7"])
+        self.assertRegex(tick, r"(?m)^assignable 8$")
+        self.assertNotIn("no-assign", tick)
+        digest = self.ok(BUDGET, "digest", EPIC)
+        self.assertIn("Signal: the epic spent $15.00 of $10.00 ($4.00 per child; most on 7); recommended: the owner "
+                      "raises the epic cap with --decision, or ends the epic", digest)
+        self.assertNotIn("Epic cap reached", digest)
+        self.assertFalse(self.stop_file().exists())
+
+    def test_past_the_epic_cap_with_the_hard_stop_tick_assigns_nothing_and_the_digest_says_so(self):
+        """DW-4: armed, the epic cap stops, as before."""
+        self.epic_over(hard_stop=True)
+        tick = self.ok(SWARM, "tick", EPIC, "--session-id", ORCH)
         self.assertRegex(tick, r"no-assign .*epic budget at its cap")
+        self.assertNotRegex(tick, r"(?m)^assignable ")
         digest = self.ok(BUDGET, "digest", EPIC)
         self.assertIn("Epic cap reached", digest)
-        self.assertIn("$11.00 of $10.00", digest)
+        self.assertIn("$15.00 of $10.00", digest)  # the orchestrator's $11 and the row's $4 outside its session
 
     def test_status_and_digest_write_nothing_and_read_no_transcript(self):
         self.write_subagent(ORCH, "w7", [turn("w7-1", usd=3.0)])
@@ -364,7 +386,10 @@ class PeerMeter(BudgetCase):
         self.plan("7", "8")
         self.running_peer()
         self.grow("peer-sid", turn("p2", tools=self.forks(5, "q")))
-        self.assertIn("over budget: 7 made 5 forks, cap 4", self.tick()["no_assign"])
+        t = self.tick()
+        self.assertEqual([(x["ticket"], x["kind"], x["value"], x["action"]) for x in t["signals"]],
+                         [("7", "forks", 5, "replace-worker")])
+        self.assertEqual(t["no_assign"], [])
 
     def test_a_smaller_reading_never_lowers_it(self):
         self.plan("7")
@@ -419,8 +444,8 @@ class PeerMeter(BudgetCase):
         self.sweep()
         self.grow("peer-sid", turn("p1", tools=self.forks(5)), *fat_turns(29))
         out = self.sweep()
-        self.assertEqual(len(re.findall(r"(?m)^over-budget \d+ kind=forks", out)), 1, out)
-        self.assertEqual(len(re.findall(r"(?m)^over-budget \d+ kind=split", out)), 1, out)
+        self.assertEqual(len(re.findall(r"(?m)^signal \d+ kind=forks", out)), 1, out)
+        self.assertEqual(len(re.findall(r"(?m)^signal \d+ kind=split", out)), 1, out)
 
     def test_a_row_that_held_the_meter_and_ended_is_paid_and_the_new_row_starts_clean(self):
         grown = {"worker": "lane-8", "kind": "peer", "usage": 7.0, "reported": None, "forks": 3, "split_streak": 0, "under": None}
@@ -429,7 +454,8 @@ class PeerMeter(BudgetCase):
                "spend": {"orchestrators": {}, "current": None, "meters": {"ref": {"holder": "7", "usage": 5.0, "forks": 2, "reported": 0}}}}
         swarm_budget.meter_reading(led, "ref", {"8": grown}, "now")
         self.assertEqual((led["tickets"]["7"]["spent"], led["tickets"]["8"]["spent"]), (4.0, 0))
-        self.assertEqual(led["spend"]["meters"]["ref"], {"holder": "8", "usage": 7.0, "forks": 3, "reported": 0})
+        self.assertEqual(led["spend"]["meters"]["ref"], {"holder": "8", "usage": 7.0, "forks": 3, "reported": 0,
+                                                         "tokens": 0, "cache_read": 0})
 
 
 class OtherCaps(BudgetCase):
@@ -442,10 +468,10 @@ class OtherCaps(BudgetCase):
 
     def test_the_default_fork_cap_flags_the_fifth(self):
         self.forks(4)
-        self.assertNotIn("over-budget", self.sweep())
+        self.assertNotIn("signal", self.sweep())
         self.setUp()
         self.forks(5)
-        self.assertIn("over-budget 7 kind=forks value=5 cap=4", self.sweep())
+        self.assertIn("signal 7 kind=forks value=5 cap=4", self.sweep())
 
     def test_the_minute_cap_runs_from_the_last_assignment(self):
         self.config(worker_minutes=30)
@@ -454,9 +480,9 @@ class OtherCaps(BudgetCase):
         self.assign("7", "w7")
         begun = self.assign_time()
         at = begun + timedelta(minutes=30, seconds=59)
-        self.assertNotIn("over-budget", self.sweep("--now", at.strftime(swarm.LEDGER_TIME)))
+        self.assertNotIn("signal", self.sweep("--now", at.strftime(swarm.LEDGER_TIME)))
         at = begun + timedelta(minutes=31)
-        self.assertIn("over-budget 7 kind=minutes value=31 cap=30", self.sweep("--now", at.strftime(swarm.LEDGER_TIME)))
+        self.assertIn("signal 7 kind=minutes value=31 cap=30", self.sweep("--now", at.strftime(swarm.LEDGER_TIME)))
 
     def test_a_rebrief_restarts_the_minute_clock(self):
         self.config(worker_minutes=30)
@@ -466,7 +492,7 @@ class OtherCaps(BudgetCase):
         self.ok(SWARM, "assign", EPIC, "7", "--rebrief")
         rebriefed = swarm.parse_time(self.ledger()["log"][-1]["at"])
         at = rebriefed + timedelta(minutes=30, seconds=59)
-        self.assertNotIn("over-budget", self.sweep("--now", at.strftime(swarm.LEDGER_TIME)))
+        self.assertNotIn("signal", self.sweep("--now", at.strftime(swarm.LEDGER_TIME)))
 
     def test_a_cap_cannot_be_negative(self):
         self.plan("7")
@@ -479,7 +505,7 @@ class OtherCaps(BudgetCase):
         head = "a" * 40
         self.ok(SWARM, "apply", EPIC, f"READY 7 {head} v=1 id=abc1 from=lane-7")
         later = self.assign_time() + timedelta(hours=5)
-        self.assertNotIn("over-budget", self.sweep("--now", later.strftime(swarm.LEDGER_TIME)))
+        self.assertNotIn("signal", self.sweep("--now", later.strftime(swarm.LEDGER_TIME)))
 
     def test_caps_prints_the_four_field_names(self):
         self.config(worker_usd=5, worker_minutes=60)
@@ -515,7 +541,7 @@ class OtherCaps(BudgetCase):
         self.config(worker_forks=9)
         self.forks(3)
         self.ok(BUDGET, "caps", EPIC, "7", "--forks", "2")
-        self.assertIn("over-budget 7 kind=forks value=3 cap=2", self.sweep())
+        self.assertIn("signal 7 kind=forks value=3 cap=2", self.sweep())
 
     def test_a_cap_that_does_not_parse_refuses_the_next_spawn(self):
         self.config(worker_usd="ten", split_turns=True)
@@ -532,7 +558,7 @@ class OtherCaps(BudgetCase):
         self.assign("7", "w7")
         at = self.assign_time() + timedelta(days=30)
         out = self.sweep("--now", at.strftime(swarm.LEDGER_TIME))
-        self.assertNotIn("over-budget", out)
+        self.assertNotIn("signal", out)
         self.assertNotIn("no-spawn", out)
         self.assertEqual(self.ok(BUDGET, "caps", EPIC, "7").splitlines(),
                          ["spend_usd: none", "forks: none", "minutes: none", "split_turns: none"])
@@ -543,7 +569,7 @@ class OtherCaps(BudgetCase):
         self.write_session(ORCH, fat_turns(29))
         self.plan("7")
         out = self.sweep("--session-id", ORCH)
-        self.assertNotIn("over-budget", out)
+        self.assertNotIn("signal", out)
 
     def test_a_key_left_out_keeps_its_default(self):
         self.config(worker_usd=5)
@@ -582,10 +608,25 @@ class HardStop(BudgetCase):
         self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
         self.assertIn("STOP", p.stderr)
 
+    def test_under_the_written_stop_a_replacement_is_refused_like_an_assign_and_the_signal_is_the_owners(self):
+        """Re-brief 2, WARN 1: a replacement is a spawn; under the STOP it gets the plain `assign`'s line, and no signal
+        recommends it."""
+        self.breach(hard_stop=True)
+        self.assertIn("signal 7 kind=spend value=3.00 cap=2.00 action=stopped", self.sweep())
+        self.assertIn("signal 7 kind=spend value=3.00 cap=2.00 action=stopped", self.ok(SWARM, "tick", EPIC))
+        self.assertIn("recommended: the STOP stands (swarm.budget.hard_stop)", self.ok(BUDGET, "digest", EPIC))
+        plain = self.run_script(SWARM, "assign", EPIC, "8", "--kind", "subagent", "--name", "lane-8", "--branch", "feat/8-x")
+        swap = self.run_script(SWARM, "assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b")
+        self.assertEqual((plain.returncode, swap.returncode), (3, 3), plain.stderr + swap.stderr)
+        self.assertIn(f"8: not assigned: STOP on {EPIC}", plain.stderr)
+        self.assertEqual(swap.stderr.replace("7: not assigned", "<t>: not assigned"),
+                         plain.stderr.replace("8: not assigned", "<t>: not assigned"))
+        self.assertEqual(self.row()["worker"]["name"], "lane-7")
+
     def test_with_the_stop_off_a_breach_writes_no_file(self):
         self.breach(hard_stop=False)
         out = self.sweep()
-        self.assertIn("over-budget 7", out)
+        self.assertIn("signal 7", out)
         self.assertNotIn("hard-stop", out)
         self.assertFalse(self.stop_file().exists())
 
@@ -719,10 +760,10 @@ class SplitBreach(BudgetCase):
         return self.sweep()
 
     def test_the_tenth_turn_on_the_hint_is_the_breach(self):
-        self.assertNotIn("over-budget", self.worker(fat_turns(28)))  # a window of 20: the hint has been on for 9 turns
+        self.assertNotIn("signal", self.worker(fat_turns(28)))  # a window of 20: the hint has been on for 9 turns
         self.assertEqual(self.row()["spend"]["w7"]["split_streak"], 9)
         self.setUp()
-        self.assertIn("over-budget 7 kind=split value=10 cap=10", self.worker(fat_turns(29)))
+        self.assertIn("signal 7 kind=split value=10 cap=10", self.worker(fat_turns(29)))
 
     def test_it_trips_the_hard_stop_like_a_dollar_breach(self):
         self.config(hard_stop=True)
@@ -732,25 +773,26 @@ class SplitBreach(BudgetCase):
 
     def test_the_digest_names_it(self):
         self.worker(fat_turns(29))
-        self.assertIn("Over budget: 7 carried the split hint for 10 turns, cap 10.", self.ok(BUDGET, "digest", EPIC))
+        self.assertIn("Signal: 7 carried the split hint for 10 turns, cap 10; recommended: replace the worker with a fresh one",
+                      self.ok(BUDGET, "digest", EPIC))
 
     def test_a_compaction_resets_the_streak(self):
         turns = [*fat_turns(40), {"type": "user", "isCompactSummary": True}, *fat_turns(5, prefix="after")]
-        self.assertNotIn("over-budget", self.worker(turns))
+        self.assertNotIn("signal", self.worker(turns))
         self.assertEqual(self.row()["spend"]["w7"]["split_streak"], 0)
 
     def test_a_thin_stretch_resets_the_streak(self):
         turns = [*fat_turns(40), *[turn(f"thin{i}", ctx=1000) for i in range(6)]]
-        self.assertNotIn("over-budget", self.worker(turns))
+        self.assertNotIn("signal", self.worker(turns))
         self.assertEqual(self.row()["spend"]["w7"]["split_streak"], 0)
 
     def test_a_streaming_request_counts_as_one_turn(self):
         turns = [t for f in fat_turns(29) for t in (f, f)]
-        self.assertIn("over-budget 7 kind=split value=10", self.worker(turns))
+        self.assertIn("signal 7 kind=split value=10", self.worker(turns))
 
     def test_the_stats_lines_threshold_is_the_one_read(self):
         self.env["SESSION_STATS_SPLIT_THRESHOLD"] = str(FAT + 1)
-        self.assertNotIn("over-budget", self.worker(fat_turns(40)))
+        self.assertNotIn("signal", self.worker(fat_turns(40)))
 
     def test_the_last_turn_agrees_with_the_stats_line(self):
         cases = {"under a window": fat_turns(19), "a full window": fat_turns(20), "long": fat_turns(40),
@@ -768,14 +810,14 @@ class SplitBreach(BudgetCase):
 
     def test_the_config_sets_the_turns(self):
         self.config(split_turns=3)
-        self.assertIn("over-budget 7 kind=split value=9 cap=3", self.worker(fat_turns(28)))
+        self.assertIn("signal 7 kind=split value=9 cap=3", self.worker(fat_turns(28)))
 
     def test_the_orchestrators_own_hint_is_a_breach_of_the_epic(self):
         self.config(hard_stop=True)
         self.write_session(ORCH, fat_turns(29))
         self.plan("7")
         out = self.sweep("--session-id", ORCH)
-        self.assertIn("over-budget orchestrator kind=split value=10 cap=10", out)
+        self.assertIn("signal orchestrator kind=split value=10 cap=10", out)
         self.assertTrue(self.stop_file().exists())
 
     def test_a_worker_past_its_run_carries_no_split_breach(self):
@@ -783,7 +825,130 @@ class SplitBreach(BudgetCase):
         self.plan("7")
         self.assign("7", "w7")
         self.ok(SWARM, "apply", EPIC, f"READY 7 {'a' * 40} v=1 id=abc1 from=lane-7")
-        self.assertNotIn("over-budget", self.sweep())
+        self.assertNotIn("signal", self.sweep())
+
+
+class VolumeSignal(BudgetCase):
+    """DW-5: the same signal from a token threshold and from a cache-read threshold, each a config key with a default."""
+
+    def worker(self, turns: list[dict], **config) -> dict:
+        self.config(**config)
+        self.write_subagent(ORCH, "w7", turns)
+        self.plan("7", "8")
+        self.assign("7", "w7")
+        return self.tick()
+
+    def test_each_key_has_a_default(self):
+        with mock.patch.dict(os.environ, {"CONTEXT_ROOT": str(self.root), "HOME": str(self.tmp)}):
+            cfg, errors = swarm_budget.config_caps()
+        self.assertEqual((cfg["tokens"], cfg["cache_read"], errors), (4_000_000, 50_000_000, []))
+
+    def test_a_worker_past_the_cache_read_threshold_signals_a_replacement(self):
+        t = self.worker(fat_turns(6), cache_read=1_000_000)  # 6 turns of a 200k prefix: 1.2M read from the cache
+        self.assertEqual([(x["ticket"], x["kind"], x["value"], x["cap"], x["action"]) for x in t["signals"]],
+                         [("7", "cache_read", 1_200_000, 1_000_000, "replace-worker")])
+        self.assertEqual((t["assignable"], t["no_assign"]), (["8"], []))
+        self.assertEqual(self.row()["spend"]["w7"]["cache_read"], 1_200_000)
+
+    def test_a_worker_past_the_token_threshold_signals_a_replacement(self):
+        t = self.worker([turn("w7-1", usd=0.03)], tokens=1_000)  # 2000 output tokens on the sonnet row
+        self.assertRegex(self.ok(SWARM, "tick", EPIC), r"(?m)^signal 7 kind=tokens value=2000 cap=1000 action=replace-worker$")
+        self.assertEqual((t["assignable"], t["no_assign"]), (["8"], []))
+        self.assertIn("Signal: 7 used 2000 tokens, cap 1000; recommended: replace the worker", self.ok(BUDGET, "digest", EPIC))
+
+    def test_the_orchestrators_session_past_a_threshold_signals_a_hand_off(self):
+        self.config(tokens=1_000)
+        self.write_session(ORCH, [turn("o1", usd=0.03)])
+        self.plan("7")
+        t = self.tick("--session-id", ORCH)
+        self.assertEqual([(x["scope"], x["kind"], x["action"]) for x in t["signals"]], [("orchestrator", "tokens", "hand-off")])
+        self.assertEqual(t["assignable"], ["7"])
+
+    def test_under_the_defaults_and_with_a_null_key_nothing_signals(self):
+        self.assertEqual(self.worker(fat_turns(6))["signals"], [])
+        self.setUp()
+        self.assertEqual(self.worker(fat_turns(6), cache_read=None, tokens=None)["signals"], [])
+
+
+class RebriefPastAnyCap(BudgetCase):
+    """Re-brief 1, WARN 2: `assign --rebrief` is refused past any of the run's caps, not only dollars, and names the cap."""
+
+    def run_on(self, turns: list[dict], **config) -> None:
+        self.config(**config)
+        self.write_subagent(ORCH, "w7", turns)
+        self.plan("7")
+        self.assign("7", "w7")
+        self.sweep()
+
+    def refused_rebrief(self) -> str:
+        before = self.row()["rebriefs"]
+        p = self.run_script(SWARM, "assign", EPIC, "7", "--rebrief")
+        self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+        self.assertEqual(self.row()["rebriefs"], before)
+        self.assertIn("replace the worker", p.stderr)
+        return p.stderr
+
+    def test_past_the_fork_cap(self):
+        self.run_on([turn("w7-1", tools=tuple(f"toolu_{i}" for i in range(5)))])
+        self.assertIn("the run is past forks cap (5 of 4)", self.refused_rebrief())
+
+    def test_past_the_minute_cap(self):
+        self.run_on([turn("w7-1")], worker_minutes=30)
+        path = self.root / "state" / "swarm" / f"{EPIC}.json"
+        led = json.loads(path.read_text(encoding="utf-8"))
+        begun = (datetime.now(timezone.utc) - timedelta(minutes=45)).strftime(swarm.LEDGER_TIME)
+        for e in led["log"]:
+            if e.get("ticket") == "7" and e.get("act") == "assign":
+                e["at"] = begun
+        path.write_text(json.dumps(led), encoding="utf-8")
+        self.assertRegex(self.refused_rebrief(), r"the run is past minutes cap \(4[5-9] of 30\)")
+
+    def test_past_the_split_cap(self):
+        self.run_on(fat_turns(29))
+        self.assertIn("the run is past split cap (10 of 10)", self.refused_rebrief())
+
+    def test_past_the_token_threshold(self):
+        self.run_on([turn("w7-1", usd=0.03)], tokens=1_000)
+        self.assertIn("the run is past tokens cap (2000 of 1000)", self.refused_rebrief())
+
+    def test_past_the_cache_read_threshold(self):
+        self.run_on(fat_turns(6), cache_read=1_000_000)
+        self.assertIn("the run is past cache_read cap (1200000 of 1000000)", self.refused_rebrief())
+
+    def test_under_every_cap_the_rebrief_goes_on_and_a_fresh_spawn_starts_clean(self):
+        self.run_on([turn("w7-1", usd=0.03)])
+        self.ok(SWARM, "assign", EPIC, "7", "--rebrief")
+        self.setUp()
+        self.run_on([turn("w7-1", usd=0.03)], tokens=1_000)
+        self.ok(SWARM, "assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b", "--ref", "w7b")
+        self.assertEqual(self.row()["retired"], [{"name": "lane-7", "ref": "w7"}])
+        self.ok(SWARM, "assign", EPIC, "7", "--rebrief")
+
+    def test_the_replacement_comes_first_and_its_ref_after_unread_until_then(self):
+        """Re-brief 2, WARN 2: the ledger first, the spawn after. No --ref on the replacement; the run is unread, never
+        zero, until `progress --ref` records the new spawn's; the old ref is refused there."""
+        self.run_on([turn("w7-1", usd=0.03)], tokens=1_000)
+        self.ok(SWARM, "assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b")
+        r = self.row()
+        self.assertEqual((r["worker"]["name"], r["worker"]["ref"], r["retired"]), ("lane-7b", None, [{"name": "lane-7", "ref": "w7"}]))
+        self.assertIn("spend-unread 7", self.sweep())
+        p = self.run_script(SWARM, "progress", EPIC, "7", "--ref", "w7")
+        self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+        self.assertIn("ref w7 is a run replaced past its cap", p.stderr)
+        self.write_subagent(ORCH, "w7b", [turn("w7b-1")])
+        self.ok(SWARM, "progress", EPIC, "7", "--ref", "w7b")
+        self.assertNotIn("signal", self.sweep())
+
+    def test_the_digest_shows_the_fresh_run_against_its_cap_and_the_row_total_beside_it(self):
+        """Re-brief 1, FF1."""
+        self.config()
+        self.plan("7")
+        self.ok(SWARM, "add", EPIC, "7", "--update", "--cap-usd", "2")
+        self.ok(SWARM, "approve", EPIC, "--decision", "go")
+        self.assign("7", None)
+        self.ok(SWARM, "progress", EPIC, "7", "--spent", "3")
+        self.ok(SWARM, "assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b", "--ref", "w7b")
+        self.assertIn("lane-7b: $0.00 / $2.00 (row total $3.00)", self.ok(BUDGET, "digest", EPIC))
 
 
 class TickHook(BudgetCase):
@@ -800,8 +965,7 @@ class TickHook(BudgetCase):
         self.assign("7", "w7", "subagent", "--cap-usd", "2")
         out = self.ok(SWARM, "tick", EPIC)
         self.assertEqual(self.row()["spent"], 3.0)
-        self.assertIn("over-budget 7 spent=3.00 cap=2.00", out)
-        self.assertNotIn("kind=spend", out, "a dollar breach prints once, the tick's own line")
+        self.assertEqual(len(re.findall(r"(?m)^signal 7 kind=spend value=3.00 cap=2.00 action=replace-worker$", out)), 1, out)
 
     def test_a_dollar_breach_on_a_worker_leaves_the_pool_open(self):
         self.write_subagent(ORCH, "w7", [turn("w7-1", usd=3.0)])
@@ -811,40 +975,51 @@ class TickHook(BudgetCase):
         self.assertEqual(t["assignable"], ["8"])
         self.assertEqual(t["no_assign"], [])
 
-    def test_a_fork_breach_reaches_no_assign_and_empties_assignable(self):
+    def test_a_fork_breach_is_one_signal_line_and_the_pool_stays_open(self):
+        """DW-3: a worker's cap is a signal with its action; `assignable` stays open."""
+        self.forks_over()
+        t = self.tick()
+        self.assertEqual((t["assignable"], t["no_assign"]), (["8"], []))
+        out = self.ok(SWARM, "tick", EPIC)
+        self.assertEqual(re.findall(r"(?m)^signal .*$", out), ["signal 7 kind=forks value=5 cap=4 action=replace-worker"])
+
+    def test_with_the_hard_stop_a_fork_breach_reaches_no_assign(self):
+        self.config(hard_stop=True)
         self.forks_over()
         t = self.tick()
         self.assertIn("over budget: 7 made 5 forks, cap 4", t["no_assign"])
         self.assertEqual(t["assignable"], [])
-        out = self.ok(SWARM, "tick", EPIC)
-        self.assertRegex(out, r"(?m)^over-budget 7 kind=forks value=5 cap=4$")
-        self.assertRegex(out, r"(?m)^no-assign over budget: 7 made 5 forks, cap 4$")
 
-    def test_a_minute_breach_reaches_no_assign(self):
+    def test_a_minute_breach_is_a_signal(self):
         self.config(worker_minutes=30)
         self.write_subagent(ORCH, "w7", [turn("w7-1")])
         self.plan("7", "8")
         self.assign("7", "w7")
         at = self.assign_time() + timedelta(minutes=31)
         t = self.tick("--now", at.strftime(swarm.LEDGER_TIME))
-        self.assertIn("over budget: 7 ran 31 minutes, cap 30", t["no_assign"])
-        self.assertEqual(t["assignable"], [])
+        self.assertEqual([(x["kind"], x["value"], x["action"]) for x in t["signals"]], [("minutes", 31, "replace-worker")])
+        self.assertEqual((t["assignable"], t["no_assign"]), (["8"], []))
 
-    def test_a_split_breach_reaches_no_assign_for_a_worker_and_the_orchestrator(self):
+    def test_a_split_breach_signals_a_replacement_for_a_worker_and_a_hand_off_for_the_orchestrator(self):
+        """DW-3: the orchestrator's own cap is a hand-off signal, and the pool stays open."""
         self.write_subagent(ORCH, "w7", fat_turns(29))
         self.plan("7", "8")
         self.assign("7", "w7")
-        self.assertIn("over budget: 7 carried the split hint for 10 turns, cap 10", self.tick()["no_assign"])
+        t = self.tick()
+        self.assertEqual([(x["scope"], x["kind"], x["action"]) for x in t["signals"]], [("worker", "split", "replace-worker")])
+        self.assertEqual(t["assignable"], ["8"])
         self.setUp()
         self.write_session(ORCH, fat_turns(29))
         self.plan("7")
         t = self.tick("--session-id", ORCH)
-        self.assertIn("over budget: the orchestrator carried the split hint for 10 turns, cap 10", t["no_assign"])
-        self.assertEqual(t["assignable"], [])
+        self.assertEqual([(x["scope"], x["kind"], x["action"]) for x in t["signals"]], [("orchestrator", "split", "hand-off")])
+        self.assertEqual((t["assignable"], t["no_assign"]), (["7"], []))
+        self.assertRegex(self.ok(SWARM, "tick", EPIC, "--session-id", ORCH),
+                         r"(?m)^signal orchestrator kind=split value=10 cap=10 action=hand-off$")
 
-    def test_the_pool_reopens_when_the_worker_past_its_cap_stops(self):
+    def test_a_breach_never_closes_the_pool_with_the_stop_off(self):
         self.forks_over()
-        self.assertEqual(self.tick()["assignable"], [])
+        self.assertEqual(self.tick()["assignable"], ["8"])
         self.ok(SWARM, "apply", EPIC, "BLOCKED 7 budget orchestrator v=1 id=abc1 from=lane-7")
         self.assertEqual(self.tick()["assignable"], ["8"])
 
@@ -957,6 +1132,10 @@ class TickHook(BudgetCase):
 class OrchestratorReading(BudgetCase):
     """An epic cap needs the orchestrator's reading this sweep, and only an orchestrator gets on the epic's figure."""
 
+    def setUp(self):
+        super().setUp()
+        self.config(hard_stop=True)  # off, an epic cap closes nothing, so a missing reading hides no stop
+
     def closed_for(self, t: dict, why: str) -> None:
         self.assertEqual(t["assignable"], [])
         self.assertTrue(any(r.startswith(f"no orchestrator reading under the epic cap: {why}") for r in t["no_assign"]), t["no_assign"])
@@ -992,6 +1171,14 @@ class OrchestratorReading(BudgetCase):
         self.plan("7", epic_usd=5)
         t = self.tick("--session-id", ORCH)
         self.assertEqual((t["assignable"], t["no_assign"]), (["7"], []))
+
+    def test_with_the_stop_off_an_epic_cap_with_no_reading_is_a_line_only(self):
+        self.config(hard_stop=False)
+        self.write_session(ORCH, [turn("o1", usd=50.0)])
+        self.plan("7", epic_usd=5)
+        t = self.tick()
+        self.assertEqual((t["assignable"], t["no_assign"]), (["7"], []))
+        self.assertRegex(self.ok(SWARM, "tick", EPIC), r"(?m)^spend-unread orchestrator why=")
 
     def test_with_no_epic_cap_no_reading_is_a_line_only(self):
         self.plan("7")
@@ -1078,7 +1265,7 @@ class OrchestratorReading(BudgetCase):
     def test_forget_of_the_current_session_clears_its_split_breach(self):
         self.write_session("reader", fat_turns(29))
         self.plan("7")
-        self.assertIn("over budget: the orchestrator", " ".join(self.tick("--session-id", "reader")["no_assign"]))
+        self.assertIn(("orchestrator", "split"), [(x["scope"], x["kind"]) for x in self.tick("--session-id", "reader")["signals"]])
         self.ok(BUDGET, "forget", EPIC, "reader")
         self.assertNotIn("kind=split", self.ok(BUDGET, "status", EPIC))
 
@@ -1215,13 +1402,17 @@ class ConfigKeys(unittest.TestCase):
         self.assertEqual(template["swarm"]["budget"], self.WANT)
         self.assertEqual(kb.blank_config()["swarm"]["budget"], self.WANT)
 
+    VOLUME = {"tokens": 4_000_000, "cache_read": 50_000_000}  # config only: no assignment field, not in the template
+
     def test_the_scripts_defaults_are_the_templates(self):
-        self.assertEqual({**swarm_budget.CONFIG_DEFAULTS, "hard_stop": False}, self.WANT)
+        self.assertEqual({**swarm_budget.CONFIG_DEFAULTS, "hard_stop": False}, {**self.WANT, **self.VOLUME})
 
     def test_env_facts_names_every_key(self):
         text = (KIT / "docs" / "env-facts.md").read_text(encoding="utf-8")
-        for name in self.WANT:
+        for name in [*self.WANT, *self.VOLUME]:
             self.assertIn(f"`swarm.budget.{name}`", text)
+        for name, default in self.VOLUME.items():
+            self.assertIn(f"`swarm.budget.{name}` (default `{default}`", text)
 
 
 if __name__ == "__main__":
