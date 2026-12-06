@@ -833,6 +833,17 @@ class LinearInTheText(unittest.TestCase):
             self.assertEqual(ol._cut_substs(x, f), ol.SUBST_RE.sub(f, x), x)
             m = unheredoc.match(x)
             self.assertEqual(ol._unheredoc(x), m.group(2) if m else x, x)
+        words = ["a", "b", " ", "  ", "\t", "\r", "\n", "'", '"', "\\", "#", "(", ")", ";", "<", ">", "|", "&", "x y", "$",
+                 "`", "''", '""', "\\\n", "=", "-", "\\\\", '\\"', "\x0b", "\u2028", "\xa0", "a#b", "'#'", '"a\\$b"']
+
+        def split(f, x):
+            try:
+                return f(x)
+            except ValueError:
+                return "unbalanced"
+        for _ in range(20000):
+            x = gen(words, 16)
+            self.assertEqual(split(ol._fast_tokens, x), split(ol._raw_tokens, x), x)
 
     def test_a_heredoc_tag_closes_on_a_prefix_only_up_to_64_characters(self):
         """The one place a linear reader differs from its pattern (`_TAG_PREFIX_MAX`): an unquoted tag also closes
@@ -939,15 +950,14 @@ class SizePolicy(unittest.TestCase):
         self.assertLessEqual(len(text), ol.LINT_MAX)
         self.assertEqual([h["rule"] for h in ol.lint_text(text, "comment")], ["local-path"])
 
-    def test_dw2_a_command_past_the_shell_size_is_read_whole(self):
-        """What is lost is the word split: the command is one text, so the deny checks read all of it and the path
-        warnings read the raw command (the label says so)."""
+    def test_dw2_a_command_past_the_shell_size_gets_the_verdict_of_a_shorter_one(self):
+        """Past SHELL_MAX the words are split by the linear reader, so the post is read as in a short command: its
+        body is one text (the token denied; past LINT_MAX the skipped checks named), and no post stays no post."""
         body = self.big(f"key {TOKEN}").replace("'", "")
         cmd = f"gh pr comment 1 --body '{body}'"
+        self.assertGreater(len(cmd), ol.SHELL_MAX)
         post = ol.extract("Bash", {"command": cmd}, "")
-        self.assertEqual([t for _, t in post["texts"]], [cmd])
-        self.assertIn("read whole", post["texts"][0][0])
-        self.assertIn("path warnings read the raw command", post["texts"][0][0])
+        self.assertEqual((post["what"], post["surface"], post["texts"]), ("gh pr comment", "comment", [("body", body)]))
         verdict = ol.check_post(post, tracker=False)
         self.assertTrue(any(d.startswith("secret") for d in verdict["deny"]))
         self.assertTrue(any("skipped" in w for w in verdict["warn"]))
@@ -963,25 +973,52 @@ class SizePolicy(unittest.TestCase):
         self.assertIsNotNone(post, cmd[:80])
         return ol.check_post(post, tracker=False, chat_send="deny")
 
-    def test_past_the_shell_size_every_body_source_is_still_read(self):
-        """A command whose shell words run past SHELL_MAX is not split, but the files it reads a body from still
-        are: a `--body-file`, a `cat f |` into `-F -`, a `"$(cat f)"`, each behind 300 KB of padding."""
+    def test_past_the_shell_size_every_body_source_gets_mains_verdict(self):
+        """Each shape behind 300 KB of padding (before and after it) gets origin/main's verdict, which main reached
+        in about 1.4 s and this reaches in hundredths: a body file named in double quotes, single quotes or with
+        `\\ `, a relative one after `cd`, `--body-file=f`, one a heredoc in the command writes, `cat f |` into
+        `-F -`, `-F - < f`, for `gh pr comment` and `gh pr review` (denied, as on main); one after `cd "$D"` or
+        missing (not checked, a warning, as on main: the file is not found); a clean file (allowed, no warning).
+        `--body "$(cat f)"` is denied where main only warned: the file is read now."""
         d = self.tmp()
-        (d / "body.md").write_text(f"hello\n{TRAILER}\n", encoding="utf-8")
+        (d / "sub").mkdir()
+        for name, text in (("a b.md", TRAILER), ("body.md", TRAILER), ("sub/g", TRAILER), ("clean.md", "fine")):
+            (d / name).write_text(f"hello\n{text}\n", encoding="utf-8")
         pad = "x" * 300_000
-        for shape in (f"gh pr comment 1 --label {pad} --body-file body.md",
-                      f"cat body.md | gh pr comment 1 --label {pad} -F -",
-                      f'PAD={pad} gh pr comment 1 --body "$(cat body.md)"'):
-            with self.subTest(shape=shape[:40]):
-                v = self.verdict(shape, d)
-                self.assertTrue(any(x.startswith("attribution in the body") for x in v["deny"]), v)
-        v = self.verdict(f"gh pr comment 1 --label {pad} --body-file gone.md", d)  # a named body file is missing
-        self.assertTrue(any("gone.md (a missing or unreadable file)" in u for u in v["unchecked"]), v)
+        shapes = {
+            'gh pr comment 1 --body-file "a b.md"': "deny", "gh pr comment 1 --body-file 'a b.md'": "deny",
+            "gh pr comment 1 --body-file a\\ b.md": "deny", "cd sub && gh pr comment 1 --body-file g": "deny",
+            "gh pr comment 1 --body-file=body.md": "deny", "cat body.md | gh pr comment 1 -F -": "deny",
+            f"cat > w.md <<'EOF'\nhi\n{TRAILER}\nEOF\ngh pr comment 1 --body-file w.md": "deny",
+            "gh pr comment 1 -F - < body.md": "deny", 'gh pr review 1 --comment --body-file "a b.md"': "deny",
+            'gh pr comment 1 --body "$(cat body.md)"': "deny",
+            'cd "$D" && gh pr comment 1 --body-file g': "warn", "gh pr comment 1 --body-file gone.md": "warn",
+            "gh pr comment 1 --body-file clean.md": "allow",
+        }
+        for shape, want in shapes.items():
+            for cmd in (f"echo {pad} && {shape}", f"{shape}; echo {pad}"):
+                with self.subTest(shape=shape, padded="before" if cmd.startswith("echo") else "after"):
+                    post = ol.extract("Bash", {"command": cmd}, str(d))
+                    self.assertEqual(post["what"], "gh pr review" if "review" in shape else "gh pr comment")
+                    v = ol.check_post(post, tracker=False, chat_send="deny")
+                    got = "deny" if v["deny"] else "warn" if v["warn"] else "allow"
+                    self.assertEqual(got, want, v)
+                    if want == "warn":
+                        self.assertTrue(v["unchecked"], v)
+
+    def test_a_path_in_a_command_past_the_shell_size_warns_on_its_line(self):
+        """The words are split past SHELL_MAX too, so a local path in a post's value warns on the value's own line,
+        and the padding beside the post is not linted as the post."""
+        home = SL + "home" + SL + "someone" + SL + "x"
+        cmd = f"echo {'x' * 300_000} && gh pr comment 1 --body 'ok\nsee {home}'"
+        v = ol.check_post(ol.extract("Bash", {"command": cmd}, ""), tracker=False, chat_send="deny")
+        self.assertEqual(v["deny"], [])
+        self.assertEqual([w.split(":")[0] for w in v["warn"]], ["local-path in the body line 2"])
 
     def test_the_shell_size_is_one_budget_over_every_script_of_a_command(self):
         """Twelve `bash <<X` scripts, each just under SHELL_MAX, once cost a second each to split; the budget is
-        one count over the whole command, so past it the command is read whole: under 5 s, a token in the last
-        script still denied."""
+        one count over the whole command, so past it the linear reader splits the rest: under 5 s, every post read
+        (a token in the last script denied)."""
         script = "gh pr comment 1 --body ok\necho " + "y" * 261_000 + "\n"  # one long word: what shlex is slow on
         self.assertLess(len(script), ol.SHELL_MAX)
         cmd = "".join(f"bash <<'X{i}'\n{script}X{i}\n" for i in range(12))
@@ -990,10 +1027,16 @@ class SizePolicy(unittest.TestCase):
         post = ol.extract("Bash", {"command": cmd}, "")
         v = ol.check_post(post, tracker=False, chat_send="deny")
         self.assertLess(time.perf_counter() - start, 5)
-        self.assertIn("read whole", post["texts"][0][0])
+        self.assertEqual(post["what"], " + ".join(["gh pr comment"] * 13))
         self.assertTrue(any(x.startswith("secret") for x in v["deny"]), v)
-        small = "".join(f"bash <<'X{i}'\ngh pr comment 1 --body ok\nX{i}\n" for i in range(12))
-        self.assertNotIn("read whole", json.dumps(ol.extract("Bash", {"command": small}, "")))  # under it: split
+
+    def test_past_the_shell_size_a_command_with_more_posts_than_posts_max_is_denied(self):
+        """Past SHELL_MAX each post costs a look through the whole command, so more than POSTS_MAX posts there are
+        not read: denied, never a silent pass. Under SHELL_MAX the same posts are all read."""
+        posts = "; ".join(["gh pr comment 1 --body ok"] * (ol.POSTS_MAX + 2))
+        v = ol.check_post(ol.extract("Bash", {"command": f"echo {'x' * 300_000}; {posts}"}, ""), tracker=False)
+        self.assertTrue(any(x.startswith("too-large") and str(ol.POSTS_MAX) in x for x in v["deny"]), v)
+        self.assertEqual(ol.check_post(ol.extract("Bash", {"command": posts}, ""), tracker=False)["deny"], [])
 
     def test_past_body_max_a_post_is_denied_for_its_size(self):
         """Past BODY_MAX nothing is read, so the hook denies the call and names the size instead of letting it

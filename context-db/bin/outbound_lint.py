@@ -54,10 +54,10 @@ Posts from a tool call (the PreToolUse hook, `ctx_adapter.py hook pre-tool-use`,
   missing body file or one the command writes first, a command the candidate test
   (`POST_CANDIDATE_RE`, the one list of posting forms) matches whose quotes do not parse or whose post form sits on
   no command word (`ssh h gh pr comment …`; `_unexplained`). Only a call that is positively no post is None: a read,
-  a post form that types no text, a mention. A candidate whose shell words run past `SHELL_MAX` (= `LINT_MAX`),
-  summed over every script the command holds, is not split into words: the whole command is one text, beside every
-  file it names as a body source, so the deny checks still read all of it (the path warnings read the raw command).
-  A text, file or command past `BODY_MAX` (8 MiB) is not read and is denied for its size.
+  a post form that types no text, a mention. Shell words past `SHELL_MAX` (262,144 characters, = `LINT_MAX`),
+  summed over every script the command holds, are split by a linear reader that gives shlex's words, so the verdict
+  is the same; such a command is read up to `POSTS_MAX` (64) posts, and past that it is denied. A text, file or
+  command past `BODY_MAX` (8 MiB) is not read and is denied for its size. A `$(cat f)` in a value adds the file.
   `check_post(post)` is the hook's verdict: `secret` and `attribution` deny (a commit message is checked for those
   two only), as does `too-large`; a chat send that is not a draft is denied unless the env store's
   `outbound.chat_send` is `allow`; every other hit, a missing session footer on a new PR and a text it could not
@@ -653,14 +653,17 @@ FOOTER_RE = re.compile(r"session `[^`\n]+`")  # the self-identifier `kit_profile
 # slowest input measured takes about 2 s.
 BODY_MAX = 8 << 20
 TOO_LARGE = "past BODY_MAX"  # in a "not checked" label: the text was not read for its size, so `check_post` denies
+TOO_MANY = "past POSTS_MAX"  # in a "not checked" label: the rest of a long command was not read, so it denies too
 # SHELL_MAX bounds the shell words (heredoc and `$(cat <<…)` bodies cut out) one command splits into words, summed
 # over every script it holds (`bash -c`, `eval`, `bash <<EOF`): `shlex` builds a long word one character at a time,
 # quadratic in its length (1 MB took 16 s), and twelve scripts each under the bound still cost a second each.
-# Past it a post candidate is read whole (`_read_whole`): the deny checks run on all of the command and on every
-# file it names as a body source (`--body-file`, `-F`, `--input`, `< file`, `cat file`); what is lost is the word
-# split, so the path and tracker rules read the raw command, the footer check does not run, and past `LINT_MAX` the result names the
-# checks it skipped. A post GitHub takes fits many times over.
+# Past it the words are split by `_fast_tokens`, the same split in linear time, and the command is read as any
+# other: each post, its values and its body files (quotes, `cd`, a heredoc that writes the file), so the verdict is
+# the one a shorter command gets. A post GitHub takes fits many times over.
 SHELL_MAX = LINT_MAX
+# Past SHELL_MAX each post costs a look through the whole command (is a value single-quoted?), so a long command
+# is read up to POSTS_MAX posts; past that the rest is not read and the call is denied (no real command holds more).
+POSTS_MAX = 64
 DENY_RULES = ("secret", "attribution")
 CHAT_SEND_VALUES = ("deny", "allow")
 # The candidate test, run on the command with its line continuations joined. A call it matches either is a post
@@ -785,6 +788,88 @@ def _raw_tokens(cmd: str) -> list[str]:
     lx.whitespace = " \t\r"
     lx.whitespace_split = True
     return [op for t in lx for op in _split_ops(t)]
+
+
+# `_raw_tokens` read in linear time, for a command past SHELL_MAX: the words shlex gives in the same setup (posix,
+# `_PUNCT` as punctuation, " \t\r" as whitespace, `#` opens a comment to the line end), a test holds the two equal.
+# shlex grows each word one character at a time (`self.token += c`), quadratic in the word's length; here a run of
+# plain words is split by one pattern and every other piece is taken by a pattern or a `find`.
+_FAST_WS_RE = re.compile(r"[ \t\r]+")
+_FAST_PLAIN_RE = re.compile(r"(?:[^ \t\r\n#'\"\\();<>|&]+[ \t\r]+)+")
+_FAST_WORD_RE = re.compile(r"[^ \t\r\n#'\"\\();<>|&]+")
+_FAST_PUNCT_RE = re.compile(r"[();<>|&\n]+")
+_FAST_DQ_RE = re.compile(r'[^"\\]*')
+
+
+def _fast_tokens(cmd: str) -> list[str]:
+    """`_raw_tokens(cmd)` in linear time; raises ValueError where it does (an open quote, a `\\` at the end)."""
+    s = join_continuations(cmd)
+    n, i = len(s), 0
+    out: list[str] = []
+    while i < n:
+        c = s[i]
+        if c in " \t\r":
+            i = _FAST_WS_RE.match(s, i).end()
+            continue
+        if c == "#":  # a comment: to and with the line end
+            j = s.find("\n", i)
+            i = n if j < 0 else j + 1
+            continue
+        if c in _PUNCT:
+            m = _FAST_PUNCT_RE.match(s, i)
+            out.extend(_split_ops(m.group(0)))
+            i = m.end()
+            continue
+        m = _FAST_PLAIN_RE.match(s, i)
+        if m:  # whole words, each ended by whitespace
+            out.extend(_FAST_WORD_RE.findall(s, i, m.end()))
+            i = m.end()
+            continue
+        parts: list[str] = []
+        quoted = False
+        while i < n:
+            c = s[i]
+            if c in " \t\r" or c in _PUNCT:
+                break
+            if c == "#":  # a comment ends the word too
+                j = s.find("\n", i)
+                i = n if j < 0 else j + 1
+                break
+            if c == "'":
+                j = s.find("'", i + 1)
+                if j < 0:
+                    raise ValueError("No closing quotation")
+                parts.append(s[i + 1:j])
+                quoted, i = True, j + 1
+            elif c == '"':
+                quoted, i = True, i + 1
+                while True:
+                    m = _FAST_DQ_RE.match(s, i)
+                    parts.append(m.group(0))
+                    i = m.end()
+                    if i >= n:
+                        raise ValueError("No closing quotation")
+                    if s[i] == '"':
+                        i += 1
+                        break
+                    if i + 1 >= n:  # `\\` then the end, inside the quotes
+                        raise ValueError("No closing quotation")
+                    k = s[i + 1]
+                    parts.append(k if k in '"\\' else "\\" + k)
+                    i += 2
+            elif c == "\\":
+                if i + 1 >= n:
+                    raise ValueError("No escaped character")
+                parts.append(s[i + 1])
+                i += 2
+            else:
+                m = _FAST_WORD_RE.match(s, i)
+                parts.append(m.group(0))
+                i = m.end()
+        word = "".join(parts)
+        if word or quoted:
+            out.extend(_split_ops(word))  # a quoted `&|` is split as shlex's glued punctuation is
+    return out
 
 
 def _tokens(cmd: str) -> list[str]:
@@ -1094,24 +1179,23 @@ def _too_large(label: str, size: int) -> tuple[str, None]:
     return (f"{label} ({size} bytes, {TOO_LARGE}: {BODY_MAX} is the most a lint reads)", None)
 
 
-class _OverBudget(Exception):
-    """A script inside the command took the shell-word total past `SHELL_MAX`: `extract` reads the command whole."""
-
-
 def _is_redir(t: str) -> bool:
     return bool(t) and set(t) <= set("<>&|") and ("<" in t or ">" in t)
 
 
 class Scan:
     """One command read whole: `segments` [(args, separator before, redirections [(op, target)])], `writes` (a
-    heredoc that writes a file), `ok` False when the words do not parse (unbalanced quotes) or were not split
-    (`too_long`: past SHELL_MAX, or past what is left of `budget`, the one count `extract` keeps over every script of
-    a command). `big` lists each (path, size) it did not read for its size."""
+    heredoc that writes a file), `ok` False when the words do not parse (unbalanced quotes). `long` is True when the
+    shell words ran past SHELL_MAX, or past what is left of `budget` (`extract`'s one count over every script of a
+    command): they were split by `_fast_tokens`, not shlex. `big` lists each (path, size) it did not read for its
+    size; `cwd` is the directory the segment being read runs in."""
 
     def __init__(self, cmd: str, budget: list[int] | None = None):
         self.subs: list[tuple[str, bool]] = []
         self.docs: list[tuple[str, bool]] = []
         self.big: list[tuple[str, int]] = []
+        self.cwd = ""
+        self._gen: tuple[str, int, set[str]] | None = None
 
         def cut(m: re.Match) -> str:
             self.subs.append((m.group(3), bool(m.group(1))))
@@ -1121,12 +1205,12 @@ class Scan:
         self.writes = {p: self.expand(b) for p, b in self.writes.items()}
         self.flat = join_continuations(flat)
         if budget is None:
-            self.too_long = len(self.flat) > SHELL_MAX  # not split into words (SHELL_MAX); `ok` is False then
+            self.long = len(self.flat) > SHELL_MAX
         else:
             budget[0] -= len(self.flat)
-            self.too_long = budget[0] < 0
+            self.long = budget[0] < 0
         try:
-            toks, self.ok = ([], False) if self.too_long else (_raw_tokens(self.flat), True)
+            toks, self.ok = (_fast_tokens(self.flat) if self.long else _raw_tokens(self.flat)), True
         except ValueError:
             toks, self.ok = [], False
         self.segments: list[tuple[list[str], str, list[tuple[str, str]]]] = []
@@ -1204,9 +1288,12 @@ class Scan:
         return None
 
     def generated(self, upto: int, cwd: str) -> set[str]:
-        """The paths segments before `upto` write (`>`, `>>`, `tee`, a `cp`/`mv` target), resolved."""
-        out: set[str] = set()
-        for args, _, redirs in self.segments[:upto]:
+        """The paths segments before `upto` write (`>`, `>>`, `tee`, a `cp`/`mv` target), resolved. Kept between
+        calls with the same `cwd`, so each segment is read once however many posts ask (the set is not a copy)."""
+        start, out = (self._gen[1], self._gen[2]) if self._gen and self._gen[0] == cwd and self._gen[1] <= upto \
+            else (0, set())
+        self._gen = (cwd, upto, out)
+        for args, _, redirs in self.segments[start:upto]:
             for op, target in redirs:
                 if ">" in op and target and not target.isdigit():
                     out.add(_resolve(self.expand(target), cwd))
@@ -1285,10 +1372,7 @@ def extract(tool_name: str, tool_input: dict, cwd: str = "") -> dict | None:
     if len(cmd) > BODY_MAX:  # not read: a post candidate is denied for its size (BODY_MAX)
         return (_post("comment", "a post command", [_too_large("command", len(cmd.encode("utf-8", "replace")))])
                 if post_candidate(join_continuations(cmd)) else None)
-    try:
-        return _merge(_bash_posts(cmd, cwd, 0, [SHELL_MAX]))
-    except _OverBudget:
-        return _read_whole(cmd, cwd)
+    return _merge(_bash_posts(cmd, cwd, 0, [SHELL_MAX, POSTS_MAX]))
 
 
 def _merge(posts: list[dict]) -> dict | None:
@@ -1306,88 +1390,26 @@ def _unparsed(why: str) -> dict:
     return _post("comment", "a post command", [(f"command ({why})", None)])
 
 
-# The words `_read_whole` looks at: a quote, a parenthesis or a backtick ends a word; `|`, `;`, `&`, `<`, `>` and a
-# line break are words of their own (a run of `<` too, so `<<` is no redirection from a file).
-_ROUGH_WORD_RE = re.compile(r"[^\s'\"`()|;&<>]+|<+|[|;&>\n]")
-_BODY_FLAGS = frozenset({"--body-file", "-F", "--file", "--notes-file", "--input", "--field"})
-_ROUGH_STOP = frozenset({"|", ";", "&", ">", "\n"})
-
-
-def _body_sources(cmd: str) -> list[tuple[str, bool]]:
-    """Every file `cmd` may read a post's text from, found without splitting it into shell words: (path, flagged)
-    for the value of a body flag (`--body-file f`, `-F f`, `-F key=@f`, `--input f`; flagged), a `< f` redirection
-    and the files of a `cat` (not flagged). Linear in the command; a quoted path with a space in it is missed."""
-    words = _ROUGH_WORD_RE.findall(cmd)
-    out: dict[str, bool] = {}
-    i = 0
-    while i < len(words):
-        w = words[i]
-        flag, eq, val = w.partition("=")
-        if flag in _BODY_FLAGS and eq and flag.startswith("--"):  # `--body-file=f`
-            w, nxt = flag, val
-        else:
-            nxt = words[i + 1] if i + 1 < len(words) else ""
-        if w in _BODY_FLAGS and nxt:
-            k, eq2, v = nxt.partition("=")
-            path = (v[1:] if v.startswith("@") else "") if eq2 else nxt
-            if path and path not in ("-", "/dev/stdin") and path not in _ROUGH_STOP:
-                out[path] = True
-        elif w == "<" and nxt and nxt not in _ROUGH_STOP:
-            out.setdefault(nxt, False)
-        elif w == "cat":
-            j = i + 1
-            while j < len(words) and words[j] not in _ROUGH_STOP and not words[j].startswith("<"):
-                if not words[j].startswith("-"):
-                    out.setdefault(words[j], False)
-                j += 1
-        i += 1
-    return list(out.items())
-
-
-def _read_whole(cmd: str, cwd: str) -> dict:
-    """A post command too long to split into words (SHELL_MAX, summed over its scripts): the command as one text,
-    and every body source it names (`_body_sources`), so the deny checks still read all a post can carry. A flagged
-    source that cannot be read is "not checked"; a source past `BODY_MAX`, or sources that add up past it, are not
-    read and deny. The word split is lost: the path and tracker rules read the raw command."""
-    texts: list[tuple[str, str | None]] = [(
-        f"command (read whole: past the {SHELL_MAX} characters of shell words the hook splits into words; "
-        "path warnings read the raw command)", cmd)]
-    _, writes = split_heredocs(cmd)
-    total = 0
-    for path, flagged in _body_sources(cmd):
-        label = f"body source {path}"
-        size = body_size(path, writes, cwd)
-        text = None if size is not None else read_body(path, writes, cwd)
-        if size is not None or (text is not None and total + len(text) > BODY_MAX):
-            texts.append(_too_large(label, size if size is not None else total + len(text)))
-            continue
-        if text is None:
-            if flagged:
-                texts.append((f"{label} (a missing or unreadable file)", None))
-            continue
-        total += len(text)
-        texts.append((label, text))
-    return _post("comment", "a post command", texts)
-
-
 def _bash_posts(cmd: str, cwd: str, depth: int, budget: list[int] | None = None) -> list[dict]:
-    """The posts in one command or script. `budget` is what is left of `SHELL_MAX` over the whole command: a
-    candidate past it raises `_OverBudget`, so `extract` reads the command whole."""
+    """The posts in one command or script. `budget` is [the shell words left of SHELL_MAX, the posts left of
+    POSTS_MAX], one count over the whole command: past the first, words are split by `_fast_tokens`; there each
+    post counts against the second, and past it the rest of the command is not read and denies."""
+    budget = budget if budget is not None else [SHELL_MAX, POSTS_MAX]
     candidate = post_candidate(join_continuations(cmd))
     if depth > 3:
         return [_unparsed("nested too deep")] if candidate else []
-    sc = Scan(cmd, budget if budget is not None else [SHELL_MAX])
-    if sc.too_long:
-        if candidate:
-            raise _OverBudget
-        return []
+    sc = Scan(cmd, budget)
     if not sc.ok:
         return [_unparsed("its quotes do not parse")] if candidate else []
     posts: list[dict] = []
     for i, (args, _, _) in enumerate(sc.segments):
+        if sc.long and budget[1] < 0:
+            return posts + [_post("comment", "a post command", [(
+                f"command (more posts than {POSTS_MAX} in shell words past SHELL_MAX, {TOO_MANY})", None)])]
         if args[0] == "cd" and len(args) > 1:  # later segments of this command run there
             cwd = _resolve(sc.expand(args[1]), cwd)
             continue
+        sc.cwd = cwd
         at = _command_at(args)
         if at is not None and os.path.basename(args[at]) in SHELLS and at + 1 < len(args):
             c = next((k for k in range(at + 1, len(args)) if re.fullmatch(r"-[a-z]*c[a-z]*", args[k])), None)
@@ -1400,6 +1422,8 @@ def _bash_posts(cmd: str, cwd: str, depth: int, budget: list[int] | None = None)
         p = _bash_post(sc, i, cwd)
         if p:
             posts.append(p)
+            if sc.long:
+                budget[1] -= 1
         if at is not None and os.path.basename(args[at]) in SHELLS and all(t.startswith("-") for t in args[at + 1:]):
             text = sc.stdin(i, cwd)  # `bash <<'EOF' … EOF`, `echo '…' | sh`: the script is the stdin
             if text and post_candidate(text):
@@ -1407,7 +1431,7 @@ def _bash_posts(cmd: str, cwd: str, depth: int, budget: list[int] | None = None)
                 continue
         for t in args:  # `"$(gh pr create …)"`, `` `git commit …` ``: a post inside a quoted command substitution
             live = re.sub(r"\\[`$]", "", t)  # `\`` and `\$` are literal, and so is a single-quoted word
-            if ("$(" in live or "`" in live) and f"'{t}'" not in sc.flat and post_candidate(live):
+            if ("$(" in live or "`" in live) and post_candidate(live) and f"'{t}'" not in sc.flat:
                 inner = re.findall(r"\$\((.*)\)|`([^`]*)`", live, re.S)
                 posts += [q for a, b in inner for q in _bash_posts(a or b, cwd, depth + 1, budget)]  # each level: the rule below
     if candidate and not posts and _unexplained(sc):
@@ -1441,16 +1465,29 @@ def _unexplained(sc: Scan) -> bool:
     return post_candidate("\n".join(rest))
 
 
+# `$(cat f)` inside a value: the file it reads, as typed (no quote, `$`, backtick or operator in the path)
+_CAT_SUBST_RE = re.compile(r"\$\(\s*cat\s+([^\s()$`'\";&|<>]+)\s*\)")
+
+
 def _value(sc: Scan, label: str, v: str) -> list[tuple[str, str | None]]:
     """The text a flag's value stands for, and a "not checked" entry beside it when it holds a shell expansion: the
-    literal text is still linted (a token typed beside `$X` still leaves)."""
+    literal text is still linted (a token typed beside `$X` still leaves). A `$(cat f)` in it adds the file's text
+    (from the directory the segment runs in), so a leak in the file is denied as in a body file."""
     text = _unheredoc(sc.expand(v))
     bare = MARK_RE.sub("", v)
     # in double quotes the shell drops the `\` of `\$` and `` \` ``; shlex keeps it
     if f"'{bare}'" not in sc.flat and not MARK_RE.search(v):
         text = re.sub(r"\\([$`])", r"\1", text)
     if sc.dynamic(v):
-        return [(label, text), (f"{label} (holds an unexpanded `$…` or backtick)", None)]
+        out: list[tuple[str, str | None]] = [(label, text), (f"{label} (holds an unexpanded `$…` or backtick)", None)]
+        for path in dict.fromkeys(_CAT_SUBST_RE.findall(bare)):
+            body = read_body(path, sc.writes, sc.cwd)
+            size = None if body is not None else body_size(path, sc.writes, sc.cwd)
+            if body is not None:
+                out.append((f"{label} (the file `$(cat {path})` reads)", body))
+            elif size is not None:
+                out.append(_too_large(f"{label} (the file `$(cat {path})` reads)", size))
+        return out
     return [(label, text)]
 
 
@@ -1619,9 +1656,9 @@ def check_post(post: dict, tracker=None, chat_send: str | None = None) -> dict:
     for label, text in post["texts"]:
         if text is not None and len(text) > BODY_MAX:
             label, text = _too_large(label, len(text.encode("utf-8", "replace")))
-        if text is None and TOO_LARGE in label:
+        if text is None and (TOO_LARGE in label or TOO_MANY in label):
             deny.append(f"too-large: the {label} of `{what}` was not read, so nothing in it was checked — post a "
-                        "shorter text, or split it")
+                        "shorter text, or split the command")
             continue
         if text is None:
             unchecked.append(label)
