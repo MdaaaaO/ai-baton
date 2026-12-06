@@ -1647,7 +1647,8 @@ options:
 ## `swarm_msg.py`
 
 ```text
-usage: swarm_msg.py [-h] {format,parse,send,drain,ack,pending} ...
+usage: swarm_msg.py [-h]
+                    {format,parse,parse-verdict,held,send,drain,ack,pending} ...
 
 swarm_msg.py — the swarm message grammar of docs/swarm.md § Message grammar as code, and the per-worker inbox and outbox.
 
@@ -1667,8 +1668,25 @@ Usage:
       word, a missing field and a grammar version it does not read are refused (exit 2), naming what is accepted.
   swarm_msg.py send --key <key> <worker> <line | record | -> [--inbox]
       Appends one validated record to <worker>'s outbox, or with --inbox to its inbox.
-      A second send of an id that box already holds appends one copy, marked `resent`, with a fresh `at`; a further one
-      changes nothing. The copy sits after the read mark, so `drain` shows the line again.
+      An id names one line: a line whose id that box already holds with other content is refused, naming both lines.
+      `note`, `reason` and `ran` hold 300 characters at most, checked by `format` and `send`; a longer one already in a
+      box is read as it stands, and a re-send of a record the box holds is never capped. "The same line" is the parsed line (word, fields, values), so spacing, field order and quote style do not
+      make a conflict. A second send of an id that box already holds appends one copy, marked `resent`, with a fresh `at`;
+      a further one changes nothing. The copy sits after the read mark, so a worker's `drain` shows it again; the tick's
+      `inbox.py local` drops a copy whose original it already read (a line is read once), so for the orchestrator a
+      resend matters only while the original was not read.
+  swarm_msg.py parse-verdict <line | ->
+      Reads the verifier's one return line (`agents/verifier.md` § Return), `PASS|FAIL <ticket> <head> phase=read|merged|gates
+      <ids> · <why>`, and prints it as JSON: `verdict`, `ticket`, `head`, `phase`, `ids`, `tail`. Exit 3: nothing on the
+      input; 4: a second non-empty line; 5: one line that is not that grammar (`-` only on a FAIL; DW ids at read and merged,
+      VG ids at gates); 6: the verifier's `NEEDS <system>.<kind> <name>`; 2: bad usage.
+  swarm_msg.py held --key <key> <worker> <message | ->
+      Which lines of a returned run's final message <worker>'s outbox already holds? Reads the whole message (stdin for `-`)
+      and prints one line per non-empty input line, `<answer>TAB<line>[TAB<held lines>]`. `held`: the outbox holds the same
+      line (`same_line`; a bare NEEDS, DECISION or Assumed: line by its text): drop it. `absent`: not there: keep it.
+      `conflict`: its id is held by another line: keep it, the held lines follow. `other`: no grammar line (free text, a
+      decline): keep it, never an error. An empty message prints `empty: nothing to do`. Exit: the highest per-line code,
+      0 held (or empty), 1 absent, 3 conflict, 4 other; 2 is bad usage only.
   swarm_msg.py drain --key <key> <worker> [--outbox] [--json]
       Prints <worker>'s unread inbox lines (the orchestrator drains an outbox with --outbox) and marks them read; the mark
       is `in.read` / `out.read` beside the file, never in it.
@@ -1693,10 +1711,11 @@ in `<lane>/in`; a line in `<lane>/in` uses its stored `from`. Known leftover, in
 was once an orchestrator and later acts as a worker in the same key still reads as the orchestrator's, so it can show a
 false `resend`.
 
-Exit codes: 0 ok; 1 absent (`ack`: no such id); 2 bad usage, a refused line or an I/O error. Stdlib only.
+Exit codes: 0 ok; 1 absent (`ack`: no such id); 2 bad usage, a refused line or an I/O error;
+`held` also 3 (conflict), 4 (other); `parse-verdict` also 3 (empty input), 4 (a second non-empty line), 5 (one line, not the verdict grammar), 6 (the verifier's own `NEEDS <system>.<kind> <name>` return: a missing fact, not noise). Stdlib only.
 
 positional arguments:
-  {format,parse,send,drain,ack,pending}
+  {format,parse,parse-verdict,held,send,drain,ack,pending}
 
 options:
   -h, --help            show this help message and exit

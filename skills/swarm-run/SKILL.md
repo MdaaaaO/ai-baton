@@ -2,8 +2,8 @@
 name: swarm-run
 description: "The swarm orchestrator's tick: assigns an approved epic's tickets, drains returns, integrates and verifies PRs, writes the digest. Use when running or resuming an epic's swarm, or on its tick wake-up. Not for one ticket (`ticket-pickup`) or a PR you own alone (`pr-watch`)."
 metadata:
-  version: "9"
-  updated: "2026-12-03"
+  version: "10"
+  updated: "2026-12-05"
   reviewed: "2026-11-11"
 user-invocable: true
 argument-hint: "<epic key>"
@@ -36,13 +36,14 @@ its children, their PRs) and the branches. Ledger and branches disagree → `swa
 
 ## 2. Inbox
 
-Run `/swarm-inbox <key> <peer lines…>` (a forked sweep): after the key, one swarm line per peer message received since
-the last tick and the final lines of each returned run, one per line. It returns one `ITEM` line per new outbox and inbox
+Run `/swarm-inbox <key> <peer lines…>` (a forked sweep): after the key, only the peer lines the outbox does not hold: a returned run's whole final message goes through
+`python3 $E/swarm_msg.py held --key <key> <worker> - <<'V'` … `V`, one answer per line (`reference/commands.md` § held:
+drop `held`, pass the rest, a `conflict` is `swarm-inbox` § Steps, `other` is kept and read by you). It returns one `ITEM` line per new outbox and inbox
 line, peer line, tracker comment, PR event, chat item where the machine has chat, and due watch; `NO-OP` means nothing
 new. The sweep writes nothing: you act on each item and run its trailers, `MARK`, `SEEN` and `CLOSE-DRAFT`. `MARK`
 moves each read mark to the count the sweep read, so a line that arrived while it read stays unread; never run
 `swarm_msg.py drain` on those boxes at the tick, it marks to the length at that moment. A read-failed line is unknown,
-never quiet. A `STOP` or `HOLD` acts first. Status lines go through `swarm.py apply <key> "<line>"`; ack each id (`swarm_msg.py ack --as <your lane>`). `swarm_msg.py pending`:
+never quiet. A `STOP` or `HOLD` acts first. Status lines go through `swarm.py apply <key> "<line>"`; ack each id (`swarm_msg.py ack --as <your lane>`). An item `ref=<id>!conflict` is not applied as it stands: `swarm-inbox` § Steps says what to do. `swarm_msg.py pending`:
 re-send once with the same id; the next window makes the lane `unreachable` (step 5). Inside `swarm.reopen_minutes`
 a miss is a wait, never a loss.
 
@@ -77,13 +78,13 @@ under a `STOP`, and `no_assign` says why: assign nothing and put the reason in t
 ## 5. Stalls
 
 Only `assigned` and `claimed` rows stall. Per `stalled` entry, by its `next`: `count` → `swarm.py progress <key> <t>
---stall`; `rebrief` → count it and send one `ASSIGN … rebrief=1` with what is missing in `note="…"`;
+--stall`; `rebrief` → count it and send one `ASSIGN … rebrief=1` with what is missing in `note="…"` (one sentence, 300 characters at most);
 `reassign-or-park` → a new worker (`swarm.py assign`) or `swarm.py status <key> <t> parked --reason "…"` plus the
 `PARKED` line. Each leaves its ledger line. A lost worker (`unreachable`, `⚠ STALE`, ended with no return, lost its
 background task) → `swarm.py resume <key> --repo-dir <clone> --json`. `resume` gives every assigned or claimed row an
 `action` and reads no heartbeat, so apply one only to the ticket whose worker failed the liveness probe (step 4's
 `ListAgents` by ref, or the reopen window first), never to a live worker's row: `none` is a no-op; `drive-to-merge` →
-step 7; `respawn-in-place` → resume its run with the note and the findings inline; `reassign` → a new worker;
+step 7; `respawn-in-place` → resume its run with the note and the findings in its assignment file; `reassign` → a new worker;
 `record-merge` or `update` → `--apply`; `ask` → step 3. A live but stalled run gets the `rebrief` above, a gone run is
 respawned, never messaged. **Before you touch a worktree**,
 `ps -eo pid,args` for its path: a worker that ended its turn on a background CI is still running, a merge into its
@@ -113,8 +114,8 @@ For each `integrate` entry (a `READY` with no PR) or a peer's `PR` line, in this
    which the digest's Decisions block shows. Where the repo's auto-merge would still take it,
    stop at `NEEDS owner` before `gh pr ready`: marking it ready arms that merge.
 4. **Review:** the `review-runner` overview (`model: sonnet` for a diff of 20 changed lines or fewer, by `git diff
-   --shortstat`) and the miss check (`docs/miss-check.md`). Findings → `ASSIGN <t> <file> rebrief=1` with the
-   findings inline in `note="…"`, then resume that worker. A clean review needs no wake. After `swarm.fix_rounds`
+   --shortstat`) and the miss check (`docs/miss-check.md`). Findings → the findings into the worker's assignment file under the store, then `ASSIGN <t> <file> rebrief=1` with one
+   sentence in `note="…"` (300 characters at most) naming them, then resume that worker. A clean review needs no wake. After `swarm.fix_rounds`
    (default 2) re-briefs with findings, only a `BLOCK`, a failed check or a finding that loses or exposes data starts
    another; the rest is answered in the thread and listed as follow-ups in the close comment and the digest.
 5. **Ready and watch:** with the overview, the miss check and step 8's `phase=read` back, no protected path and
@@ -135,7 +136,9 @@ For each `integrate` entry (a `READY` with no PR) or a peer's `PR` line, in this
 
 ## 8. Verify
 
-Each `READY` head before its merge → a fresh `verifier`, `PHASE: read` (`reference/integrate.md` has the line): `FAIL` → a
+Read each verifier return on stdin, never as a shell argument (its notes carry backticks the shell would run):
+`python3 $E/swarm_msg.py parse-verdict - <<'V'` … `V` (`reference/integrate.md` § The return, read): exit 0 is a
+verdict; 3, 4 or 5 is no verdict (one re-run, then read the return yourself as a `NEEDS`); 6 is its `NEEDS`, resolve the fact first. Each `READY` head before its merge → a fresh `verifier`, `PHASE: read` (`reference/integrate.md` has the line): `FAIL` → a
 re-brief; `PASS` opens step 7's gate for that head only, at the next tick. Each merged PR → a fresh `verifier`, `PHASE:
 merged`; it alone calls `swarm.py pass`. A `FAIL` → `swarm.py status <key> <t> blocked --reason "…"`, and the fix is a new
 assignment on a new branch. All passed → `ticket-close`, then `swarm.py status <key> <t> done`. Gate runs (`docs/swarm.md`

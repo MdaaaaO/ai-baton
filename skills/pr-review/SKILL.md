@@ -2,7 +2,7 @@
 name: pr-review
 description: "Reviews another's PR as the user: snapshot, trap KB, Opus pass, walks findings, posts one review, replies in threads, writes notes back to the KB and self-assessment; a trivial PR auto-approves via Sonnet. Use when reviewing a PR pr-scan surfaces or the user names; the user's own only on their explicit ask."
 metadata:
-  version: "77"
+  version: "78"
   updated: "2026-12-05"
   reviewed: "2026-11-04"
   facts: "systems.jira,systems.datalake,systems.slack,tracker.mcp_tools.search,datalake.mcp_tools.probe"
@@ -65,7 +65,7 @@ repeat submit, among others; `post.sh`'s own codes 12-15 are its header); its `p
 Details: `reference/walk.md` § 6.
 
 ## 7. Thread replies (follow_up / replies_only) *(main session)*
-Same loop as 5 over `$CTX/replies.draft.json` (the runner's thread drafts), decisions in `$CTX/replies.json`, preview and submit
+Same loop as 5 over `$CTX/replies.draft.json` (the runner's thread drafts), decisions in `$CTX/replies.json` (with the head it was drafted on; one without a head is re-drafted, never posted), preview and submit
 via `reply-threads.sh`; never resolve a thread we did not open. Details: `reference/walk.md` § 7.
 
 ## 8. Flush — the review is not done until the KB grew *(main session)*
