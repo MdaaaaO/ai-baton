@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -297,17 +297,17 @@ class SpendReading(BudgetCase):
         self.ok(SWARM, "progress", EPIC, "7", "--spent", "4")
         self.sweep("--session-id", ORCH)
 
-    def test_past_the_epic_cap_the_tick_and_the_digest_signal_a_hand_off_and_the_pool_stays_open(self):
+    def test_past_the_epic_cap_the_tick_and_the_digest_signal_the_owner_and_the_pool_stays_open(self):
         """DW-3: the epic cap is one signal line with its action, what drove it, and `assignable` open."""
         self.epic_over()
         tick = self.ok(SWARM, "tick", EPIC, "--session-id", ORCH)
         self.assertEqual(re.findall(r"(?m)^signal epic .*$", tick),
-                         ["signal epic kind=spend value=15.00 cap=10.00 action=hand-off per_child=4.00 top=7"])
+                         ["signal epic kind=spend value=15.00 cap=10.00 action=owner per_child=4.00 top=7"])
         self.assertRegex(tick, r"(?m)^assignable 8$")
         self.assertNotIn("no-assign", tick)
         digest = self.ok(BUDGET, "digest", EPIC)
-        self.assertIn("Signal: the epic spent $15.00 of $10.00 ($4.00 per child; most on 7); recommended: hand off the "
-                      "orchestrator to a fresh session", digest)
+        self.assertIn("Signal: the epic spent $15.00 of $10.00 ($4.00 per child; most on 7); recommended: the owner "
+                      "raises the epic cap with --decision, or ends the epic", digest)
         self.assertNotIn("Epic cap reached", digest)
         self.assertFalse(self.stop_file().exists())
 
@@ -853,6 +853,72 @@ class VolumeSignal(BudgetCase):
         self.assertEqual(self.worker(fat_turns(6))["signals"], [])
         self.setUp()
         self.assertEqual(self.worker(fat_turns(6), cache_read=None, tokens=None)["signals"], [])
+
+
+class RebriefPastAnyCap(BudgetCase):
+    """Re-brief 1, WARN 2: `assign --rebrief` is refused past any of the run's caps, not only dollars, and names the cap."""
+
+    def run_on(self, turns: list[dict], **config) -> None:
+        self.config(**config)
+        self.write_subagent(ORCH, "w7", turns)
+        self.plan("7")
+        self.assign("7", "w7")
+        self.sweep()
+
+    def refused_rebrief(self) -> str:
+        before = self.row()["rebriefs"]
+        p = self.run_script(SWARM, "assign", EPIC, "7", "--rebrief")
+        self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+        self.assertEqual(self.row()["rebriefs"], before)
+        self.assertIn("replace the worker", p.stderr)
+        return p.stderr
+
+    def test_past_the_fork_cap(self):
+        self.run_on([turn("w7-1", tools=tuple(f"toolu_{i}" for i in range(5)))])
+        self.assertIn("the run is past forks cap (5 of 4)", self.refused_rebrief())
+
+    def test_past_the_minute_cap(self):
+        self.run_on([turn("w7-1")], worker_minutes=30)
+        path = self.root / "state" / "swarm" / f"{EPIC}.json"
+        led = json.loads(path.read_text(encoding="utf-8"))
+        begun = (datetime.now(timezone.utc) - timedelta(minutes=45)).strftime(swarm.LEDGER_TIME)
+        for e in led["log"]:
+            if e.get("ticket") == "7" and e.get("act") == "assign":
+                e["at"] = begun
+        path.write_text(json.dumps(led), encoding="utf-8")
+        self.assertRegex(self.refused_rebrief(), r"the run is past minutes cap \(4[5-9] of 30\)")
+
+    def test_past_the_split_cap(self):
+        self.run_on(fat_turns(29))
+        self.assertIn("the run is past split cap (10 of 10)", self.refused_rebrief())
+
+    def test_past_the_token_threshold(self):
+        self.run_on([turn("w7-1", usd=0.03)], tokens=1_000)
+        self.assertIn("the run is past tokens cap (2000 of 1000)", self.refused_rebrief())
+
+    def test_past_the_cache_read_threshold(self):
+        self.run_on(fat_turns(6), cache_read=1_000_000)
+        self.assertIn("the run is past cache_read cap (1200000 of 1000000)", self.refused_rebrief())
+
+    def test_under_every_cap_the_rebrief_goes_on_and_a_fresh_spawn_starts_clean(self):
+        self.run_on([turn("w7-1", usd=0.03)])
+        self.ok(SWARM, "assign", EPIC, "7", "--rebrief")
+        self.setUp()
+        self.run_on([turn("w7-1", usd=0.03)], tokens=1_000)
+        self.ok(SWARM, "assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b", "--ref", "w7b")
+        self.assertEqual(self.row()["retired"], [{"name": "lane-7", "ref": "w7"}])
+        self.ok(SWARM, "assign", EPIC, "7", "--rebrief")
+
+    def test_the_digest_shows_the_fresh_run_against_its_cap_and_the_row_total_beside_it(self):
+        """Re-brief 1, FF1."""
+        self.config()
+        self.plan("7")
+        self.ok(SWARM, "add", EPIC, "7", "--update", "--cap-usd", "2")
+        self.ok(SWARM, "approve", EPIC, "--decision", "go")
+        self.assign("7", None)
+        self.ok(SWARM, "progress", EPIC, "7", "--spent", "3")
+        self.ok(SWARM, "assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b", "--ref", "w7b")
+        self.assertIn("lane-7b: $0.00 / $2.00 (row total $3.00)", self.ok(BUDGET, "digest", EPIC))
 
 
 class TickHook(BudgetCase):

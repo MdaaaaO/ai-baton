@@ -415,7 +415,9 @@ class Assign(CliCase):
         self.ok("progress", EPIC, "8", "--spent", "2")
         err = self.refused("assign", EPIC, "8", "--kind", "subagent", "--name", "lane-8")
         self.assertIn("worker budget at its cap (2.00 of 2.00): replace the worker", err)
-        self.assign("8", "lane-8b", "feat/8-x")
+        self.assertIn("a fresh --name alone is the same run", self.refused(
+            "assign", EPIC, "8", "--kind", "subagent", "--name", "lane-8b", "--branch", "feat/8-x"))
+        self.assign("8", "lane-8b", "feat/8-x", "--ref", "spawn-8b")
         r = self.row("8")
         self.assertEqual((r["worker"]["name"], r["run_base"], swarm.run_spent(r)), ("lane-8b", 2.0, 0.0))
 
@@ -823,7 +825,7 @@ class Tick(CliCase):
         self.ok("budget", EPIC, "--spent", "10", "--decision", "the reader's total")
         t = self.tick()
         self.assertEqual(t["budget"]["state"], "over")
-        self.assertEqual([(x["scope"], x["action"]) for x in t["signals"]], [("epic", "hand-off"), ("worker", "replace-worker")])
+        self.assertEqual([(x["scope"], x["action"]) for x in t["signals"]], [("epic", "owner"), ("worker", "replace-worker")])
         self.assertFalse(any("epic budget" in r for r in t["no_assign"]))
         self.store_config(budget={"hard_stop": True})
         self.assertTrue(any("epic budget" in r for r in self.tick()["no_assign"]))
@@ -1510,7 +1512,7 @@ class CapIsASignal(CliCase):
         self.ok("budget", EPIC, "--spent", "10", "--decision", "the reader's total")
         out = self.ok("tick", EPIC)
         self.assertEqual(re.findall(r"(?m)^signal .*$", out),
-                         ["signal epic kind=spend value=10.00 cap=10.00 action=hand-off per_child=3.00 top=7",
+                         ["signal epic kind=spend value=10.00 cap=10.00 action=owner per_child=3.00 top=7",
                           "signal 7 kind=spend value=3.00 cap=2.00 action=replace-worker"])
         self.assertRegex(out, r"(?m)^assignable 8$")
         self.assertNotIn("no-assign", out)
@@ -1532,17 +1534,48 @@ class CapIsASignal(CliCase):
         self.ok("progress", EPIC, "7", "--spent", "2.5")
         before = self.ledger()["tickets"]["7"]["rebriefs"]
         err = self.refused("assign", EPIC, "7", "--rebrief")
-        self.assertIn("7: re-brief refused: worker budget at its cap (2.50 of 2.00): replace the worker", err)
+        self.assertIn("7: re-brief refused: the run is past worker budget at its cap (2.50 of 2.00): replace the worker", err)
         self.assertEqual(self.row()["rebriefs"], before)
         self.ok("assign", EPIC, "7", "--rebrief", "--cap-usd", "5", "--decision", "the owner raised it")
         self.ok("progress", EPIC, "7", "--spent", "5")
         self.refused("assign", EPIC, "7", "--rebrief")
         self.refused("assign", EPIC, "7", "--kind", "subagent", "--name", "lane-7b")  # `assign` does not move a row at `pr`
-        self.ok("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b")
+        self.assertIn("a fresh --name alone is the same run",
+                      self.refused("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b"))
+        self.ok("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b", "--ref", "spawn-7b")
         r = self.row()
         self.assertEqual((r["status"], r["worker"]["name"], r["worker"]["branch"], r["pr"]), ("pr", "lane-7b", "feat/7-x", 107))
         self.assertEqual(self.tick()["signals"], [])
         self.ok("assign", EPIC, "7", "--rebrief")
+
+    def past_cap_at_pr(self) -> None:
+        """Row 7 at `pr`, worker lane-7 on transcript spawn-7, its run past a 2.00 cap."""
+        self.plan("7")
+        self.to_pr()
+        self.ok("progress", EPIC, "7", "--ref", "spawn-7")
+        self.ok("assign", EPIC, "7", "--rebrief", "--cap-usd", "2")
+        self.ok("progress", EPIC, "7", "--spent", "2.5")
+
+    def test_a_name_switch_does_not_resume_a_run_past_its_cap(self):
+        """Re-brief 1, WARN 1, route one: once replaced, the old name never re-briefs the row again, past cap or not."""
+        self.past_cap_at_pr()
+        self.ok("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b", "--ref", "spawn-7b")
+        self.assertEqual(self.row()["retired"], [{"name": "lane-7", "ref": "spawn-7"}])
+        err = self.refused("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7", "--ref", "spawn-7c")
+        self.assertIn("lane-7 ran a run replaced past its cap", err)
+        self.assertEqual(self.row()["worker"]["name"], "lane-7b")
+
+    def test_a_fresh_name_on_the_old_ref_is_the_same_run_and_refused(self):
+        """Re-brief 1, WARN 1, route two: the replacement is a new spawn; the old transcript under a new name is refused."""
+        self.past_cap_at_pr()
+        err = self.refused("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b", "--ref", "spawn-7")
+        self.assertIn("--ref spawn-7 is the run being replaced", err)
+        self.assertEqual(self.row()["worker"]["name"], "lane-7")
+        self.ok("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b", "--ref", "spawn-7b")
+        err = self.refused("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7c", "--ref", "spawn-7")
+        self.assertIn("ref spawn-7 is a run replaced past its cap", err)
+        self.assertIn("ref spawn-7 is a run replaced past its cap",
+                      self.refused("progress", EPIC, "7", "--ref", "spawn-7"))
 
     def test_a_hard_stop_value_nobody_can_read_arms_it(self):
         self.store_config(budget={"hard_stop": "yes"})

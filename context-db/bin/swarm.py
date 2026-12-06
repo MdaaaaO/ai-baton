@@ -22,9 +22,11 @@ Every subcommand takes the epic key first:
             other than the row's it replaces the worker in place (branch, head and PR kept). Either way the
             READY in force ends, because the head it named is about to move. Refused before the plan's go, under a STOP or
             HOLD on the ticket or on either lane, at the epic cap with `swarm.budget.hard_stop` armed, past the worker cap,
-            or with a dependency not done; an incident lane skips only the plan's go and the dependencies. A run at its
-            dollar cap is replaced, not resumed: a re-brief, or an assign to the same --name, is refused with a line that
-            says to replace the worker, and a fresh --name starts a new run whose spend starts at zero (`run_base`). After
+            or with a dependency not done; an incident lane skips only the plan's go and the dependencies. A run past any
+            of its caps (dollars, forks, minutes while running, split, tokens, cache read) is replaced, not resumed: a
+            re-brief, or an assign to the same --name, is refused with a line naming each cap and saying to replace the
+            worker; a fresh --name with a fresh --ref starts a new run whose spend starts at zero (`run_base`), and the
+            replaced run's name and ref are `retired` from the row. After
             a FAIL on the merged commit only a new --branch is taken and a re-brief is refused. --cap-usd above the current cap needs the owner's --decision line, also at the cap and
             with --rebrief; a first cap or a lower one needs none
   status    the orchestrator's moves: pr, ready-to-merge (--head), parked (--reason), merged (--sha), blocked (a FAIL on
@@ -75,7 +77,8 @@ The file is `<content root>/state/swarm/<key>.json`. Times are UTC, `YYYY-MM-DDT
       "head": <the last known pushed sha>, "ready_head": <the sha of the READY in force, the one the gates pin>,
       "body": <PR body file>, "pr": n|null, "pr_state": open|merged|closed|null, "merged_sha", "merged_by",
       "budget_cap": n|null, "cap_decision": <the line behind the last raise>, "spent": n, "run_base": n, the row's
-      `spent` when its present worker took it (the run's spend is `spent` less this), "last_progress", "stalls": n,
+      `spent` when its present worker took it (the run's spend is `spent` less this), "retired": [{"name", "ref"}], the
+      runs replaced past a cap, "last_progress", "stalls": n,
       "stall_counted_at", "rebriefs": n, "rebrief_open": <time>|null, a re-brief with no READY or BLOCKED since,
       "fail": {"at", "merged_sha", "branch", "reason"}|null, a FAIL on the merged commit until a fix is assigned,
       "dws": [DW-n, …], "passes": {DW-n: {"evidence", "by", "at"}},
@@ -397,9 +400,11 @@ def hard_stop_setting() -> tuple[bool, str | None]:
 
 
 # A reached cap's recommended action, by whose cap it is: a worker is replaced by a fresh one, the orchestrator hands off.
-SIGNAL_ACTIONS = {"worker": "replace-worker", "orchestrator": "hand-off", "epic": "hand-off"}
+# The epic's is the owner's: a successor orchestrator reads the same ledger, so a hand-off would only repeat the signal.
+SIGNAL_ACTIONS = {"worker": "replace-worker", "orchestrator": "hand-off", "epic": "owner"}
 SIGNAL_TEXT = {"replace-worker": "replace the worker with a fresh one; a re-brief of this run is refused",
-               "hand-off": "hand off the orchestrator to a fresh session (`session-handoff`) and tell the owner"}
+               "hand-off": "hand off the orchestrator to a fresh session (`session-handoff`) and tell the owner",
+               "owner": "the owner raises the epic cap with --decision, or ends the epic"}
 
 
 def epic_drivers(led: dict) -> dict:
@@ -1144,7 +1149,48 @@ def refuse_after_fail(ticket: str, row: dict) -> None:
         raise Refused(f"{ticket}: a FAIL is recorded on the merged commit; the fix is a new assignment on a new --branch")
 
 
-def replace_worker(led: dict, ticket: str, row: dict, a) -> None:
+def run_past_caps(led: dict, ticket: str, row: dict, cap: float | None) -> list[str]:
+    """Every cap the row's present run is past: the dollar one here (`run_spent`), the others from `swarm_budget` (forks,
+    minutes while running, split, tokens, cache read). A reading that cannot be made refuses: a run nobody can read is
+    not resumed blind."""
+    if not row["worker"]["name"]:
+        return []
+    out = [f"worker budget at its cap ({run_spent(row):.2f} of {cap:.2f})"] if cap is not None and run_spent(row) >= cap else []
+    try:
+        import swarm_budget  # imports this module: imported here, as `budget_step` does
+        out += [f"{x['kind']} cap ({x['value']} of {x['cap']})" for x in swarm_budget.rebrief_breaches(led, ticket)]
+    except (Exception, SystemExit) as e:
+        out.append(f"its other caps could not be read ({str(e) or type(e).__name__})")
+    return out
+
+
+def retire_check(ticket: str, row: dict, name: str | None, ref: str | None) -> None:
+    """A run replaced past its cap stays ended: neither its lane nor its transcript takes the row again."""
+    for gone in row.get("retired") or []:
+        if name and name == gone.get("name"):
+            raise Refused(f"{ticket}: {name} ran a run replaced past its cap; a replacement is a fresh --name and a fresh --ref")
+        if ref and ref == gone.get("ref"):
+            raise Refused(f"{ticket}: ref {ref} is a run replaced past its cap; a replacement is a new spawn with its own --ref")
+
+
+def take_run(led: dict, ticket: str, row: dict, a, cap: float | None) -> None:
+    """A fresh worker takes the row: its run starts at zero (`run_base`). The run it replaces, if past a cap, is retired:
+    its name and ref never take the row again, and the replacement names its own spawn (`--ref`). A fresh --name keeping
+    the old --ref, or giving none, is the same run, and refused."""
+    old = row["worker"]
+    retire_check(ticket, row, a.name, a.ref)
+    if a.ref and old.get("ref") and a.ref == old["ref"]:
+        raise Refused(f"{ticket}: --ref {a.ref} is the run being replaced; a replacement is a new spawn with its own --ref")
+    past = run_past_caps(led, ticket, row, cap) if old.get("name") else []
+    if past:
+        if not a.ref:
+            raise Refused(f"{ticket}: the run is past {'; '.join(past)}: a replacement is a new spawn, named with its own --ref; "
+                          f"a fresh --name alone is the same run")
+        row.setdefault("retired", []).append({"name": old["name"], "ref": old.get("ref")})
+    row.update(rebriefs=0, run_base=row.get("spent") or 0)
+
+
+def replace_worker(led: dict, ticket: str, row: dict, a, cap: float | None) -> None:
     """`assign --rebrief --name <fresh>`: a successor takes the run where it stands, the row, branch, head and PR kept, its
     spend from zero (`run_base`). What a run past its cap needs at a status `assign` does not move (`pr`, `ready-to-merge`)."""
     check_name(a.name, "worker name")
@@ -1154,16 +1200,19 @@ def replace_worker(led: dict, ticket: str, row: dict, a) -> None:
     if reasons:
         raise Refused(f"{ticket}: not re-briefed: {'; '.join(reasons)}")
     old = row["worker"]
+    take_run(led, ticket, row, a, cap)
     row["worker"] = {"kind": a.kind or old["kind"], "name": a.name, "ref": a.ref, "worktree": a.worktree or old["worktree"],
                      "branch": old["branch"]}
-    row.update(rebriefs=0, run_base=row.get("spent") or 0)
     log(led, "replace", ticket, by=a.name, note=f"{old['name'] or 'no worker'} replaced by a fresh worker")
 
 
-def refuse_past_cap(ticket: str, row: dict, cap: float | None) -> None:
-    """docs/swarm.md § Authority matrix: a run past its cap is replaced, not resumed. A re-brief reads the row's spend first."""
-    if cap is not None and row["worker"]["name"] and run_spent(row) >= cap:
-        raise Refused(f"{ticket}: re-brief refused: {past_cap(row, cap)}")
+def refuse_past_cap(led: dict, ticket: str, row: dict, cap: float | None, what: str = "re-brief refused") -> None:
+    """docs/swarm.md § Authority matrix: a run past its cap is replaced, not resumed. A re-brief reads the run's figures
+    first, every cap of them, and names each one it is past."""
+    past = run_past_caps(led, ticket, row, cap)
+    if past:
+        raise Refused(f"{ticket}: {what}: the run is past {'; '.join(past)}: replace the worker, `assign --rebrief --kind <kind> "
+                      f"--name <fresh lane> --ref <the new spawn's ref>`; or the owner raises the cap with --decision")
 
 
 def checked_cap(led: dict, ticket: str, row: dict, a) -> float | None:
@@ -1193,10 +1242,11 @@ def cmd_assign(a) -> int:
         cap = checked_cap(led, ticket, row, a)
         if a.rebrief:
             refuse_after_fail(ticket, row)
+            effective = row_cap(led, row) if cap is None else cap
             if a.name and a.name != row["worker"]["name"]:
-                replace_worker(led, ticket, row, a)
+                replace_worker(led, ticket, row, a, effective)
             else:
-                refuse_past_cap(ticket, row, row_cap(led, row) if cap is None else cap)
+                refuse_past_cap(led, ticket, row, effective)
             set_cap(led, ticket, row, cap, a.decision)
             print(rebrief(led, ticket, row))
             return 0
@@ -1208,6 +1258,8 @@ def cmd_assign(a) -> int:
         if to is None:
             raise Refused(f"{ticket}: no assignment from {before}; the table moves {', '.join(MOVES[0].frm)}")
         reasons = hard_reasons(led) + row_reasons(led, row, lane=a.name, cap=cap)
+        if row["worker"]["name"] and row["worker"]["name"] == a.name:  # the same run resumed: every cap, not the dollar one alone
+            reasons += [r for r in run_past_caps(led, ticket, row, None) if not r.startswith("worker budget")]
         if not row["incident"]:
             reasons += [] if led["plan_approved"] else ["plan not approved"]
             unmet = unmet_deps(led, row)
@@ -1225,8 +1277,7 @@ def cmd_assign(a) -> int:
         if fail:  # the fix merges again and is verified whole: a pass on the old commit proves nothing about the new
             row.update(merged_sha=None, merged_by=None, passes={}, fail=None)
         if row["worker"]["name"] != a.name:  # a fresh worker: a new run, whose spend starts at zero
-            row["rebriefs"] = 0
-            row["run_base"] = row.get("spent") or 0
+            take_run(led, ticket, row, a, row_cap(led, row) if cap is None else cap)
         row["worker"] = {"kind": a.kind, "name": a.name, "ref": a.ref, "worktree": a.worktree, "branch": branch}
         row.update(blocked=None, parked_reason=None, ready_head=None, rebrief_open=None)  # a new run: the old READY named its head
         set_cap(led, ticket, row, cap, a.decision)
@@ -1351,6 +1402,7 @@ def cmd_progress(a) -> int:
         if a.ref:  # the ref exists only once the spawn has run: recorded after it, it moves no row and is not progress
             if not row["worker"]["name"]:
                 raise Refused(f"{ticket}: no worker on the row; `assign` first")
+            retire_check(ticket, row, None, a.ref)
             row["worker"]["ref"] = a.ref
         if a.head:
             row["head"] = a.head

@@ -94,9 +94,10 @@ worktree voids that run, and its CI line is a placeholder until the run ends.
 
 A cap is a signal, a stop is a setting (`docs/swarm.md` § Authority matrix). Read the tick's `budget`, `signals` and
 `no_assign`; `swarm_budget.py digest <key>` gives the digest's lines. Each `signal` line names its `action`:
-`replace-worker` → that worker's next re-brief is a fresh one, `swarm.py assign <key> <t> --rebrief --kind … --name
-<fresh lane>` with a new assignment file (a plain re-brief of a run past its cap is refused); `hand-off` (the epic or
-your own session) → finish the tick, tell the owner in the digest and `session-handoff`. Neither closes the pool. With
+`replace-worker` → that worker's next re-brief is a fresh spawn, `swarm.py assign <key> <t> --rebrief --kind … --name
+<fresh lane> --ref <its ref>` with a new assignment file (a re-brief of a run past any cap is refused); `hand-off` (your
+own session) → finish the tick, tell the owner in the digest and `session-handoff`; `owner` (the epic cap) → the
+digest asks the owner to raise the cap or end the epic. Neither closes the pool. With
 `swarm.budget.hard_stop` armed a breach writes the STOP and prints `task-stop <ticket> task=<id>`: `TaskStop` that id;
 never a pid, never a pattern. Only the owner raises a cap.
 

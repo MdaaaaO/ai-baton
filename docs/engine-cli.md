@@ -1454,9 +1454,11 @@ Every subcommand takes the epic key first:
             other than the row's it replaces the worker in place (branch, head and PR kept). Either way the
             READY in force ends, because the head it named is about to move. Refused before the plan's go, under a STOP or
             HOLD on the ticket or on either lane, at the epic cap with `swarm.budget.hard_stop` armed, past the worker cap,
-            or with a dependency not done; an incident lane skips only the plan's go and the dependencies. A run at its
-            dollar cap is replaced, not resumed: a re-brief, or an assign to the same --name, is refused with a line that
-            says to replace the worker, and a fresh --name starts a new run whose spend starts at zero (`run_base`). After
+            or with a dependency not done; an incident lane skips only the plan's go and the dependencies. A run past any
+            of its caps (dollars, forks, minutes while running, split, tokens, cache read) is replaced, not resumed: a
+            re-brief, or an assign to the same --name, is refused with a line naming each cap and saying to replace the
+            worker; a fresh --name with a fresh --ref starts a new run whose spend starts at zero (`run_base`), and the
+            replaced run's name and ref are `retired` from the row. After
             a FAIL on the merged commit only a new --branch is taken and a re-brief is refused. --cap-usd above the current cap needs the owner's --decision line, also at the cap and
             with --rebrief; a first cap or a lower one needs none
   status    the orchestrator's moves: pr, ready-to-merge (--head), parked (--reason), merged (--sha), blocked (a FAIL on
@@ -1507,7 +1509,8 @@ The file is `<content root>/state/swarm/<key>.json`. Times are UTC, `YYYY-MM-DDT
       "head": <the last known pushed sha>, "ready_head": <the sha of the READY in force, the one the gates pin>,
       "body": <PR body file>, "pr": n|null, "pr_state": open|merged|closed|null, "merged_sha", "merged_by",
       "budget_cap": n|null, "cap_decision": <the line behind the last raise>, "spent": n, "run_base": n, the row's
-      `spent` when its present worker took it (the run's spend is `spent` less this), "last_progress", "stalls": n,
+      `spent` when its present worker took it (the run's spend is `spent` less this), "retired": [{"name", "ref"}], the
+      runs replaced past a cap, "last_progress", "stalls": n,
       "stall_counted_at", "rebriefs": n, "rebrief_open": <time>|null, a re-brief with no READY or BLOCKED since,
       "fail": {"at", "merged_sha", "branch", "reason"}|null, a FAIL on the merged commit until a fix is assigned,
       "dws": [DW-n, …], "passes": {DW-n: {"evidence", "by", "at"}},
@@ -1757,10 +1760,11 @@ tokens). A key set to null is no cap, whichever key it is. A headless worker tak
 **A breach is a signal.** `spend` at or past the cap, `forks` or `minutes` past it, `tokens` or `cache_read` at or past
 it, and `split`: the stats line's split hint on for `split_turns` consecutive turns, for a worker or for the orchestrator.
 Forks, minutes, split and the volumes count only a worker that is running. Each breach is one line,
-`signal <ticket|orchestrator|epic> kind=… value=… cap=… action=replace-worker|hand-off` (an epic's adds `per_child=` and
+`signal <ticket|orchestrator|epic> kind=… value=… cap=… action=replace-worker|hand-off|owner` (the epic's, `owner`, adds `per_child=` and
 `top=`, what drove it), in the sweep, the tick and the digest; it closes no pool. The worker finishes the step, pushes,
 sends `BLOCKED <ticket> budget orchestrator` and starts nothing new (`docs/delegation.md` § The worker brief); a re-brief
-of a run past its dollar cap is refused (`swarm.py assign --rebrief`), so the orchestrator replaces the worker. Only with
+of a run past any of its caps is refused (`swarm.py assign --rebrief` reads `rebrief_breaches`), so the orchestrator
+replaces the worker. Only with
 `swarm.budget.hard_stop` armed does a breach stop: the STOP below, and the tick's `no_assign`. Only the owner raises a cap.
 
 **A reading.** One record per transcript under the row's `spend`, keyed by the worker's `ref` (a session id, a subagent's
