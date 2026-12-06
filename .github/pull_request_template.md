@@ -42,14 +42,13 @@ Closes #
 
 ## Units touched
 
-<!-- Each skill/agent whose behaviour changes: `name vN → vN+1`. Wording-only edits bump nothing: say so.
-     The version bump itself follows docs/contributing.md § Releases. -->
+<!-- Each skill/agent whose behaviour changes, by name. Whether a version line moves: docs/contributing.md § Versioning. -->
 
 ## Machines
 
 <!-- What a machine must do after `make claude_sync` — usually "nothing". A step every machine must take (a `kb.py migrate`,
      a `config-set`, a re-run of setup) also ends this body as a `BREAKING CHANGE: <step>` footer, after a blank line —
-     below § One honest limit, only the diagram-plan marker and the session line may follow it: the squash commit carries
+     below § Machines, only the diagram-plan marker and the session line may follow it: the squash commit carries
      that footer block and nothing else of the body, and the release notes and the bump level come from it
      (docs/contributing.md § Releases; the pr-title check). -->
 
