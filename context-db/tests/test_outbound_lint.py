@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -697,14 +698,20 @@ class RenderedSpellings(unittest.TestCase):
 TRAILER_START = "Co-" + "Authored-By:"
 TOKEN = "gh" + "p_" + "Ab3" * 12  # the GitHub token shape, assembled
 TRAILER = TRAILER_START + " Claude <noreply@" + "anthropic.com>"
+# origin/main's candidate pattern, before it was made linear: the reference `POST_CANDIDATE_RE` is held to
+PLAIN_POST_CANDIDATE_RE = re.compile(
+    r"(?<![\w.-])gh\s+(?:api\b[^\n]*?(?:\s-[fFX]|\s--(?:field|raw-field|input|method)\b|\bgraphql\b)"
+    r"|(?:pr|issue)\s+(?:[^\n;&|]*\s)?(?:create|comment|edit|review|merge|close|reopen)\b"
+    r"|release\s+(?:create|edit)\b)"
+    r"|(?<![\w.-])git\b[^\n]*?\bcommit\b")
 
 
 class LinearInTheText(unittest.TestCase):
-    """#930: the pre-tool hook lints every outgoing text inside a 10 s limit and fails open, so no check may cost
+    """The pre-tool hook lints every outgoing text inside a 10 s limit and fails open, so no check may cost
     more than a bounded multiple of an ordinary text of the same size, however the text is built."""
 
     # Each run, repeated to the size on one line (a line break is a marker too). The first block is #899's (the render
-    # steps and what feeds the path shapes); then the shapes #930 found quadratic: a home dir between web URLs, a
+    # steps and what feeds the path shapes); then the shapes later found quadratic: a home dir between web URLs, a
     # `[` or `<https://` run (the tracker rule's link strip), runs of attribution openings, a line per character.
     MARKERS = ["*", "_", "~", "\\", "&", "&#", "&#x", "&a", "<", "<a", "<a ", "<!--", "-->", "%", "%2", "`",
                "_*~", "*_", "\\*", "~/", "*.", "_.", "~.", "&#46", "<b>", "​", "`*", "\\&", "<!--*",
@@ -815,7 +822,7 @@ class LinearInTheText(unittest.TestCase):
             x = gen(link)
             self.assertEqual(ol._strip_links(x), ol.LINK_RE.sub("", x), x)
             x = gen(cand)
-            self.assertEqual(ol.post_candidate(x), bool(ol.POST_CANDIDATE_RE.search(x)), x)
+            self.assertEqual(ol.post_candidate(x), bool(PLAIN_POST_CANDIDATE_RE.search(x)), x)
             x = gen(shell)
             self.assertEqual(ol.join_continuations(x), join_continuations_by_character(x), x)
             x = gen(here)
@@ -826,6 +833,23 @@ class LinearInTheText(unittest.TestCase):
             self.assertEqual(ol._cut_substs(x, f), ol.SUBST_RE.sub(f, x), x)
             m = unheredoc.match(x)
             self.assertEqual(ol._unheredoc(x), m.group(2) if m else x, x)
+
+    def test_a_heredoc_tag_closes_on_a_prefix_only_up_to_64_characters(self):
+        """The one place a linear reader differs from its pattern (`_TAG_PREFIX_MAX`): an unquoted tag also closes
+        on a line that holds a prefix of it, as `HEREDOC_RE` backtracks into `(\\w+)`, but only on a prefix of up
+        to 64 characters. No shell closes a heredoc on a prefix of its tag, so a longer one is not looked for."""
+        tag = "T" * 80
+        for k, same in ((10, True), (ol._TAG_PREFIX_MAX, True), (ol._TAG_PREFIX_MAX + 1, False)):
+            cmd = f"cat <<{tag}\nbody\n{tag[:k]}\nrest\n"
+            with self.subTest(prefix=k):
+                got = [(m.start(), m.end()) for m in ol._heredocs(cmd)]
+                want = [(m.start(), m.end()) for m in ol.HEREDOC_RE.finditer(cmd)]
+                self.assertEqual(len(want), 1)
+                self.assertEqual(got == want, same, (got, want))
+                self.assertEqual(got, want if same else [])
+        quoted = f"cat <<'{tag}'\nbody\n{tag[:10]}\n"  # a quoted tag closes on the whole tag only, in both
+        self.assertEqual(list(ol._heredocs(quoted)), [])
+        self.assertEqual(list(ol.HEREDOC_RE.finditer(quoted)), [])
 
     def test_the_attribution_reading_was_worked_out_on_this_pattern(self):
         """`_attribution` reads the shape of commit_style.py's pattern (where each alternative opens and ends): a
@@ -864,7 +888,7 @@ def join_continuations_by_character(cmd: str) -> str:
 
 
 class SizePolicy(unittest.TestCase):
-    """#930, the owner's decision of 2026-12-05: past `LINT_MAX` the secret and attribution checks still read all of
+    """The owner's decision of 2026-12-05: past `LINT_MAX` the secret and attribution checks still read all of
     the text and the result names the checks it skipped; nothing a GitHub body can hold is ever skipped."""
 
     def big(self, *inserts: str) -> str:
@@ -916,15 +940,76 @@ class SizePolicy(unittest.TestCase):
         self.assertEqual([h["rule"] for h in ol.lint_text(text, "comment")], ["local-path"])
 
     def test_dw2_a_command_past_the_shell_size_is_read_whole(self):
+        """What is lost is the word split: the command is one text, so the deny checks read all of it and the path
+        warnings read the raw command (the label says so)."""
         body = self.big(f"key {TOKEN}").replace("'", "")
         cmd = f"gh pr comment 1 --body '{body}'"
         post = ol.extract("Bash", {"command": cmd}, "")
         self.assertEqual([t for _, t in post["texts"]], [cmd])
         self.assertIn("read whole", post["texts"][0][0])
+        self.assertIn("path warnings read the raw command", post["texts"][0][0])
         verdict = ol.check_post(post, tracker=False)
         self.assertTrue(any(d.startswith("secret") for d in verdict["deny"]))
         self.assertTrue(any("skipped" in w for w in verdict["warn"]))
         self.assertIsNone(ol.extract("Bash", {"command": f"echo '{body}'"}, ""))  # no post candidate: still no post
+
+    def tmp(self) -> Path:
+        d = Path(tempfile.mkdtemp(prefix="kit-size-test."))
+        self.addCleanup(shutil.rmtree, d, True)
+        return d
+
+    def verdict(self, cmd: str, cwd: Path) -> dict:
+        post = ol.extract("Bash", {"command": cmd}, str(cwd))
+        self.assertIsNotNone(post, cmd[:80])
+        return ol.check_post(post, tracker=False, chat_send="deny")
+
+    def test_past_the_shell_size_every_body_source_is_still_read(self):
+        """A command whose shell words run past SHELL_MAX is not split, but the files it reads a body from still
+        are: a `--body-file`, a `cat f |` into `-F -`, a `"$(cat f)"`, each behind 300 KB of padding."""
+        d = self.tmp()
+        (d / "body.md").write_text(f"hello\n{TRAILER}\n", encoding="utf-8")
+        pad = "x" * 300_000
+        for shape in (f"gh pr comment 1 --label {pad} --body-file body.md",
+                      f"cat body.md | gh pr comment 1 --label {pad} -F -",
+                      f'PAD={pad} gh pr comment 1 --body "$(cat body.md)"'):
+            with self.subTest(shape=shape[:40]):
+                v = self.verdict(shape, d)
+                self.assertTrue(any(x.startswith("attribution in the body source body.md") for x in v["deny"]), v)
+        v = self.verdict(f"gh pr comment 1 --label {pad} --body-file gone.md", d)  # a named body file is missing
+        self.assertTrue(any("gone.md (a missing or unreadable file)" in u for u in v["unchecked"]), v)
+
+    def test_the_shell_size_is_one_budget_over_every_script_of_a_command(self):
+        """Twelve `bash <<X` scripts, each just under SHELL_MAX, once cost a second each to split; the budget is
+        one count over the whole command, so past it the command is read whole: under 5 s, a token in the last
+        script still denied."""
+        script = "gh pr comment 1 --body ok\n" + ("echo " + "y" * 95 + "\n") * (262_000 // 101)
+        self.assertLess(len(script), ol.SHELL_MAX)
+        cmd = "".join(f"bash <<'X{i}'\n{script}X{i}\n" for i in range(12))
+        cmd += f"bash <<'Z'\ngh pr comment 1 --body 'key {TOKEN}'\nZ\n"
+        start = time.perf_counter()
+        post = ol.extract("Bash", {"command": cmd}, "")
+        v = ol.check_post(post, tracker=False, chat_send="deny")
+        self.assertLess(time.perf_counter() - start, 5)
+        self.assertIn("read whole", post["texts"][0][0])
+        self.assertTrue(any(x.startswith("secret") for x in v["deny"]), v)
+        small = "".join(f"bash <<'X{i}'\ngh pr comment 1 --body ok\nX{i}\n" for i in range(12))
+        self.assertNotIn("read whole", json.dumps(ol.extract("Bash", {"command": small}, "")))  # under it: split
+
+    def test_past_body_max_a_post_is_denied_for_its_size(self):
+        """Past BODY_MAX nothing is read, so the hook denies the call and names the size instead of letting it
+        through unchecked: a body file, a stdin file, a command, an MCP text. A command that is no post stays none."""
+        d = self.tmp()
+        with open(d / "big.md", "w", encoding="utf-8") as f:
+            f.write("x" * (ol.BODY_MAX + 10))
+        for cmd in ("gh pr comment 1 --body-file big.md", "gh pr comment 1 -F - < big.md",
+                    "cat big.md | gh pr comment 1 -F -", "gh pr comment 1 --body '" + "x" * (ol.BODY_MAX + 5) + "'",
+                    f"gh pr comment 1 --label {'x' * 300_000} --body-file big.md"):
+            with self.subTest(cmd=cmd[:50]):
+                v = self.verdict(cmd, d)
+                self.assertTrue(any(x.startswith("too-large") and str(ol.BODY_MAX) in x for x in v["deny"]), v)
+        post = ol.extract("mcp__github__add_issue_comment", {"body": "x" * (ol.BODY_MAX + 1)}, "")
+        self.assertTrue(any(x.startswith("too-large") for x in ol.check_post(post, tracker=False)["deny"]))
+        self.assertIsNone(ol.extract("Bash", {"command": "python3 - <<'E'\n" + "x" * (ol.BODY_MAX + 5) + "\nE"}, ""))
 
     def test_dw2_a_body_file_past_the_old_one_mib_bound_is_read(self):
         tmp = Path(tempfile.mkdtemp(prefix="kit-size-test."))
@@ -938,7 +1023,7 @@ class SizePolicy(unittest.TestCase):
 
 
 class FencedTextOneReader(unittest.TestCase):
-    """#930: the retro's and the self-assessment's `path_hit` read a fenced block the way `lint_text` does."""
+    """The retro's and the self-assessment's `path_hit` read a fenced block the way `lint_text` does."""
 
     def test_dw3_path_hit_and_lint_text_agree_on_a_path_inside_a_fenced_block(self):
         spelled = "&#46;" + "claude" + SL + "x"  # an entity: a fenced block shows it as typed, so no path
