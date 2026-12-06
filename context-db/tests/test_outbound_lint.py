@@ -731,9 +731,11 @@ class LinearInTheText(unittest.TestCase):
     # A shape cheaper than 4 times the floor at the small size is repeated inside one timing (both sizes the same
     # number of times, so the ratio is unchanged), doubling until it is 6 times the floor (the best of three then stays over 4): a faster
     # runner then never reads the floor instead of the time. `growth.small` keeps that small timing.
-    FLOOR = 0.005
+    # The floor is 1 ms: `process_time` ticks in microseconds on the Linux and macOS runners, so 1 ms still keeps a
+    # tick from inflating the ratio, and repetition engages only for a shape under 4 ms (a faster runner than today's).
+    FLOOR = 0.001
     GROWTH_SRC = (
-        "def growth(fn, small, large, bound, floor=0.005, rounds=3, judgements=2):\n"
+        f"def growth(fn, small, large, bound, floor={FLOOR}, rounds=3, judgements=2):\n"
         "    def t(x, reps):\n"
         "        s = time.process_time()\n"
         "        for _ in range(reps): fn(x)\n"
@@ -742,7 +744,6 @@ class LinearInTheText(unittest.TestCase):
         "    while t(small, reps) < 6 * floor and reps < 4096: reps *= 2\n"
         "    best = float('inf')\n"
         "    for _ in range(judgements):\n"
-        "        a, b = [], []\n"
         "        while True:\n"
         "            a, b = [], []\n"
         "            for _ in range(rounds):\n"
