@@ -15,6 +15,15 @@ Closes #
      "Refs #N" = one step of a larger issue, which stays open. No issue yet? Create it first.
      The pr-issue check fails without one. -->
 
+<!-- Before you open the PR (not part of the body):
+- `make -C context-db ci` green locally (every gate CI runs; `ALLOW_SKIP=1` for a missing tool)
+- one type label (`enhancement`/`bug`/`documentation`) and one `area:*` label applied; `wording` too, if wording-only
+- evals touched (`evals/<skill>-<case>/`) when a skill's `description:` or trigger wording changed
+- no environment-specific value (ids, orgs, channels, hosts, token prefixes) added to a core file
+- capabilities affected (every machine, or the `systems.*` flags involved) named, and § Machines filled
+- `/kit-health` run on at least one machine after the change
+-->
+
 ## Overview
 
 <!-- What this PR does and why, with the issue link. `skills/pr-open/SKILL.md` step 1 is the body's shape. -->
@@ -51,12 +60,3 @@ Closes #
      below § Machines, only the diagram-plan marker and the session line may follow it: the squash commit carries
      that footer block and nothing else of the body, and the release notes and the bump level come from it
      (docs/contributing.md § Releases; the pr-title check). -->
-
-<!-- Before you open the PR (not part of the body):
-- `make -C context-db ci` green locally (every gate CI runs; `ALLOW_SKIP=1` for a missing tool)
-- one type label (`enhancement`/`bug`/`documentation`) and one `area:*` label applied; `wording` too, if wording-only
-- evals touched (`evals/<skill>-<case>/`) when a skill's `description:` or trigger wording changed
-- no environment-specific value (ids, orgs, channels, hosts, token prefixes) added to a core file
-- capabilities affected (every machine, or the `systems.*` flags involved) named, and § Machines filled
-- `/kit-health` run on at least one machine after the change
--->
