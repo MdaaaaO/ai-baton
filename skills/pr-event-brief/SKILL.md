@@ -4,7 +4,7 @@ description: "Forked triage of one pr-watch event: reads reviews, threads, check
 metadata:
   version: "21"
   updated: "2026-12-10"
-  reviewed: "2026-11-04"
+  reviewed: "2026-12-10"
   facts: "github.review_bot"
 argument-hint: <owner/repo> <pr_number> "<event line>"
 arguments: [repo, pr, event]

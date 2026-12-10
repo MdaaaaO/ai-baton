@@ -2,7 +2,7 @@
 name: pr-watch
 description: "Low-noise PR watch: one Monitor per repo/session surfaces only actionable events, triages via `pr-event-brief`, keeps branches synced, merges via `pr-merge.sh` once gates hold. Use when your session owns an open PR."
 metadata:
-  version: "39"
+  version: "40"
   updated: "2026-12-10"
   reviewed: "2026-11-04"
 ---

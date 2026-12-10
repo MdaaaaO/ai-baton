@@ -4,7 +4,7 @@ description: "Cheap read-only triage worker. Use when a skill forks pr-event-bri
 metadata:
   version: "14"
   updated: "2026-12-10"
-  reviewed: "2026-12-03"
+  reviewed: "2026-12-10"
   facts: "tracker.mcp_tools.search"
 model: haiku
 effort: low
