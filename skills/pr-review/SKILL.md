@@ -40,7 +40,8 @@ question; a Skip releases the claim).
 
 ## 1–4. Snapshot, trap KB, review pass, verification *(`review-runner` child)*
 
-Spawn `Agent(subagent_type: "review-runner")` — prompt, budget and return contract: `reference/runner.md` (a `follow_up`
+Spawn `Agent(subagent_type: "review-runner")`, the bare name first (setup's workspace-level copy, with a `tools:` allow-list);
+`"ai-baton:review-runner"` only when the Agent tool lists no bare `review-runner`. Prompt, budget and return contract: `reference/runner.md` (a `follow_up`
 re-review fetches first: § Delta re-review). The steps themselves (bundle, mode, trap KB, review rules, tickets, review pass,
 `--deep` lenses, verification, stakeholder impact) live only in `$BATON/agents/review-runner.md` § Contract. It writes
 `$CTX/triage.json` and returns the overview plus `CTX:` / `NEEDS` / `NOTE:` lines. The main session never opens
@@ -106,5 +107,4 @@ it from config, or for a lane the user did not point at their own PRs. `--self` 
 
 ## Not in scope
 Our own PRs (`pr-open`, `pr-watch`, `pr-event-brief`) beyond the opt-in COMMENT above and `--self`; merging (`pr-merge.sh` in `pr-watch`);
-re-requesting the `github.review_bot`; review asks — Slack drafts only where `systems.slack` (`pr-open`); unattended
-REQUEST_CHANGES.
+re-requesting the `github.review_bot`; review asks — Slack drafts only where `systems.slack` (`pr-open`); unattended REQUEST_CHANGES.

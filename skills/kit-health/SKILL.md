@@ -41,6 +41,8 @@ A run proves the kit is sound (frontmatter, no environment value in a kit file, 
    `python3 $BATON/skills/kit-health/kit-health.py --sweep-scratch` (removes only the listed ended sessions' scratch dirs, plus the `pr-review/` bundles of other sessions: a gone `pid-<n>` owner, or no live recorded claude pid, no live registry row in the store the dir recorded and no file modified for 24 hours; a live pid, a live row or anything unreadable keeps the bundle, and a dir with no record falls to the 24-hour rule alone);
    § 4's "ended session(s) still run a claude process" warning: Fix is
    `bash $BATON/skills/session-register/zombie-sweep.sh --kill` (SIGTERM to the listed owners only; their heartbeats end the rows);
+   § 4's `agents:` rows (a rendered workspace-level agent file missing, stale or lacking an env-store id): Fix is
+   `python3 $BATON/context-db/bin/kit_profile.py render-agents --root <workspace root>`;
    § 4's "auto-memory over budget": Fix is `/memory-prune` (its own carousel, archive first). A Fix that touches a skill leaves `metadata.version` and `metadata.updated` to the release (`docs/contributing.md` § Versioning). **Every edit to a kit
    file** (an Accept, a Fix) is made in a worktree of a kit **checkout** off `origin/main`, never under `$BATON`
    on a plugin install: that is Claude Code's plugin cache, and `claude plugin update` overwrites it (§ 1 warns

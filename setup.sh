@@ -49,7 +49,10 @@
 #      clone, adds the ctx MCP server to the workspace .mcp.json. KIT_NO_CTX_FETCH=1 skips the fetch (offline runs,
 #      the setup tests) and only prints the manual install command, as before; an install that fails (offline,
 #      network down) also falls back to printing the manual commands — setup itself never fails on it.
-#   6. Reports skill discovery.
+#   6. Renders the review agents' workspace-level files (.claude/agents/review-runner.md, triage.md) with a `tools:`
+#      allow-list from the env store (`kit_profile.py render-agents`; #809), rewriting only a file it wrote itself. A
+#      clone install gets one line and nothing rendered: there .claude/agents/ is the kit's committed dir.
+#   7. Reports skill discovery.
 #
 # Nothing here is user- or machine-specific: the root is derived from this script's location when it is a
 # `.claude/` clone, else from CLAUDE_PROJECT_DIR / the current directory (a plugin install or a dev checkout —
@@ -543,6 +546,19 @@ fi
 if [ "$MODE" = clone ]; then
   if out="$(python3 "$ADAPTER" mcp-json "$PROJECTS/.mcp.json" 2>&1)"; then printf '%s\n' "$out" | sed 's/^/  /'
   else echo "  WARNING: the ctx MCP server is not in $PROJECTS/.mcp.json: $out" >&2; fi
+fi
+
+echo
+echo "== agents =="
+# The bare `review-runner` / `triage` name resolves to a workspace-level file before the plugin's: render those with a
+# `tools:` allow-list (#809) so a spawn stops paying for every connector schema. Non-fatal: a failed render leaves the
+# agents inheriting every session tool, as before, and kit-health § 4 names it.
+if out="$(CONTEXT_ROOT="$CONTEXT" python3 "$HERE/context-db/bin/kit_profile.py" render-agents --root "$PROJECTS" 2>&1)"; then
+  printf '%s\n' "$out" | sed 's/^/  /'
+else
+  rc=$?
+  printf '%s\n' "$out" | sed 's/^/  /' >&2
+  echo "  WARNING: kit_profile.py render-agents failed (rc=$rc) — the review agents inherit every session tool until it runs" >&2
 fi
 
 echo

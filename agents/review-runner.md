@@ -14,8 +14,10 @@ disallowedTools: Edit, NotebookEdit, Artifact, ArtifactComments, ArtifactData, A
 color: magenta
 ---
 
-No `tools:` allow-list: MCP tool ids carry the connector's name on one install, so a fixed list breaks on
-every other. The runner inherits the session's tools, the machine's warehouse/tracker connectors included, minus the
+No `tools:` allow-list in the kit's file: MCP tool ids carry the connector's name on one install, so a fixed list breaks on
+every other. A plugin install's setup renders a workspace-level copy whose `tools:` line is the built-in tools this file
+needs plus the MCP ids the env store names (`kit_profile.py render-agents`). Without that copy, or where a needed id is
+unset, the runner inherits the session's tools, the machine's warehouse/tracker connectors included, minus the
 editing ones and the families no review needs (`disallowedTools`; `Write` stays for the triage sheet under `$CTX`). Use an MCP tool only to **read**
 (a SQL select, a ticket, a search) and only where its `systems.<x>` flag is true; never call one that posts, comments,
 creates or transitions. A connector that is absent here is not an error: skip the enrichment and say "n/a in this
