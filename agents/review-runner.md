@@ -2,8 +2,8 @@
 name: review-runner
 description: "Opus worker for pr-review steps 1-4 plus the modelling-PR checks: writes $CTX/triage.json, returns only the overview block. Use when pr-review spawns a per-PR runner; never posts. Trivial-PR --auto goes to auto-runner."
 metadata:
-  version: "40"
-  updated: "2026-12-05"
+  version: "41"
+  updated: "2026-12-10"
   reviewed: "2026-12-04"
   facts: "tracker.mcp_tools.search,tracker.kind,tracker.key_regex,tracker.url_template,github.sandbox_token_prefix,datalake.mcp_tools.probe"
 model: opus
@@ -158,7 +158,7 @@ lookup (step 2) is tracker enrichment, not a repo read.
      precedent; **an external repo is one lookup** (`$BATON/bin/kgh api contents` of the named file) — if that does not
      settle it, write `unverified`, do not browse.
    - CI → `bundle.json.checks/status` is the state of record. **Never poll or read CI job logs** — a red or
-     pending check is reported as such; what it means for the review is the user's call.
+     pending check is reported as such, and the `checks:` cell of the overview names each pending required check; what it means for the review is the user's call (unattended, `post.sh` holds a no-finding review while one runs).
    - exit status separately from the value; empty behind a swallowed error ≠ negative; infra/data-location
      state from a proxy signal → `unverified`.
 5. **Modelling PRs** (`manifest.json.modelling: true`, a path test: `dbt/models|macros|snapshots|seeds/**` and `dbt/dbt_project.yml`, not a root `models/`; also BI-consumed tables and

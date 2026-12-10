@@ -172,6 +172,10 @@ or, on a clean sheet under `auto_comment.approve_on_clean`, an `APPROVE` (step 2
      refusals (dismiss stale reviews off, a red check, an unresolved thread, `dirty`/`behind`, a `blocked` the pending checks do
      not explain) are the `submit-review.sh` header; on a permanent refusal `post.sh` posts the one-line `COMMENT` (the draft's
      scope line, no inline comment). Never post a plain APPROVE by hand: that skips the required-check, dismiss-stale and thread checks.
+   - **`pending: <check names>` (exit 16)**: the sheet has no finding and a required check on the head is still running (with
+     `approve_on_clean` not `live`; the `live` path is the `pending APPROVE` line above). Nothing is posted and no row is written:
+     the bundle stays. Wait until the named checks finish, then run `post.sh` on the bundle again; a check that ends red goes
+     back to the runner (fetch again, new runner), never to a COMMENT that says nothing found. A finding keeps its COMMENT.
    - `sheet.json` `needs` gates only the APPROVE (the clean gate); a COMMENT posts whatever the sheet needs.
    - **Any STOP** → `on_stop` (config): `hold` (default) — post nothing; `post.sh` appends ledger status `held` for
      this head (via `ledger-append.sh`, the same append path `shadow_comment` uses — see the exit table in its header)

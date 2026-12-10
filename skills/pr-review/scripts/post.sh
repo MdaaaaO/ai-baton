@@ -23,6 +23,7 @@
 #   13 nothing posted, and the held or shadow_comment row was not written (ledger-append.sh refused it) - the row is printed; append it once the ledger is writable
 #   14 refused before any post: auto_comment.mode off, an unreadable ledger, a head the ledger already decided, or post_failed rows that block it - nothing posted
 #   15 submit-review.sh ended with a code its table does not list (a crash) - unknown whether it posted; stop, read post.log, check GitHub
+#   16 held, nothing posted: the sheet has no finding and a required check on the head is still pending - the line is `pending: <check names>`, no ledger row, bundle kept; wait for the check, run post.sh again (a check that ends red goes back to the runner)
 # submit-review.sh's codes 2-11 pass through unchanged with their meaning and their ledger row; it is never retried here.
 #
 # Reads, before any gh call (a bad one exits 2, nothing posted, one line):
@@ -58,6 +59,9 @@
 #     the bundle stays for the next tick, exit 0. Any other refusal of that gate -> the one-line COMMENT (the draft body,
 #     no inline comment) through `submit-review.sh post --auto-comment`, which runs no gate.
 #   * mode live, no finding and approve_on_clean shadow -> the COMMENT with --triage (the gate's verdict is ledgered beside it).
+#   * mode live, no finding, approve_on_clean not live, a required check on the head still pending (read here: the base branch's
+#     required contexts, then the head's check-runs and statuses; a read that fails exits 10) -> nothing posted, no row, the bundle
+#     stays, `pending: <names>`, exit 16. A finding keeps its COMMENT whatever runs.
 #   * otherwise -> the draft as a COMMENT through `submit-review.sh post --auto-comment`. sheet.json `needs` gates only
 #     the APPROVE (the clean gate); a COMMENT posts whatever it says.
 # Interactive (--interactive): the walk of reference/walk.md is unchanged; this builds $CTX/request.json from it: event
@@ -86,6 +90,7 @@ leave(){ # leave CODE: exit with a code of the table above; any other code (what
   [ "$c" = 0 ] && exit 0; [ "$c" = 2 ] && exit 2; [ "$c" = 3 ] && exit 3; [ "$c" = 4 ] && exit 4; [ "$c" = 5 ] && exit 5
   [ "$c" = 6 ] && exit 6; [ "$c" = 7 ] && exit 7; [ "$c" = 8 ] && exit 8; [ "$c" = 9 ] && exit 9; [ "$c" = 10 ] && exit 10
   [ "$c" = 11 ] && exit 11; [ "$c" = 12 ] && exit 12; [ "$c" = 13 ] && exit 13; [ "$c" = 14 ] && exit 14
+  [ "$c" = 16 ] && exit 16
   exit 15
 }
 known(){ case $1 in 0|2|3|4|5|6|7|8|9|10|11|12|13|14) return 0;; *) return 1;; esac; }
@@ -357,6 +362,27 @@ if [ "$mode" = shadow ]; then
   printf '%s\n' "$row" | bash "$APPEND" "$LEDGER" >>"$ctx/post.log" 2>&1 || refuse 13 "shadow mode sent nothing, and the shadow_comment row was not written (ledger-append.sh refused it; append it once the ledger is writable): $row"
   flush "shadow COMMENT" "$nc" "$(jq -r '.pr_meta.html_url // empty' "$ctx/manifest.json")"
   finish "shadow COMMENT $nc inline - $at - shadow mode, nothing sent to GitHub" 0
+fi
+pending_required(){ # prints the required contexts of the head's base branch that have no finished check yet; 10 on an unreadable read
+  local E='{}' A='[]' live base_ref br prot rules cr st
+  live=$(gh api "repos/$repo/pulls/$pr" 2>/dev/null) && base_ref=$(jq -r '.base.ref // empty' <<<"$live") && [ -n "$base_ref" ] || return 10
+  br=$(gh api "repos/$repo/branches/$base_ref" 2>/dev/null) || return 10
+  if ! prot=$(gh api "repos/$repo/branches/$base_ref/protection" 2>/dev/null); then
+    [ "$(jq -r '.message // ""' <<<"$prot" 2>/dev/null)" = "Branch not protected" ] || return 10; prot=$E
+  fi
+  rules=$(gh api --paginate "repos/$repo/rules/branches/$base_ref?per_page=100" 2>/dev/null) && rules=$(jq -sc 'add // []' <<<"$rules" 2>/dev/null) || return 10
+  cr=$(gh api --paginate "repos/$repo/commits/$head/check-runs?per_page=100" 2>/dev/null) && cr=$(jq -sc '[.[].check_runs[]?]' <<<"$cr" 2>/dev/null) || return 10
+  st=$(gh api "repos/$repo/commits/$head/status" 2>/dev/null) && st=$(jq -c '[.statuses[]?]' <<<"$st" 2>/dev/null) || return 10
+  jq -rn --argjson b "$br" --argjson p "$prot" --argjson r "$rules" --argjson cr "$cr" --argjson st "$st" \
+    '[($b.protection.required_status_checks.contexts // [])[], ($p.required_status_checks.contexts // [])[], ($p.required_status_checks.checks // [])[].context,
+      ($r[] | select(.type=="required_status_checks") | .parameters.required_status_checks[]?.context)] | unique[] as $c
+     | [$cr[] | select(.name==$c)] as $runs | [$st[] | select(.context==$c)] as $ss
+     | select((any($runs[]; .status=="completed") or any($ss[]; .state != "pending")) | not) | $c' | paste -s -d, - | sed 's/,/, /g'
+}
+if [ "$nfind" = 0 ] && [ "$aoc" != live ]; then
+  pend=$(pending_required); prc=$?
+  [ $prc -eq 0 ] || refuse 10 "nothing posted: a GitHub read of the base branch's required checks or the head's checks failed; a later tick tries again"
+  [ -z "$pend" ] || { say "pending: $pend"; leave 16; }
 fi
 comment_req(){ jq '{event: "COMMENT", body, comments}' "$ctx/request.draft.json" > "$req"; }
 if [ "$nfind" = 0 ] && [ "$aoc" = live ]; then

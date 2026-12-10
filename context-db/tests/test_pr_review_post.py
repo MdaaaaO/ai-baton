@@ -324,6 +324,26 @@ class Unattended(PostBase):
         self.assertEqual(self.posted()["event"], "COMMENT")
         self.assertEqual(sum("/protection" in c for c in self.gh_calls()), 1)  # the fallback runs no second gate
 
+    def test_a_no_finding_comment_is_held_while_a_required_check_runs(self):
+        # the approve path is off: a clean sheet would post a COMMENT; a pending required check holds it (exit 16, no row)
+        self.bundle(body="Checked: a.py.")
+        r = self.post(STUB_PENDING="1")
+        self.assertEqual(r.returncode, 16, r.stdout + r.stderr)
+        self.assertEqual(self.one_line(r), "pending: lint")
+        self.assertIsNone(self.posted())
+        self.assertEqual(self.ledger(), [])
+        self.assertTrue(self.ctx.exists())
+        r = self.post()  # the check finished: the same bundle posts
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.one_line(r).startswith("posted COMMENT 0 inline - "), r.stdout)
+
+    def test_a_comment_with_findings_still_posts_while_a_check_runs(self):
+        self.bundle(findings=self.WARN, comments=self.COMMENT)
+        r = self.post(STUB_PENDING="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.one_line(r).startswith("posted COMMENT 1 inline - "), r.stdout)
+        self.assertEqual(self.posted()["event"], "COMMENT")
+
     def test_a_stop_finding_is_held_without_a_gh_call(self):
         self.bundle(findings=[{**self.WARN[0], "sev": "STOP"}], comments=self.COMMENT)
         r = self.post()
