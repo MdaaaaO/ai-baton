@@ -95,7 +95,8 @@ update_branch(){ gh api -X PUT "repos/$R/pulls/$PR/update-branch" -f expected_he
 # all green (merge), 1 = a required check still pending, 2 = a required check failed (needs a human), 3 = the read
 # failed or `gh` has no `--json` here, 4 = no required checks are configured. For 1, 3 and 4 the caller polls on as
 # before (waits for CLEAN, exit 3 at the deadline) and never merges on UNSTABLE; each note prints once per change.
-ug_say(){ [ "$1" = "${UG_LAST:-}" ] || { echo "$1"; UG_LAST=$1; }; }
+UG_LAST=''   # script state, set here so nothing inherited from the caller's environment can mute the first line
+ug_say(){ [ "$1" = "$UG_LAST" ] || { echo "$1"; UG_LAST=$1; }; }
 unstable_gate(){
   local req all bad other
   req=$(gh pr checks "$PR" --repo "$R" --required --json name,bucket 2>"$ERRF")
