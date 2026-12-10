@@ -60,7 +60,7 @@
 KIT="$(cd "$(dirname "$0")/../.." && pwd)"
 # shellcheck source=../_lib/portable.sh
 . "$KIT/skills/_lib/portable.sh"  # iso_to_epoch — GNU/Linux and macOS/BSD alike
-# The review bot's login comes from the env config (github.review_bot); PR_WATCH_BOT_LOGIN overrides (skips the
+# The review bot's login comes from the env config, resolved for THIS repo (kit_profile.py review-bot: github.review_bots, else github.review_bot); PR_WATCH_BOT_LOGIN overrides (skips the
 # lookup). `kit_profile.py get` exits 1 when the key is ABSENT (a real failure) and exits 0 printing an empty
 # line when the value is merely "" — capture the exit status separately: a failed lookup is an error (it would
 # silently open the no-bot branch's lighter gate), never read the same as "no bot configured".
@@ -68,8 +68,8 @@ if [ -n "${PR_WATCH_BOT_LOGIN:-}" ]; then
   bot=$PR_WATCH_BOT_LOGIN
 else
   boterr=$(mktemp)
-  bot=$(python3 "$KIT/context-db/bin/kit_profile.py" get github.review_bot 2>"$boterr"); botrc=$?
-  if [ $botrc -ne 0 ]; then msg=$(head -1 "$boterr" | tr -d '\r'); echo "ERROR $1 startup: kit_profile.py get github.review_bot: ${msg:-key absent from the env store — run kb.py config-set github.review_bot '' (or the bot login)}"; rm -f "$boterr"; exit 1; fi
+  bot=$(python3 "$KIT/context-db/bin/kit_profile.py" review-bot "$1" 2>"$boterr"); botrc=$?
+  if [ $botrc -ne 0 ]; then msg=$(head -1 "$boterr" | tr -d '\r'); echo "ERROR $1 startup: kit_profile.py review-bot: ${msg:-key absent from the env store — run kb.py config-set github.review_bot '' (or the bot login)}"; rm -f "$boterr"; exit 1; fi
   rm -f "$boterr"
 fi
 # The bot logins to exclude from a "human approval" count (github.bots — gh-cli SKILL.md: "never hardcode
@@ -81,7 +81,7 @@ bots=$(python3 "$KIT/context-db/bin/kit_profile.py" get github.bots 2>"$botserr"
 if [ $botsrc -ne 0 ]; then msg=$(head -1 "$botserr" | tr -d '\r'); echo "ERROR $1 startup: kit_profile.py get github.bots: ${msg:-key absent from the env store — run kb.py config-set github.bots '[]' (or the bot logins)}"; rm -f "$botserr"; exit 1; fi
 rm -f "$botserr"
 if [ -n "$bot" ]; then echo "pr-watch: bot mode — polling $bot Assessment + CI + human review" >&2
-else echo "pr-watch: no-bot mode (github.review_bot empty) — gating on CI + human review only" >&2; fi
+else echo "pr-watch: no-bot mode (no review bot for this repo) — gating on CI + human review only" >&2; fi
 eval "$(python3 "$KIT/context-db/bin/kit_profile.py" gh-env)"  # github.sandbox_token_prefix, if any
 eval "$(python3 "$KIT/context-db/bin/kit_profile.py" identity-env)"  # WORKSPACE_* from plugin userConfig, if set
 # Identity must be known: with it wrong (or falling back to a placeholder), the filters below that drop

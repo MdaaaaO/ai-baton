@@ -36,7 +36,7 @@ pushes are then tracked silently instead of waking it as `HEAD MOVED`; leave it 
 machine. All PRs of one repo go in one process; a second repo needs a second Monitor. **Re-arm on expiry = the
 identical call** (same command, original heads): the state dir makes it silent, so never look the heads up again.
 Arguments, state dir, identity (`PR_WATCH_SELF`; a failed lookup exits 2, never a placeholder identity) and the
-no-bot mode (`github.review_bot` empty → gate on CI + human review only): `reference/arming.md`.
+no-bot mode (the repo's review bot empty — `github.review_bots`, else `github.review_bot` → gate on CI + human review only): `reference/arming.md`.
 
 ## What it emits
 

@@ -35,6 +35,17 @@
       "purpose": "the bot whose review is the pr-watch verdict"
     },
     {
+      "key": "github.review_bots",
+      "target": "config",
+      "tool": "cli",
+      "args": {
+        "cmd": "gh pr list -R {name} --state merged --limit 10 --json number,reviews --jq '.[] | \"#\\(.number) reviewers: \\([.reviews[].author.login] | unique | join(\" \"))\"'"
+      },
+      "verify": "name = <owner/repo>. A `[bot]` login that reviewed most of those PRs and a review workflow that is active (`gh workflow list -R <owner/repo> --all`: state `active`) → write that login; a review workflow `disabled_manually` or `disabled_inactivity`, or no `[bot]` reviewer on the recent PRs → the bot is off here: write \"\". Never write a login from one signal alone",
+      "ttl_days": 0,
+      "purpose": "the review bot of ONE repo (login, or \"\" = off there); a repo with no entry uses github.review_bot"
+    },
+    {
       "key": "systems.signed_commits",
       "target": "config",
       "tool": "cli",

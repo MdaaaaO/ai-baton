@@ -103,6 +103,31 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class ReviewBotsPlan(unittest.TestCase):
+    """`kb.py discover github.review_bots <owner/repo>` prints a plan that settles one repo's review bot from the repo
+    itself (its recent reviewers and its review workflow's state), and a write line that keeps the other entries."""
+
+    def test_the_plan_reads_the_repo_and_writes_one_entry(self):
+        plan = kb.discover_plan("github.review_bots", "o/r", {"github": {"review_bots": {"o/other": "x[bot]"}}})
+        self.assertIn("run:     gh pr list -R o/r --state merged", plan)
+        self.assertIn("disabled_manually", plan)
+        self.assertIn("write:   kb.py config-set github.review_bots.o/r <value>", plan)
+
+    def test_a_dot_in_the_repo_name_writes_the_whole_map_with_the_other_entries_kept(self):
+        plan = kb.discover_plan("github.review_bots", "o/r.js", {"github": {"review_bots": {"o/other": "x[bot]"}}})
+        write = [ln for ln in plan.splitlines() if ln.startswith("write:")][0]
+        self.assertIn("config-set github.review_bots", write)
+        self.assertIn('"o/other": "x[bot]"', write)
+        self.assertIn('"o/r.js": "<value>"', write)
+
+    def test_the_current_entry_is_shown(self):
+        plan = kb.discover_plan("github.review_bots", "o/r", {"github": {"review_bots": {"o/r": "x[bot]"}}})
+        self.assertIn("current: x[bot]", plan)
+
+    def test_the_manifests_still_validate(self):
+        self.assertEqual(kb.validate_manifests(), [])
+
+
 class EmptyManifest(unittest.TestCase):
     def test_empty_facts_need_a_note(self):
         # a capability flag may ship a manifest with no store facts yet — only with a note saying so

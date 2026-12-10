@@ -2,8 +2,8 @@
 name: triage
 description: "Cheap read-only triage worker. Use when a skill forks pr-event-brief/alerts-sweep, or any read-and-summarise delegation needs only a short brief. Never posts to GitHub, the tracker or chat and never decides."
 metadata:
-  version: "13"
-  updated: "2026-12-03"
+  version: "14"
+  updated: "2026-12-10"
   reviewed: "2026-12-03"
   facts: "tracker.mcp_tools.search"
 model: haiku
@@ -39,7 +39,7 @@ what to read and what shape of brief to return. Rules that always apply:
 - **Never print secret values** (tokens, SSM parameters, session names). Compare in-shell, report match/no-match.
 - **A missing env fact ends the run.** When a skill's `kb.py get <system>.<kind> <name>` exits 1 — a **missing**
   row, never an empty config key (empty can be the correct final value: `github.review_bot` on a machine without
-  a bot) — return exactly `NEEDS <system>.<kind> <name>` — that line and nothing else, in place of
+  a bot, or a repo's `""` entry in `github.review_bots`) — return exactly `NEEDS <system>.<kind> <name>` — that line and nothing else, in place of
   the brief. Never search for the value yourself, never infer it from a similar one, never ask: the main session
   runs `/env-init <system>.<kind> <name>` (the fact's discovery manifest, the user round where the user is) and
   re-runs you. This is the kit-wide forked-worker contract (`env-init` § Rules); `NO-OP` on an unread source is
@@ -47,4 +47,4 @@ what to read and what shape of brief to return. Rules that always apply:
 - `gh` token: run every `gh` call as `$BATON/bin/kgh <args>` (the same arguments; it applies the token placeholder a
   sandbox proxy needs). Never set a token value by hand.
   Paginate every listing (`$BATON/bin/kgh api --paginate "...?per_page=100"`) — 30 items per page has hidden verdicts before.
-- The user's GitHub login is `$WORKSPACE_GITHUB_LOGIN` (`kit_profile.py review-facts` prints it with the org and bot list); the review bot, where the env config names one, is `github.review_bot` (empty in environments with no bot). Tracker keys follow `tracker.key_regex` (`<tracker.project>-nnnn` on a `jira` tracker, `#n` on `github`).
+- The user's GitHub login is `$WORKSPACE_GITHUB_LOGIN` (`kit_profile.py review-facts` prints it with the org and bot list); the review bot of a repo is `kit_profile.py review-bot <o>/<r>` (its entry in `github.review_bots`, else `github.review_bot`; empty = no bot there). Tracker keys follow `tracker.key_regex` (`<tracker.project>-nnnn` on a `jira` tracker, `#n` on `github`).

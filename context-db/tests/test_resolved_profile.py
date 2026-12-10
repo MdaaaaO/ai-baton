@@ -44,6 +44,42 @@ BLANK_SYSTEMS = {n: False for n in ("jira", "slack", "notion", "datalake", "airf
                                     "aws_sso", "incident_io", "lattice", "signed_commits")}
 
 
+class ReviewBotPerRepo(unittest.TestCase):
+    """`kit_profile.py review-bot <owner/repo>`: the repo's entry in `github.review_bots` (a login, or "" = off),
+    else the machine-wide `github.review_bot` (DW-3); neither key in the store is exit 1, a bad entry exit 2."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / ".context"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def resolve(self, repo: str, github: dict) -> subprocess.CompletedProcess:
+        write_config(self.root, {"github": github})
+        return run("kit_profile.py", "review-bot", repo, root=self.root)
+
+    def test_an_entry_wins_and_empty_means_off(self):
+        gh = {"review_bot": "machine-bot", "review_bots": {"o/off": "", "o/own": "own-bot"}}
+        self.assertEqual((self.resolve("o/off", gh).returncode, self.resolve("o/off", gh).stdout), (0, "\n"))
+        self.assertEqual(self.resolve("o/own", gh).stdout, "own-bot\n")
+
+    def test_no_entry_resolves_to_the_machine_wide_bot(self):
+        r = self.resolve("o/none", {"review_bot": "machine-bot", "review_bots": {"o/off": ""}})
+        self.assertEqual((r.returncode, r.stdout), (0, "machine-bot\n"))
+        r = self.resolve("o/none", {"review_bot": "machine-bot"})  # the map itself absent: as before
+        self.assertEqual((r.returncode, r.stdout), (0, "machine-bot\n"))
+
+    def test_the_repo_compares_case_insensitively(self):
+        self.assertEqual(self.resolve("O/Off", {"review_bot": "m", "review_bots": {"o/off": ""}}).stdout, "\n")
+
+    def test_neither_key_is_exit_one_and_a_bad_entry_exit_two(self):
+        self.assertEqual(self.resolve("o/r", {}).returncode, 1)
+        self.assertEqual(self.resolve("o/r", {"review_bot": "m", "review_bots": {"o/r": 5}}).returncode, 2)
+        self.assertEqual(self.resolve("o/r", {"review_bot": "m", "review_bots": ["o/r"]}).returncode, 2)
+        self.assertEqual(run("kit_profile.py", "review-bot", "not-a-repo", root=self.root).returncode, 2)
+
+
 class HookOutput(unittest.TestCase):
     """The block reaches the SessionStart context (stdout of `session-env --update`), never the env file."""
 

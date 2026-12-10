@@ -778,6 +778,8 @@ def discover_plan(key: str, name: str, cfg: dict) -> str:
             out.append(f"current: {row['value']}  ({row['learned-from']})")
     else:
         cur = dotted_get(cfg, key)
+        if name and isinstance(cur, dict):   # a per-name config entry (`github.review_bots <owner/repo>`)
+            cur = cur.get(name)
         if cur not in (None, "", [], {}):
             out.append(f"current: {cur if isinstance(cur, str) else json.dumps(cur, ensure_ascii=False)}")
     tool = f["tool"]
@@ -812,6 +814,12 @@ def discover_plan(key: str, name: str, cfg: dict) -> str:
     if target == "row":
         purpose = f" --purpose {shlex.quote(f['purpose'])}" if f.get("purpose") else ""
         out.append(f"write:   kb.py set {key} {shlex.quote(name) if name else '<name>'} <value>{purpose} --from {prov}")
+    elif name and "." not in name:
+        out.append(f"write:   kb.py config-set {key}.{shlex.quote(name)} <value>")
+    elif name:   # a dot in the name would split the dotted path: write the whole map, this entry merged in
+        cur_map = dotted_get(cfg, key)
+        merged = {**(cur_map if isinstance(cur_map, dict) else {}), name: "<value>"}
+        out.append(f"write:   kb.py config-set {key} {shlex.quote(json.dumps(merged, ensure_ascii=False))}")
     else:
         out.append(f"write:   kb.py config-set {key} <value>")
     return "\n".join(out)

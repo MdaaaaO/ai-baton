@@ -690,6 +690,18 @@ class PrWatchStub(unittest.TestCase):
         self.assertNotIn("SYNCED", r.stdout)
         self.assertNotIn("SYNCED", r.stderr)
 
+    def test_the_bot_is_off_for_this_repo_and_on_for_another(self):
+        # fails on origin/main: github.review_bot decided for every repo, so o/r started in bot mode
+        (self.env_dir / "config.json").write_text(json.dumps({"github": {
+            "review_bot": "rev-bot[bot]", "review_bots": {REPO: ""}, "sandbox_token_prefix": "", "bots": []}}))
+        r = self.run_watch(identity_env={"PR_WATCH_SELF": "tester"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("pr-watch: no-bot mode", r.stderr)
+        (self.env_dir / "config.json").write_text(json.dumps({"github": {
+            "review_bot": "rev-bot[bot]", "review_bots": {"o/other": ""}, "sandbox_token_prefix": "", "bots": []}}))
+        r = self.run_watch(identity_env={"PR_WATCH_SELF": "tester"})
+        self.assertIn("pr-watch: bot mode — polling rev-bot[bot]", r.stderr)
+
     def test_a_missing_bots_key_is_a_startup_error_not_a_silent_empty_list(self):
         (self.env_dir / "config.json").write_text(json.dumps({"github": {"review_bot": "", "sandbox_token_prefix": ""}}))
         r = self.run_watch(identity_env={"PR_WATCH_SELF": "tester"})
