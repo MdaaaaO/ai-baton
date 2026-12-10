@@ -2,8 +2,8 @@
 name: mission-control
 description: "Builds the private mission-control page as one local HTML file and prints its path. Use when asked to open, show or rebuild the mission page, where it is, or for an overview of sessions, spend and the store. Not for session-register, cost-report, kit-health, session-handoff or self-assessment."
 metadata:
-  version: "5"
-  updated: "2026-11-05"
+  version: "6"
+  updated: "2026-12-10"
   reviewed: "2026-11-05"
 user-invocable: true
 ---
@@ -56,7 +56,8 @@ leaves the machine. This skill checks that the page is current, rebuilds it when
    - **catalog** — every doc by domain, a search box over path, title, domain, type and tags, and a size warning on
      large docs.
    - **priorities** — the priorities file's checkboxes, read-only, grouped by section.
-   - **queues** — the PR-review ledger, the sign-queue jobs and the latest kit-health outcome.
+   - **queues** — the open user actions of every live lane (oldest first, each with its link), the PR-review ledger,
+     the sign-queue jobs and the latest kit-health outcome.
    - **swarm** — each running epic's ledger: tickets by status, spend against the caps, open decisions, who a blocked
      ticket waits on, and the last posted digest. Empty when no swarm ledger exists.
    - **pointers** — memory pointers, the INDEX and SESSION_INDEX generated lines, the sources list and the
