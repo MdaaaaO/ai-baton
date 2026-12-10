@@ -390,8 +390,8 @@ class LastHitMarks(P.PostBase):
     def test_a_hit_naming_one_bullet_marks_it_and_every_doubtful_hit_marks_nothing(self):
         r = self.post()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertTrue(self.one_line(r).endswith(" - KB +0 - last hit +3, 3 hit(s) not marked (no single bullet named, "
-                                                  "or its line left alone)"), r.stdout)
+        self.assertTrue(self.one_line(r).endswith(' - KB +0 - last hit +3, 3 hit(s) not marked: "dup check" (several bullets match); '
+                                                  '"nothing here" (no bullet named); "ticks" (line left alone)'), r.stdout)
         kbf = str(self.root / "pr-reviews" / "widgets.md")
         mark = f"[last hit: #{P.PR}, {self.today}]"
         self.assertEqual(self.replaces(), [
@@ -401,6 +401,24 @@ class LastHitMarks(P.PostBase):
             f"--new - **cache key** — includes the head. {mark} then more"])
         row = self.ledger()[-1]
         self.assertEqual((row["status"], row["traps_hit"]), ("kb_flush", 6))
+
+    def test_dw3_with_every_hit_marked_the_line_has_no_not_marked_part(self):
+        (self.ctx / "traps.json").write_text(json.dumps([{"trap": "tz trap: the zone was checked", "result": "hit"},
+                                                         {"trap": "cache key", "result": "hit"}]))
+        r = self.post()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.one_line(r).endswith(" - KB +0 - last hit +2"), r.stdout)
+        self.assertNotIn("not marked", r.stdout)
+
+    def test_many_unmarked_hits_name_five_cut_to_forty_characters_and_count_the_rest(self):
+        long = "x" * 60
+        (self.ctx / "traps.json").write_text(json.dumps([{"trap": f"{long}{i}", "result": "hit"} for i in range(7)]))
+        r = self.post()
+        line = self.one_line(r)
+        self.assertIn("7 hit(s) not marked: ", line)
+        self.assertEqual(line.count("(no bullet named)"), 5, line)
+        self.assertIn("x" * 39 + "\u2026\" (no bullet named); +2 more", line)
+        self.assertNotIn("x" * 40, line)
 
     def test_a_shadow_run_writes_no_mark_and_a_live_run_does(self):
         kbf = self.root / "pr-reviews" / "widgets.md"

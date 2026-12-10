@@ -180,7 +180,7 @@ class Unattended(PostBase):
         r = self.post(waits=False)  # as production calls it: no --list-waits (an empty array under set -u, bash < 4.4)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.one_line(r), "posted COMMENT 1 inline - https://example.test/review/501 - KB +1 - last hit +0, "
-                         "1 hit(s) not marked (no single bullet named, or its line left alone)")  # the stub ctx wrote no bullet to mark
+                         '1 hit(s) not marked: "tz" (no bullet named)')  # the stub ctx wrote no bullet to mark
         self.assertEqual(self.posted()["event"], "COMMENT")
         self.assertEqual(self.posted()["comments"][0]["line"], 2)
         self.assertEqual([(x["status"], x["head"]) for x in self.ledger()], [("auto_commented", HEAD), ("kb_flush", HEAD)])

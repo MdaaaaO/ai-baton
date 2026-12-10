@@ -237,7 +237,9 @@ flush(){ # flush EVENT N-INLINE LINK -> sets kb_added; unwritten[] holds what di
   # A mark already naming this PR and date is not written again (a second flush changes nothing). Nothing is moved or
   # deleted here: the archive rule is a step a person runs (reference/kb-writeback.md).
   # Shadow mode sends nothing, so it writes no mark either: a shadow hit must not keep a trap out of the archive (the kb_flush row still counts it).
-  marked=0; unmarked=0
+  marked=0; unmarked=0; unmarked_list=""
+  # one line per post: each hit left unmarked is named (its text cut to 40 characters) with its one reason; the first 5 are named, the rest counted
+  list_jq='[.[:5][] | "\"\(.[0])\" (\(.[1]))"] | join("; ") | . + (if $n > 5 then "; +\($n - 5) more" else "" end)'
   if [ "${ev#shadow}" != "$ev" ]; then :
   elif [ -f "$f" ] && marks=$(python3 -I -c '
 import json, re, sys
@@ -262,37 +264,44 @@ for ln in text.split("\n"):
     b = re.match(r"- \*\*([^*]+)\*\*", ln)
     if b and b.group(1).strip():
         bullets.append((b.group(1).strip(), ln))
-targets, unmarked = [], 0
+targets, notes, h_of = [], [], {}
+def short(h):
+    t = " ".join(str(h).split())
+    return t if len(t) <= 40 else t[:39] + "\u2026"
 for h in hits:
     named = {ln for rule, ln in bullets if isinstance(h, str) and rule in h}
     if len(named) == 1:
         ln = named.pop()
         if ln not in targets:
-            targets.append(ln)
+            targets.append(ln); h_of[ln] = h
     else:
-        unmarked += 1
+        notes.append([short(h), "several bullets match" if len(named) > 1 else "no bullet named"])
 edits, mark = [], "[last hit: #%s, %s]" % (pr, day)
 for ln in targets:
     marks = MARK.findall(ln)
     if (ln.count("`") % 2 or "```" in ln or "~~~" in ln or ln.count("|") >= 2 or ln.rstrip().endswith("\\")
             or len(marks) > 1 or text.count(ln) != 1):
-        unmarked += 1; continue
+        notes.append([short(h_of[ln]), "line left alone"]); continue
     if marks:
         new = ln.replace(marks[0], mark)
     else:
         body = ln.rstrip()
         new = body + " " + mark + ln[len(body):]
     edits.append([ln, new])
-print(json.dumps({"edits": edits, "unmarked": unmarked}))
+print(json.dumps({"edits": edits, "unmarked": len(notes), "notes": notes}))
 ' "$f" "$ctx/traps.json" "$pr" "$(date -u +%F)" 2>>"$ctx/post.log"); then
     unmarked=$(jq '.unmarked' <<<"$marks")
+    unmarked_list=$(jq -r --argjson n "$unmarked" "[.notes[]] | $list_jq" <<<"$marks")
     while IFS= read -r e; do
       old=$(jq -r '.[0]' <<<"$e"); new=$(jq -r '.[1]' <<<"$e")
       if [ "$old" = "$new" ]; then marked=$((marked + 1))
       elif ctxw str_replace "$f" --old "$old" --new "$new"; then marked=$((marked + 1))
       else unwritten+=("last-hit mark in $doc.md: the line '$old' becomes '$new'"); fi
     done < <(jq -c '.edits[]' <<<"$marks")
-  else unmarked=$(jq '[.[]? | select(.result == "hit")] | length' "$ctx/traps.json" 2>/dev/null) || unmarked=0; fi
+  else
+    unmarked=$(jq '[.[]? | select(.result == "hit")] | length' "$ctx/traps.json" 2>/dev/null) || unmarked=0
+    [ "$unmarked" = 0 ] || unmarked_list=$(jq -r --argjson n "$unmarked" '[.[] | select(.result == "hit") | [(.trap // "?" | tostring | gsub("\\s+"; " ") | .[:40]), "KB not readable"]] | '"$list_jq" "$ctx/traps.json" 2>/dev/null) || unmarked_list=""
+  fi
   # the review's own record goes to the ledger, never into the KB file (#788): one `kb_flush` row with the two counts. A traps.json
   # that cannot be read leaves traps_hit out (unknown), never 0. The row is written only after this run's posted or shadow row on
   # the same head; submit-review.sh's ledger_clean_pending asks whether the head has a clean_pending row at all, so no row
@@ -305,7 +314,7 @@ print(json.dumps({"edits": edits, "unmarked": unmarked}))
   marks_note=""
   if [ "${hits:-0}" != 0 ] || [ "$unmarked" != 0 ]; then
     marks_note=" - last hit +$marked"; [ "${ev#shadow}" = "$ev" ] || marks_note+=" (shadow: no mark written)"
-    [ "$unmarked" = 0 ] || marks_note+=", $unmarked hit(s) not marked (no single bullet named, or its line left alone)"
+    [ "$unmarked" = 0 ] || marks_note+=", $unmarked hit(s) not marked: $unmarked_list"
   fi
   week=$(date -u +%G-W%V); sdoc="self-assessment/inbox/$week--pr-reviews"; sf="$CONTEXT/$sdoc.md"
   line="- $(date -u +%F) — [$repo#$pr]($link) by $author: $ev, $n inline, $(jq -r '[group_by(.sev)[] | "\(length) \(.[0].sev)"] | join(", ") | if . == "" then "no findings" else . end' "$ctx/triage.json")"
