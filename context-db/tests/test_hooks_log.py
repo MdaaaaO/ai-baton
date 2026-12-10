@@ -134,8 +134,11 @@ class CloneInstall(Fixture):
                 self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
                 new = self.lines()[before:]
                 self.assertEqual(len(new), 1, new)
-                self.assertRegex(new[0], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ hook (sh \S*sync\.sh|\w+\.py .*) "
-                                         r"exit \d+: ")
+                # the wrapper cuts the name to 80 characters: a long temp path (macOS) can cut `sync.sh` itself
+                self.assertRegex(new[0], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ hook (sh \S+|\w+\.py .*) exit \d+: \S")
+                if " hook sh " in new[0]:
+                    self.assertIn(f"sh {str(self.proj)[:60]}", new[0])
+                    self.assertIn("exit 5: sync broke", new[0])
                 self.assertNotIn(SECRET, new[0])
 
     def test_a_command_that_prints_to_stdout_still_reaches_the_caller(self):
