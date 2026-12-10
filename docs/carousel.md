@@ -34,7 +34,7 @@ reply ends with the numbered `Decisions` block of § No tool; a prose line after
 prose ask. `carousel_stats.py` counts carousel calls and prose asks per session, before and after a compaction;
 `--since <YYYY-MM-DD>` and `--until <YYYY-MM-DD>` keep only the sessions that started in that range.
 
-**The closing table of user actions is not a "waits for you" list** (#952). A decision goes in the carousel; an
+**The closing table of user actions is not a "waits for you" list.** A decision goes in the carousel; an
 *action* only the user can take (an accept in an external tool, a chat draft to send, a merge word, a starter to
 paste, a host command, a carousel open in another pane) is one stored row in `sessions/<name>/asks.tsv`, written by
 `context-db/bin/user_asks.py add`: its direct link (else the pane ref or the command), since when, its state (`now`,

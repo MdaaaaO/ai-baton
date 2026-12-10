@@ -657,7 +657,7 @@ def read_sign_queue(seen: list[str]) -> dict:
 
 
 def read_user_asks(seen: list[str]) -> dict:
-    """The open user actions of every live session, oldest first: the rows of `user_asks.py list --all` (#952), each
+    """The open user actions of every live session, oldest first: the rows of `user_asks.py list --all`, each
     with `url` set when its link is a web link. A live session with no `sessions/<name>/asks.tsv` has no row; a file
     that cannot be read is a `queues.user_asks · sessions/<name>/asks.tsv · <error class>` problem."""
     rows, bad = user_asks.all_open(str(ROOT / PATHS["sessions"]))

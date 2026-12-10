@@ -1212,7 +1212,7 @@ class SuccessorSeesPredecessorOpenPRs(unittest.TestCase):
         return f
 
     def test_a_successor_gets_the_open_user_actions_and_no_item_drops(self):
-        # #952 DW-4: the open item is copied with its id, the closed one stays in the predecessor's file only
+        # DW-4: the open item is copied with its id, the closed one stays in the predecessor's file only
         before = self._asks("kit-01").read_text(encoding="utf-8")
         r = run("session.py", "register", "--name", "kit-01-2", "--no-stats", "--successor-of", "kit-01", root=self.root)
         self.assertEqual(r.returncode, 0, r.stderr)

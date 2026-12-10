@@ -524,7 +524,7 @@ def _predecessor_open_prs(name: str) -> str:
 
 
 def _predecessor_user_asks(pred: str, name: str) -> str:
-    """The `predecessor <pred> open user actions:` block a successor sees at registration (#952), after copying them:
+    """The `predecessor <pred> open user actions:` block a successor sees at registration, after copying them:
     the open rows of the predecessor's `asks.tsv` (live dir, else the archived one) go into `sessions/<name>/asks.tsv`
     with their ids, only when the predecessor's row is `ended` (a predecessor still writing would leave two copies),
     and a row the successor already holds is not copied twice. Closed rows stay in the predecessor's file. Prints the

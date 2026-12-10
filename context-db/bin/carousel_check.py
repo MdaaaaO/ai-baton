@@ -32,7 +32,7 @@ Three patterns, each anchored to the end of the reply, each a CANDIDATE the mode
   waits-list  a heading or label in the last 15 lines such as "Waits for you" or "Open decisions"
 `kind(text)` is shared with `carousel_stats.py`, which counts the same thing over many transcripts.
 
-Open user actions (#952): when the stopping session (its registry row's `session_id` is the payload's) has open
+Open user actions: when the stopping session (its registry row's `session_id` is the payload's) has open
 items in `sessions/<name>/asks.tsv` (`user_asks.py`), the final reply must hold a table row (a line that starts
 with `|`) carrying each item's link. An open item with no such row, or with no link at all, gives one
 `{"systemMessage": …}` warning line that names the items. It WARNS and never blocks; it is skipped on a turn the

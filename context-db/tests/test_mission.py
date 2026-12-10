@@ -208,7 +208,7 @@ def write_sessions(root: Path) -> None:
     write(root, "sessions/kit-epsilon.md", session_doc("kit-epsilon", "ended", "2026-10-09T20:00:00Z"))
     write(root, "sessions/archive/kit-zeta.md", session_doc("kit-zeta", "ended", "2026-09-20T10:00:00Z"))
     write(root, "sessions/_ledger.md", ledger_text())
-    asks = "id\taction\tlink\tsince\tstate\trecheck\tclosed\treason\n"  # #952: the open user actions per lane
+    asks = "id\taction\tlink\tsince\tstate\trecheck\tclosed\treason\n"  # the open user actions per lane
     write(root, "sessions/kit-alpha/asks.tsv", asks
           + "kit-alpha:1\taccept build 12\thttps://ci.example/b/12\t2026-10-10T08:00:00Z\tnow\tcheck status\t\t\n"
           + "kit-alpha:2\tsend the draft\thttps://chat.example/d/7\t2026-10-08T08:00:00Z\toptional\tuser\t"
@@ -743,7 +743,7 @@ class Deterministic(Store):
 
 
 class UserAsks(unittest.TestCase):
-    """#952: the page lists the same rows as `user_asks.py list --all`: the open items of every live lane, oldest first."""
+    """The page lists the same rows as `user_asks.py list --all`: the open items of every live lane, oldest first."""
 
     def test_the_open_items_of_the_live_lanes_oldest_first(self):
         q = DATA["queues"]["user_asks"]

@@ -1,4 +1,4 @@
-"""user_asks.py — the actions that wait for the user, one row per item in `sessions/<name>/asks.tsv` (#952).
+"""user_asks.py — the actions that wait for the user, one row per item in `sessions/<name>/asks.tsv`.
 
 Every case runs the script as a subprocess against a throw-away store (`CONTEXT_ROOT` on a temp dir) with invented
 placeholder values: add, close and list for one session, `list --all` over two live sessions and an ended one, the

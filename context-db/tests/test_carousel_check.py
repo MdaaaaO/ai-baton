@@ -130,7 +130,7 @@ class Silent(unittest.TestCase):
 
 
 class OpenUserActions(unittest.TestCase):
-    """#952 DW-2: an open item of the stopping session (`sessions/<name>/asks.tsv`) with no table row holding its link,
+    """DW-2: an open item of the stopping session (`sessions/<name>/asks.tsv`) with no table row holding its link,
     or with no link, gives one `systemMessage` warning; never a block, and never on a turn the prose-ask check blocks."""
 
     LINK = "https://ci.example/builds/12"
