@@ -453,17 +453,20 @@ class CheckMode(PostBase):
         return r
 
     def test_a_bundle_the_post_accepts_passes_with_one_line(self):
+        self.config(approve_on_clean="live")
         self.bundle(body="Checked: a.py, correctness.")
         r = self.check()
         self.assertEqual((r.returncode, self.one_line(r).split(" - ")[0]), (0, "check ok"), r.stdout + r.stderr)
 
     def test_a_kb_bullet_above_500_characters_exits_2_and_names_it(self):
+        self.config(approve_on_clean="live")
         self.bundle(kb={"bullets": ["- **ok** — short.", "- **long** — " + "x" * 500]})
         r = self.check()
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("at most 500 characters (bullet #2 has 513 characters", self.one_line(r))
 
     def test_an_approve_body_above_300_characters_or_3_lines_exits_2_and_names_it(self):
+        self.config(approve_on_clean="live")
         for body, cause in (("Checked: " + "x" * 300, "a body of 309 characters (limit 300)"),
                             ("a\nb\nc\nd", "a body of 4 lines (limit 3)")):
             with self.subTest(cause=cause):
@@ -471,6 +474,23 @@ class CheckMode(PostBase):
                 r = self.check()
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                 self.assertIn(cause, self.one_line(r))
+
+    def test_the_body_limit_applies_only_where_the_post_sends_an_approve(self):
+        long = "Checked: " + "x" * 300
+        unanchored = [{"n": 1, "sev": "WARN", "class": "correctness", "finding": "f", "evidence": "e", "comment": "c", "decision": None}]
+        for aoc, findings in (("off", None), ("shadow", None), ("live", unanchored)):
+            with self.subTest(approve_on_clean=aoc, findings=bool(findings)):
+                self.config(approve_on_clean=aoc)
+                self.bundle(body=long, findings=findings)
+                r = self.check()
+                self.assertEqual((r.returncode, self.one_line(r).split(" - ")[0]), (0, "check ok"), r.stdout + r.stderr)
+
+    def test_a_config_value_the_post_refuses_is_refused_by_the_check(self):
+        self.config(approve_on_clean="sometimes")
+        self.bundle(body="Checked: a.py.")
+        r = self.check()
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("auto_comment.approve_on_clean is 'sometimes'", self.one_line(r))
 
     def test_the_old_checks_still_refuse_in_check_mode(self):
         self.bundle(draft_head="0" * 40)

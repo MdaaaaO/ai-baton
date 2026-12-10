@@ -193,9 +193,9 @@ lookup (step 2) is tracker enrichment, not a repo read.
    Write `$CTX/request.draft.json` `{"head": "<manifest.json head>", "body": "…", "comments": [{path, line, side, body}]}`: one comment per
    finding with a `path` and `line`, at that anchor, its `comment` verbatim, and the body by the card (`post.sh` refuses a draft of
    another head, or one whose comments are not the triage's anchored findings). `$BATON/skills/pr-review/scripts/post.sh` posts it unattended as written (its header).
-   **Check before you return:** `post.sh` refuses a `kb.json` bullet above 500 characters and an unattended `APPROVE` body (a draft with
-   no inline comment) above 3 lines or 300 characters, exit 2. Run `bash $BATON/skills/pr-review/scripts/post.sh $CTX --check` once all
-   the files are written (it posts nothing, reads no `gh`, config or ledger); on exit 2 shorten the file it names and run it again, until
+   **Check before you return:** `post.sh` refuses a `kb.json` bullet above 500 characters and, where it sends an `APPROVE` (no finding and
+   `approve_on_clean` live), a body above 3 lines or 300 characters, exit 2. Run `bash $BATON/skills/pr-review/scripts/post.sh $CTX --check` once all
+   the files are written (it posts nothing and reads no `gh` or ledger); on exit 2 shorten the file it names and run it again, until
    `check ok`. Return only then.
    In `follow_up` and `replies_only` mode also write `$CTX/replies.draft.json`:
    `{"threads":[{"thread_id","location","role","last_said","proposed_reply","can_resolve"}]}`, from `threads.json`

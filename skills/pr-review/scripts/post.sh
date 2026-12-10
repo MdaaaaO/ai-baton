@@ -66,9 +66,10 @@
 #   * otherwise -> the draft as a COMMENT through `submit-review.sh post --auto-comment`. sheet.json `needs` gates only
 #     the APPROVE (the clean gate); a COMMENT posts whatever it says.
 # Check (--check, the runner's last step before it returns): reads the bundle, kb.json and request.draft.json with the checks the post
-#   makes (the files above, the anchors) and the unattended APPROVE body limit (a draft with no inline comment: at most 3 lines and 300
-#   characters, the limit submit-review.sh enforces). It reads no config, ledger or GitHub, writes nothing and removes nothing: exit 0
-#   with `check ok`, or exit 2 with the one line that names the cause, so the runner shortens its own file before it returns.
+#   makes (the files above, the anchors), and the config values the unattended path reads (a bad one exits 2 as it does there). Where the
+#   post would build an APPROVE (triage.json has no finding and auto_comment.approve_on_clean is live) it applies the body limit
+#   submit-review.sh enforces: at most 3 lines and 300 characters; any other draft posts as a COMMENT and has no such limit. It reads no
+#   ledger or GitHub, writes nothing and removes nothing: exit 0 with `check ok`, or exit 2 with the one line that names the cause.
 # Interactive (--interactive): the walk of reference/walk.md is unchanged; this builds $CTX/request.json from it: event
 #   and body from walk.json, one inline comment per finding whose decision is `post` (its `comment`, path, line, side, and
 #   start_line/start_side when the finding has a range). A finding with decision null exits 2. Without --confirm it runs
@@ -181,17 +182,30 @@ elif [ "$inter" = 1 ]; then
 else
   check_draft
 fi
+CONTEXT=$(python3 "$KIT/context-db/bin/kit_profile.py" context)
+read_config(){ # the unattended config, for the post and for --check: sets ROOT, LEDGER, mode, on_stop, aoc; a value it cannot use exits 2
+  ROOT=${PR_REVIEW_HOME:-$CONTEXT/state/pr-review}; LEDGER=$ROOT/ledger.jsonl
+  jq -e 'type == "object"' "$ROOT/config.json" >/dev/null 2>&1 || refuse 2 "no readable config.json at $ROOT"
+  mode=$(jq -r '.auto_comment.mode // "off" | if type == "string" then . else tojson end' "$ROOT/config.json")
+  on_stop=$(jq -r '.auto_comment.on_stop // "hold" | if type == "string" then . else tojson end' "$ROOT/config.json")
+  aoc=$(jq -r '.auto_comment.approve_on_clean // "off" | if type == "object" then (.mode // "off") else . end | if type == "string" then . else tojson end' "$ROOT/config.json")
+  case $mode in off|shadow|live) ;; *) refuse 2 "auto_comment.mode is '$mode': it must be off, shadow or live";; esac
+  case $on_stop in hold|comment|request_changes) ;; *) refuse 2 "auto_comment.on_stop is '$on_stop': it must be hold, comment or request_changes";; esac
+  case $aoc in off|shadow|live) ;; *) refuse 2 "auto_comment.approve_on_clean is '$aoc': it must be off, shadow or live";; esac
+}
 aout=$(bash "$SUBMIT" anchors --request "$draft" --diffs "$ctx/diffs" 2>&1); arc=$?
 [ $arc -eq 0 ] || refuse 2 "$(grep -m1 '^error:' <<<"$aout" || printf '%s' "$aout" | head -1)"
-if [ "$check" = 1 ]; then # an unattended APPROVE is a draft with no inline comment (submit-review.sh refuses its body over 3 lines or 300 characters)
-  bad=$(jq -r 'if (.comments|length) == 0 then [ (if (.body | rtrimstr("\n") | split("\n") | length) > 3 then "a body of \(.body | rtrimstr("\n") | split("\n") | length) lines (limit 3)" else empty end),
-    (if (.body|length) > 300 then "a body of \(.body|length) characters (limit 300)" else empty end)] | join(", ") else "" end' "$draft")
-  [ -z "$bad" ] || refuse 2 "request.draft.json would be refused as an unattended APPROVE: $bad - shorten the body to a scope line of at most 3 lines and 300 characters"
+if [ "$check" = 1 ]; then # the body limit applies only where the post builds an APPROVE: no finding in triage.json and approve_on_clean live
+  read_config
+  if [ "$(jq 'length' "$ctx/triage.json")" = 0 ] && [ "$aoc" = live ]; then
+    bad=$(jq -r '[ (if (.body | rtrimstr("\n") | split("\n") | length) > 3 then "a body of \(.body | rtrimstr("\n") | split("\n") | length) lines (limit 3)" else empty end),
+      (if (.body|length) > 300 then "a body of \(.body|length) characters (limit 300)" else empty end)] | join(", ")' "$draft")
+    [ -z "$bad" ] || refuse 2 "request.draft.json would be refused as an unattended APPROVE (no finding, approve_on_clean live): $bad - shorten the body to a scope line of at most 3 lines and 300 characters"
+  fi
   say "check ok - $at - nothing posted"; leave 0
 fi
 
 # --- the flush: KB bullets, the ledger's kb_flush row, the self-assessment line (SKILL.md step 8), through the ctx tools ---
-CONTEXT=$(python3 "$KIT/context-db/bin/kit_profile.py" context)
 ctxw(){ python3 "$KIT/context-db/bin/ctx_adapter.py" ctx "$@" >>"$ctx/post.log" 2>&1; }
 ins_under(){ # ins_under FILE HEADING-LINE TEXT: TEXT goes under the heading, a blank line between them and before a next heading
   local f=$1 ln=$2 t=$3 n nxt
@@ -351,14 +365,7 @@ if [ "$inter" = 1 ]; then
 fi
 
 # --- unattended: config, ledger, then the decision ---
-ROOT=${PR_REVIEW_HOME:-$CONTEXT/state/pr-review}; LEDGER=$ROOT/ledger.jsonl
-jq -e 'type == "object"' "$ROOT/config.json" >/dev/null 2>&1 || refuse 2 "no readable config.json at $ROOT"
-mode=$(jq -r '.auto_comment.mode // "off" | if type == "string" then . else tojson end' "$ROOT/config.json")
-on_stop=$(jq -r '.auto_comment.on_stop // "hold" | if type == "string" then . else tojson end' "$ROOT/config.json")
-aoc=$(jq -r '.auto_comment.approve_on_clean // "off" | if type == "object" then (.mode // "off") else . end | if type == "string" then . else tojson end' "$ROOT/config.json")
-case $mode in off|shadow|live) ;; *) refuse 2 "auto_comment.mode is '$mode': it must be off, shadow or live";; esac
-case $on_stop in hold|comment|request_changes) ;; *) refuse 2 "auto_comment.on_stop is '$on_stop': it must be hold, comment or request_changes";; esac
-case $aoc in off|shadow|live) ;; *) refuse 2 "auto_comment.approve_on_clean is '$aoc': it must be off, shadow or live";; esac
+read_config
 [ "$mode" != off ] || refuse 14 "auto_comment.mode is off: the unattended path posts nothing"
 if [ -e "$LEDGER" ]; then
   rows=$(jq -c --arg r "$repo" --argjson p "$pr" --arg h "$head" 'if type == "object" and (.repo|type) == "string" and .repo != "" and (.pr|type) == "number" and (.head|type) == "string" and .head != ""
