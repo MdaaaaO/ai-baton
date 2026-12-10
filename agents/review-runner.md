@@ -158,7 +158,9 @@ lookup (step 2) is tracker enrichment, not a repo read.
      precedent; **an external repo is one lookup** (`$BATON/bin/kgh api contents` of the named file) — if that does not
      settle it, write `unverified`, do not browse.
    - CI → `bundle.json.checks/status` is the state of record. **Never poll or read CI job logs** — a red or
-     pending check is reported as such, and the `checks:` cell of the overview names each pending required check; what it means for the review is the user's call (unattended, `post.sh` holds a no-finding review while one runs).
+     pending check is reported as such, and the `checks:` cell of the overview names each pending
+     required check; what it means for the review is the user's call (unattended, `post.sh` holds a
+     no-finding review while one runs).
    - exit status separately from the value; empty behind a swallowed error ≠ negative; infra/data-location
      state from a proxy signal → `unverified`.
 5. **Modelling PRs** (`manifest.json.modelling: true`, a path test: `dbt/models|macros|snapshots|seeds/**` and `dbt/dbt_project.yml`, not a root `models/`; also BI-consumed tables and

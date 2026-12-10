@@ -367,9 +367,8 @@ pending_required(){ # prints the required contexts of the head's base branch tha
   local E='{}' A='[]' live base_ref br prot rules cr st
   live=$(gh api "repos/$repo/pulls/$pr" 2>/dev/null) && base_ref=$(jq -r '.base.ref // empty' <<<"$live") && [ -n "$base_ref" ] || return 10
   br=$(gh api "repos/$repo/branches/$base_ref" 2>/dev/null) || return 10
-  if ! prot=$(gh api "repos/$repo/branches/$base_ref/protection" 2>/dev/null); then
-    [ "$(jq -r '.message // ""' <<<"$prot" 2>/dev/null)" = "Branch not protected" ] || return 10; prot=$E
-  fi
+  # classic protection needs admin rights: an unreadable answer (403, 404) is skipped, the branch summary and the rulesets carry the contexts
+  prot=$(gh api "repos/$repo/branches/$base_ref/protection" 2>/dev/null) && jq -e 'type == "object"' <<<"$prot" >/dev/null 2>&1 || prot=$E
   rules=$(gh api --paginate "repos/$repo/rules/branches/$base_ref?per_page=100" 2>/dev/null) && rules=$(jq -sc 'add // []' <<<"$rules" 2>/dev/null) || return 10
   cr=$(gh api --paginate "repos/$repo/commits/$head/check-runs?per_page=100" 2>/dev/null) && cr=$(jq -sc '[.[].check_runs[]?]' <<<"$cr" 2>/dev/null) || return 10
   st=$(gh api "repos/$repo/commits/$head/status" 2>/dev/null) && st=$(jq -c '[.statuses[]?]' <<<"$st" 2>/dev/null) || return 10
@@ -379,11 +378,12 @@ pending_required(){ # prints the required contexts of the head's base branch tha
      | [$cr[] | select(.name==$c)] as $runs | [$st[] | select(.context==$c)] as $ss
      | select((any($runs[]; .status=="completed") or any($ss[]; .state != "pending")) | not) | $c' | paste -s -d, - | sed 's/,/, /g'
 }
-if [ "$nfind" = 0 ] && [ "$aoc" != live ]; then
-  pend=$(pending_required); prc=$?
+hold_if_pending(){ # a no-finding COMMENT is not posted while a required check runs: `pending: <names>`, exit 16
+  local pend prc; pend=$(pending_required); prc=$?
   [ $prc -eq 0 ] || refuse 10 "nothing posted: a GitHub read of the base branch's required checks or the head's checks failed; a later tick tries again"
   [ -z "$pend" ] || { say "pending: $pend"; leave 16; }
-fi
+}
+if [ "$nfind" = 0 ] && [ "$aoc" != live ]; then hold_if_pending; fi
 comment_req(){ jq '{event: "COMMENT", body, comments}' "$ctx/request.draft.json" > "$req"; }
 if [ "$nfind" = 0 ] && [ "$aoc" = live ]; then
   jq '{event: "APPROVE", body, comments: []}' "$ctx/request.draft.json" > "$req"
@@ -392,6 +392,8 @@ if [ "$nfind" = 0 ] && [ "$aoc" = live ]; then
   if [ $src -eq 8 ] && grep -q '^error: approve_on_clean gate refused' "$out"; then
     if grep -q '(clean_pending' "$out"; then say "pending APPROVE $at - required checks still running, the clean_pending row is written; the next tick runs post.sh again"; leave 0; fi
     why=$(sed -n 's/^error: approve_on_clean gate refused on [^:]*: //p' "$out" | head -1)
+    # the expired pending window is the bound of the approve path: that COMMENT posts; any other refusal holds while a check runs
+    case $why in "checks still pending after "*) ;; *) hold_if_pending;; esac
     jq '{event: "COMMENT", body, comments: []}' "$ctx/request.draft.json" > "$req"
     run_submit post --auto-comment
     [ $src -eq 0 ] && done_posted COMMENT " - approve refused: $(printf '%s' "$why" | cut -c1-200)"
