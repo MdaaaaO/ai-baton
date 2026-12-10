@@ -30,6 +30,15 @@ def render_test_recipe(**make_vars: str) -> str:
     return p.stdout
 
 
+def job_block(workflow_text: str, name: str) -> str:
+    """One job of a workflow, from its `  <name>:` key to the next job key: the file's own order stays free."""
+    body = workflow_text.split(f"\n  {name}:\n", 1)[1]
+    return re.split(r"\n  [a-z0-9-]+:\n", body, maxsplit=1)[0]
+
+
+MACOS_JOBS = ("macos", "macos-2", "macos-3")  # the three shards of the macOS leg, as ci.yml names the job ids
+
+
 def run_block(workflow_text: str, step_name: str) -> str:
     """The dedented body of one `- name: <step_name>` step's `run: |` block — no YAML parser, just the same
     marker-splitting the rest of this file already uses, so this test file stays dependency-free."""
@@ -261,33 +270,37 @@ class MacosLeg(unittest.TestCase):
 
     TEXT = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
 
-    def test_declares_a_macos_job_on_an_x64_runner(self):
-        job = self.TEXT.split("\n  macos:\n", 1)[1].split("\n  forced-signing:\n", 1)[0]
-        self.assertRegex(job, r"runs-on: macos-\d+-intel\n")
-        self.assertNotIn("runs-on: macos-latest", job)
-        budget = re.search(r"timeout-minutes: (\d+)\n", job)
-        self.assertIsNotNone(budget, "the macos job declares no timeout-minutes")
-        self.assertGreaterEqual(int(budget.group(1)), 30)  # the queue wait counts against it
+    def test_declares_three_macos_jobs_on_an_x64_runner(self):
+        for name in MACOS_JOBS:
+            with self.subTest(job=name):
+                job = job_block(self.TEXT, name)
+                self.assertRegex(job, r"runs-on: macos-\d+-intel\n")
+                self.assertNotIn("runs-on: macos-latest", job)
+                budget = re.search(r"timeout-minutes: (\d+)\n", job)
+                self.assertIsNotNone(budget, f"{name} declares no timeout-minutes")
+                self.assertGreaterEqual(int(budget.group(1)), 30)  # the queue wait counts against it
 
-    def test_macos_job_runs_the_engine_suite(self):
-        job = self.TEXT.split("\n  macos:\n", 1)[1].split("\n  forced-signing:\n", 1)[0]
-        self.assertIn("make -C context-db test", job)
+    def test_the_macos_jobs_run_one_shard_each(self):
+        for n, name in enumerate(MACOS_JOBS, 1):
+            with self.subTest(job=name):
+                self.assertIn(f"make -C context-db test TEST_SHARD={n}/3", job_block(self.TEXT, name))
 
     def test_the_engine_suite_is_a_required_check_not_advisory(self):
         # the suite passes on macOS now (the make/locale/path fixes around it): a red run must fail the job,
         # the same bar ForcedSigningLeg holds its own engine-suite step to.
-        job = self.TEXT.split("\n  macos:\n", 1)[1].split("\n  forced-signing:\n", 1)[0]
-        self.assertNotIn("continue-on-error", job)
+        for name in MACOS_JOBS:
+            self.assertNotIn("continue-on-error", job_block(self.TEXT, name), name)
 
     def test_macos_job_is_gated_by_changed_paths(self):
-        job = self.TEXT.split("\n  macos:\n", 1)[1].split("\n  forced-signing:\n", 1)[0]
-        self.assertIn("needs: changed-paths", job)
-        self.assertIn("needs.changed-paths.outputs.portability", job)
+        for name in MACOS_JOBS:
+            job = job_block(self.TEXT, name)
+            self.assertIn("needs: changed-paths", job, name)
+            self.assertIn("needs.changed-paths.outputs.portability", job, name)
 
     def test_changed_paths_job_covers_the_scoped_globs(self):
         # docs claim: sh scripts, their tests, skills/_lib, hooks/, and ci.yml itself — every place a shell
         # portability bug (or the legs' own routing logic) can hide
-        job = self.TEXT.split("\n  changed-paths:\n", 1)[1].split("\n  macos:\n", 1)[0]
+        job = job_block(self.TEXT, "changed-paths")
         self.assertIn(r"\.sh$", job)
         self.assertIn("context-db/tests/", job)
         self.assertIn("skills/_lib/", job)
@@ -296,13 +309,13 @@ class MacosLeg(unittest.TestCase):
 
     def test_a_push_to_main_is_never_silently_skipped(self):
         # the path filter only bounds a PR's own iterating pushes; a merge to main always gets the full matrix
-        job = self.TEXT.split("\n  changed-paths:\n", 1)[1].split("\n  macos:\n", 1)[0]
+        job = job_block(self.TEXT, "changed-paths")
         self.assertIn('"$EVENT_NAME" != "pull_request"', job)
 
     def test_shell_parse_steps_pick_the_interpreter_by_shebang(self):
         # sh -n/dash -n reject bash syntax (`< <(...)`, arrays) outright — a bash-shebang script must be
         # routed to `bash -n` (the macOS SYSTEM bash, 3.2) instead, never lumped in with the sh/dash scripts
-        job = self.TEXT.split("\n  macos:\n", 1)[1].split("\n  forced-signing:\n", 1)[0]
+        job = job_block(self.TEXT, "macos")
         self.assertIn("head -1", job, "no shebang inspection in the macos job's shell-parse steps")
         self.assertIn("*bash*", job, "no bash-shebang match in the macos job's shell-parse steps")
         self.assertIn("bash -n", job)
@@ -337,7 +350,7 @@ class ForcedSigningLeg(unittest.TestCase):
         self.assertIn("forced-signing:", self.TEXT)
 
     def job_text(self) -> str:
-        return self.TEXT.split("\n  forced-signing:\n", 1)[1].split("\n  python-floor:\n", 1)[0]
+        return job_block(self.TEXT, "forced-signing")
 
     def test_forces_commit_signing_through_a_missing_key(self):
         job = self.job_text()
@@ -368,15 +381,18 @@ class PinnedCtxInCi(unittest.TestCase):
     TEXT = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
     INSTALL = "ctx_adapter.py install"
 
-    def job(self, name: str, until: str) -> str:
-        return self.TEXT.split(f"\n  {name}:\n", 1)[1].split(f"\n  {until}:\n", 1)[0]
+    def job(self, name: str) -> str:
+        return job_block(self.TEXT, name)
 
     def test_each_engine_suite_job_installs_the_pin_right_before_its_suite(self):
-        for name, until, suite in (("kit-verify", "changed-paths", "make -C .claude/context-db test"),
-                                   ("macos", "forced-signing", "make -C context-db test"),
-                                   ("forced-signing", "python-floor", "make -C context-db test")):
+        for name, suite in (("kit-verify", "make -C .claude/context-db test"),
+                            ("macos", "make -C context-db test TEST_SHARD=1/3"),
+                            ("macos-2", "make -C context-db test TEST_SHARD=2/3"),
+                            ("macos-3", "make -C context-db test TEST_SHARD=3/3"),
+                            ("forced-signing", "make -C context-db test"),
+                            ("test-isolation", "make -C .claude/context-db test ISOLATED=1")):
             with self.subTest(job=name):
-                job = self.job(name, until)
+                job = self.job(name)
                 self.assertEqual(job.count(self.INSTALL), 1, f"{name}: no (or more than one) pinned ctx-store install step")
                 self.assertLess(job.index(self.INSTALL), job.index(suite), f"{name}: the install must precede the suite")
                 # right before: no other step between the install and the suite
@@ -384,7 +400,7 @@ class PinnedCtxInCi(unittest.TestCase):
                 self.assertEqual(between.count("- name:"), 1, f"{name}: a step sits between the install and the suite")
 
     def test_the_floor_job_installs_none(self):
-        job = self.job("python-floor", "install-smoke")
+        job = self.job("python-floor")
         self.assertIn("make -C context-db test", job)  # it still runs the suite, the pin-gated tests skipping
         self.assertNotIn(self.INSTALL, job)
 
@@ -437,41 +453,38 @@ class MermaidDepsPinned(unittest.TestCase):
             self.assertIsNotNone(m, f"no semver-major ignore rule for {name} in the pr-open npm entry")
 
 
-class DependabotManifestSkipBump(unittest.TestCase):
-    """A Dependabot npm PR only ever touches a unit's package.json/package-lock.json, and ci.yml passes it
-    --skip-bump like a wording-only PR, computed from the actor and the changed paths. Since #906 the flag is a no-op
-    in review_gate.py (no PR changes a version line, see test_review_gate.py's Bumps tests); this pins that ci.yml
-    still computes and passes it."""
+class WorkflowShape(unittest.TestCase):
+    """What ci.yml says about itself after #916: no bump exemption (test_gate_no_exemption.py pins the grep), a
+    concurrency rule that never cancels a push to main, a bounded retry around the ctx-store download, and no
+    comment that still describes the old layout."""
 
     TEXT = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
 
-    def job_text(self) -> str:
-        return self.TEXT.split("\n  kit-verify:\n", 1)[1].split("\n  changed-paths:\n", 1)[0]
+    def test_cancel_in_progress_is_for_pull_requests_only(self):
+        block = self.TEXT.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", block)
+        self.assertNotRegex(block, r"cancel-in-progress: true")
 
-    def test_the_step_names_both_the_actor_and_the_path_check(self):
-        job = self.job_text()
-        step = job.split("Dependabot manifest-only diff", 1)[1].split("\n      - name:", 1)[0]
-        self.assertIn("dependabot[bot]", step)  # the author condition
-        # the PR's author, never github.actor: a re-run by a person would otherwise flip the decision
-        self.assertIn("github.event.pull_request.user.login", step)
-        self.assertNotIn("github.actor", step)
-        self.assertIn("skills/[^/]+/package(-lock)?", step)  # the path check: only skills/*/package(-lock).json
-        self.assertIn("git diff --name-only", step)  # computed from the diff, not claimed
-        self.assertIn("bump check skipped: Dependabot manifest-only change", step)  # visible, not silent
+    def test_every_ctx_store_install_is_retried_a_bounded_number_of_times(self):
+        steps = re.findall(r"- name: Install the pinned ctx-store[^\n]*\n        run: \|\n((?:          .*\n)+)", self.TEXT)
+        self.assertEqual(len(steps), 6, "kit-verify, three macos shards, forced-signing and test-isolation")
+        for body in steps:
+            self.assertIn("for attempt in 1 2 3; do", body)
+            self.assertIn("ctx_adapter.py install && exit 0", body)
+            self.assertIn("exit 1", body)  # the loop ends red, never green, when every attempt failed
 
-    def test_review_gate_step_still_honours_the_wording_only_path(self):
-        job = self.job_text()
-        step = job.split("Review gate (tier 0", 1)[1].split("\n      - name:", 1)[0]
-        self.assertIn("dependabot-manifest.outputs.skip", step)
-        self.assertIn("contains(github.event.pull_request.labels.*.name, 'wording')", step)
-        self.assertIn("[skip-bump]", step)
+    def test_the_shards_are_dealt_by_measured_seconds_not_file_size(self):
+        self.assertNotIn("balanced by file size", self.TEXT)
 
-    def test_review_gate_py_has_no_silent_manifest_exemption(self):
-        # the exemption lives in ci.yml (computed, visible in the run's log), not as an unlabeled shape
-        # review_gate.py matches on its own — grep the module, not just this workflow.
-        text = (BIN / "review_gate.py").read_text(encoding="utf-8")
-        self.assertNotIn("lockfile_only", text)
-        self.assertNotIn("NPM_MANIFESTS", text)
+    def test_the_python_floor_limit_comment_matches_the_job(self):
+        limit = re.search(r"timeout-minutes: (\d+)", job_block(self.TEXT, "python-floor")).group(1)
+        self.assertIn(f"python-floor from 10 to {limit}", self.TEXT)
+
+    def test_the_macos_job_names_are_the_ones_auto_merge_gates_on(self):
+        gated = re.search(r"^\s+GATED: (.+)$", (WORKFLOWS / "auto-merge.yml").read_text(encoding="utf-8"), re.M).group(1)
+        for job in (*MACOS_JOBS, "forced-signing"):
+            name = re.search(r"^    name: (.+)$", job_block(self.TEXT, job), re.M).group(1)
+            self.assertIn(name, gated.split(";"), job)
 
 
 class Hosting(unittest.TestCase):
@@ -685,10 +698,16 @@ class AutoMergeGatedLegs(unittest.TestCase):
     same head; a red, cancelled or running leg, or a changed-paths that is not a success, waits."""
 
     LOOP = None
-    GATED = "macos (portable.sh, bash/sh/dash parse);forced-signing (hostile ambient git config)"
-    MACOS = "macos (portable.sh, bash/sh/dash parse)"
+    MACOS_NAMES = tuple(f"macos {n}/3 (portable.sh, bash/sh/dash parse)" for n in (1, 2, 3))
+    MACOS = MACOS_NAMES[0]
     FSIGN = "forced-signing (hostile ambient git config)"
     T0, T1 = "2026-11-05T09:00:00Z", "2026-11-05T09:01:00Z"
+
+    def gated(self) -> str:
+        """The GATED list as auto-merge.yml carries it, so a renamed job there fails this class."""
+        m = re.search(r"^\s+GATED: (.+)$", (WORKFLOWS / "auto-merge.yml").read_text(encoding="utf-8"), re.M)
+        self.assertIsNotNone(m, "auto-merge.yml carries no GATED line")
+        return m.group(1).strip()
 
     @classmethod
     def setUpClass(cls):
@@ -700,13 +719,13 @@ class AutoMergeGatedLegs(unittest.TestCase):
     def decide(self, rows: list[tuple[str, str, str, str]]) -> str:
         runs = "\n".join("\t".join(r) for r in rows)
         script = ('skip() { echo "SKIP: $*"; exit 0; }\n'
-                  f'GATED={self.GATED!r}\nruns=$(cat)\n{self.LOOP}\necho PASS\n')
+                  f'GATED={self.gated()!r}\nruns=$(cat)\n{self.LOOP}\necho PASS\n')
         r = subprocess.run(["bash", "-c", script], input=runs, capture_output=True, text=True, timeout=10)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip()
 
     def legs(self, macos=("completed", "skipped"), fsign=("completed", "skipped"), cp=("completed", "success")):
-        return [(self.MACOS, *macos, self.T1), (self.FSIGN, *fsign, self.T1), ("changed-paths", *cp, self.T0)]
+        return [*((n, *macos, self.T1) for n in self.MACOS_NAMES), (self.FSIGN, *fsign, self.T1), ("changed-paths", *cp, self.T0)]
 
     def test_skipped_legs_pass_beside_a_successful_changed_paths(self):
         self.assertEqual(self.decide(self.legs()), "PASS")

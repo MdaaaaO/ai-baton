@@ -50,7 +50,7 @@
 #   make -C $BATON/context-db install-smoke             # README's clone + plugin install blocks on a scratch HOME (plugin needs `claude`)
 #   make -C $BATON/context-db shellcheck                # shellcheck -S warning over the shell scripts and hooks
 #   make -C $BATON/context-db plugin-validate            # plugin + marketplace manifests and every skill/agent, through `claude plugin validate` — strict but for the accepted root-CLAUDE.md warning (needs the `claude` CLI)
-#   make -C $BATON/context-db review-gate [BASE=origin/main] [SKIP_BUMP=1]  # tier 0 of the review: leak shapes on added lines, bumps
+#   make -C $BATON/context-db review-gate [BASE=origin/main]  # tier 0 of the review: leak shapes on added lines, no version bump in a PR (the release bumps)
 #   make -C $BATON/context-db review-gate-tree                                # leak shapes over EVERY tracked file (#95), not the diff
 #   make -C $BATON/context-db review-evidence [BASE=origin/main]           # the evidence file the reviewer reads (.review/evidence.md)
 #   make -C $BATON/context-db test [T=test_kb] [JOBS=N] [TEST_SHARD=1/3] # the engine's stdlib unittest suite (context-db/tests/) on a throw-away store; T= runs one file, JOBS= caps the parallel modules, TEST_SHARD=I/N one balanced part of the modules
@@ -302,16 +302,16 @@ plugin-validate:
 	  else echo "plugin validate: FAILED — no \`claude\` CLI on this machine (npm i -g @anthropic-ai/claude-code, or ALLOW_SKIP=1)"; exit 1; fi
 
 # Tier 0 and tier 1 of the review (docs/REVIEW.md): the gate fails on a leak shape in an added line or a changed
-# unit without a version/updated bump (SKIP_BUMP=1 for a wording-only change); the evidence file is what the CI
-# reviewer reads (.review/ is git-ignored).
+# unit's `metadata.version` or `updated` (the release bumps a unit, not a PR: docs/contributing.md § Versioning); the
+# evidence file is what the CI reviewer reads (.review/ is git-ignored).
 BASE ?= origin/main
 review-gate:
 	@cd $(ENGINE).. && git rev-parse -q --verify "$(BASE)^{commit}" >/dev/null || { echo "review-gate: base $(BASE) not found — git fetch origin main (or BASE=<ref>)"; exit 1; }; \
-	  $(PY) $(BIN)/review_gate.py --base $(BASE) --head HEAD $(if $(SKIP_BUMP),--skip-bump,)
+	  $(PY) $(BIN)/review_gate.py --base $(BASE) --head HEAD
 review-gate-tree:
 	@cd $(ENGINE).. && $(PY) $(BIN)/review_gate.py --tree --head HEAD
 review-evidence:
-	@cd $(ENGINE).. && $(PY) $(BIN)/review_evidence.py --base $(BASE) --head HEAD $(if $(SKIP_BUMP),--skip-bump,) --out .review/evidence.md
+	@cd $(ENGINE).. && $(PY) $(BIN)/review_evidence.py --base $(BASE) --head HEAD --out .review/evidence.md
 # make find TAG=foo   |   make find DOMAIN=bar   — STATUS=<status> keeps only the docs in that status
 find:
 ifdef TAG

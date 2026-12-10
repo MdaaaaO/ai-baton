@@ -157,7 +157,7 @@ Each machine checks its own copy:
 | Versioned units | Every skill and agent carries a version; each PR says what a machine must do, usually nothing; the release log is generated |
 | Updates | A clone fast-forwards itself at session end, a plugin install updates per release; each machine re-stamps itself |
 | Many sessions | A live registry with heartbeats, one PR watcher per repo, a handoff prompt per session |
-| The kit's own PRs | Claude reviews every PR, a gate blocks leaked values and missing bumps, auto-merge lands it on green |
+| The kit's own PRs | Claude reviews every PR, a gate blocks leaked values and PR bumps, auto-merge lands it on green |
 
 ```mermaid
 flowchart LR
