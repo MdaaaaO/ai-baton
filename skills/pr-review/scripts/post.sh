@@ -364,7 +364,7 @@ if [ "$mode" = shadow ]; then
   finish "shadow COMMENT $nc inline - $at - shadow mode, nothing sent to GitHub" 0
 fi
 pending_required(){ # prints the required contexts of the head's base branch that have no finished check yet; 10 on an unreadable read
-  local E='{}' A='[]' live base_ref br prot rules cr st
+  local E='{}' live base_ref br prot rules cr st
   live=$(gh api "repos/$repo/pulls/$pr" 2>/dev/null) && base_ref=$(jq -r '.base.ref // empty' <<<"$live") && [ -n "$base_ref" ] || return 10
   br=$(gh api "repos/$repo/branches/$base_ref" 2>/dev/null) || return 10
   # classic protection needs admin rights: an unreadable answer (403, 404) is skipped, the branch summary and the rulesets carry the contexts
