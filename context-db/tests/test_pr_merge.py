@@ -28,7 +28,7 @@ case "$*" in
   *"--json headRefOid -q .headRefOid"*) echo "$FULL" ;;
   *"--json mergeStateStatus"*) echo "${STUB_STATE:-CLEAN}" ;;
   "pr checks"*"--required"*)
-    [ -n "${STUB_REQ_FAIL:-}" ] && { echo "gh: no required checks reported" >&2; exit 1; }
+    [ -n "${STUB_REQ_FAIL:-}" ] && { echo "$STUB_REQ_FAIL" >&2; exit 1; }
     echo "$STUB_REQ"; [ -n "${STUB_CHECKS_RC:-}" ] && exit "$STUB_CHECKS_RC"; exit 0 ;;
   "pr checks"*) echo "$STUB_ALL"; [ -n "${STUB_CHECKS_RC:-}" ] && exit "$STUB_CHECKS_RC"; exit 0 ;;
   *"api graphql"*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}' ;;
@@ -160,12 +160,20 @@ class EmptyReviewDecision(unittest.TestCase):
         req = [{"name": "ci", "bucket": "pending"}]
         r = self.unstable(req, req)
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.count("not green yet"), 1)  # once, not on each of the 60 passes
         self.assertNotIn("pr merge", self.calls())
 
     def test_unstable_with_a_failed_read_says_so_and_does_not_merge(self):
-        r = self.unstable([], [], STUB_REQ_FAIL="1")
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("required-checks read failed", r.stdout)
+        r = self.unstable([], [], STUB_REQ_FAIL="gh: unknown flag: --json")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)  # polls on to the deadline, as before
+        self.assertEqual(r.stdout.count("required-checks read failed"), 1)  # printed once, not per pass
+        self.assertIn("unknown flag", r.stdout)
+        self.assertNotIn("pr merge", self.calls())
+
+    def test_unstable_without_required_checks_waits_for_clean_and_never_merges(self):
+        r = self.unstable([], [], STUB_REQ_FAIL="no required checks reported on the 'b' branch")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.count("no required checks are configured: waiting for CLEAN"), 1)
         self.assertNotIn("pr merge", self.calls())
 
     def test_it_states_that_it_counts_as_the_watch_for_the_pr(self):

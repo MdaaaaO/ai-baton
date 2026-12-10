@@ -55,8 +55,8 @@ it runs `update-branch` itself (once per head, `PR_WATCH_SYNC=0` turns it off) a
 to stderr. **Standing rule: before any further push from the worktree**, `git fetch origin <branch>` and, when the
 remote is ahead, rebase onto it first (`sign-queue --rebase` where commits are signed). Detail:
 `reference/auto-sync.md`.
-**Standing rule: after this session's own push, re-request the review bot** (remove and re-add it as a requested
-reviewer): no `HEAD MOVED` event comes for the bot, so without the re-request its verdict stays on the old head.
+**Standing rule: where a review bot is configured, re-request it (DELETE+POST) after this session's own push too**: no
+`HEAD MOVED` event comes for that push.
 
 ## Park when the gates are not yours
 
