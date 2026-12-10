@@ -790,7 +790,7 @@ def discover_plan(key: str, name: str, cfg: dict) -> str:
     if tool == "cli":
         out.append(f"run:     {args.get('cmd')}")
         try:  # the same command as an argv list, for a caller that runs it without a shell
-            if "$(" not in str(args.get("cmd", "")):   # a shell loop has no argv form
+            if "$(" not in str(f.get("args", {}).get("cmd", "")):   # a shell loop has no argv form
                 out.append(f"argv:    {json.dumps(shlex.split(str(args.get('cmd', ''))), ensure_ascii=False)}")
         except ValueError:
             pass
