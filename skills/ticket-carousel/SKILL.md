@@ -2,8 +2,8 @@
 name: ticket-carousel
 description: "Turns candidates (a list, free text, or a repo/URL to mine) into tickets one at a time: draft, dedup, then ticket-open. Invoke when asked to turn a landscape read, retro or idea list into tickets."
 metadata:
-  version: "7"
-  updated: "2026-12-02"
+  version: "8"
+  updated: "2026-12-06"
   reviewed: "2026-11-04"
   facts: "tracker.kind,tracker.mcp_tools.edit"
 user-invocable: true
@@ -17,10 +17,7 @@ that gap: draft every candidate, dedup it against open issues, then walk the car
 at a time before anything is created. The per-item walk is the same shape `pr-review`, `notion-page-review`
 and `kit-health` already use — `docs/carousel.md` — not restated here.
 
-**Pick the adapter first:** the resolved-profile block already in your SessionStart context names
-`tracker: kind=…`; once a compaction drops that block, or it never printed, fall back to
-`python3 $BATON/context-db/bin/kit_profile.py get tracker.kind`. Any other kind → say "no tracker
-adapter for kind X in this environment" and stop.
+**Adapter:** the tracker kind and the one-adapter rule come from `ticket-open` § Pick the adapter (fallback: `python3 $BATON/context-db/bin/kit_profile.py get tracker.kind`). An unknown kind: report that no adapter exists for it and stop; do not improvise.
 
 ## Intake
 

@@ -1330,7 +1330,9 @@ comment, a chat message, a doc comment, a report).
 
 Rules, one list each, so every posting path and every after-the-fact finder reads the same shapes:
   local-path     a workspace path (`.context/`, `.worktrees/`, `.claude/`, a scratchpad, `/tmp/`, `.cache/tmp`,
-                 the kit's temp dirs, `/run/user/`, a home dir, `~/`) — `PATH_SHAPES`, `PATH_RE`
+                 the kit's temp dirs, `/run/user/`, a home dir, `~/`) — `PATH_SHAPES`, `PATH_RE` — in the line as
+                 typed and in the line as GitHub renders it (`rendered`: an entity, a backslash escape, an HTML
+                 tag or comment, a percent-encoded `.` or `/`, an invisible character, an emphasis marker)
   secret         a token or key shape — `leak_shapes.SECRET_SHAPES`, imported as it is; the hit line names the
                  kind only, never the matched text
   attribution    an AI attribution line or trailer — `ATTRIBUTION_RE` (commit_style.py's pattern)
@@ -1342,6 +1344,10 @@ Rules, one list each, so every posting path and every after-the-fact finder read
 
 Classes: `secret` and `attribution` are `block` on every surface; `local-path` and `tracker-key` are `block` on
 `review` and `reply` and `warn` elsewhere; the chat rules are `warn`.
+
+Size: every check is linear in the text. A text past `LINT_MAX` (262,144 characters; GitHub takes 65,536 in
+a body, 125,000 in release notes) gets `secret` and `attribution` on all of it and one `skipped` hit, line 0, that
+names the rules it did not run (`block` on `review` and `reply`, `warn` elsewhere; the hook shows it as a warning).
 
 The one exemption on `review` and `reply` (owner decision 2026-12-03: these two surfaces only, never the
 hook; this paragraph is the rule's one home): with `--pr-files <files.json>` (the PR's file list at the reviewed
@@ -1360,7 +1366,8 @@ when it names a FILE the PR changes, read as GitHub renders the text:
      nothing: those split the lint's lines but not the rendered paragraph.
 So `./x`, `../x`, an absolute or URL form, a longer or shorter name, another case, a `previous_filename`, a name
 split by a marker (``.claude/`x` ``, `.claude/x*.y*`) and every other shape (a home dir, `/tmp/`, `~/`) stay
-refused. `PATH_SHAPES` is unchanged. The posting scripts check every exempt path against GitHub's live file list
+refused. A hit only the rendered line holds (`&#46;claude/x`, `.claude\/x`, `_.claude/x_`) is never exempt: the
+list names the plain spelling only. The posting scripts check every exempt path against GitHub's live file list
 before anything posts (`submit-review.sh`, `reply-threads.sh`).
 
 Posts from a tool call (the PreToolUse hook, `ctx_adapter.py hook pre-tool-use`, and `session_retro.py`):
@@ -1370,13 +1377,17 @@ Posts from a tool call (the PreToolUse hook, `ctx_adapter.py hook pre-tool-use`,
   a GitHub MCP write, a chat send or draft (a Slack MCP tool told by its name) — or None. `scan()` reads the command
   whole (continuations, heredocs, stdin, `$(cat <<'EOF' …)`, wrappers, `bash -c`). A text it cannot read is None in
   the post's texts: "not checked", never clean — a value holding `$X`/`$(…)`/a backtick, stdin from a program, a
-  missing body file or one the command writes first, a command the candidate test (`POST_CANDIDATE_RE`, the one
-  list of posting forms) matches whose quotes do not parse or whose post form sits on no command word
-  (`ssh h gh pr comment …`; `_unexplained`). Only a call that is positively no post is None: a read, a post form that
-  types no text, a mention.
+  missing body file or one the command writes first, a command the candidate test
+  (`POST_CANDIDATE_RE`, the one list of posting forms) matches whose quotes do not parse or whose post form sits on
+  no command word (`ssh h gh pr comment …`; `_unexplained`). Only a call that is positively no post is None: a read,
+  a post form that types no text, a mention. Shell words past `SHELL_MAX` (262,144 characters, = `LINT_MAX`),
+  summed over every script the command holds, are split by a linear reader that gives shlex's words, so the verdict
+  is the same; such a command is read up to `POSTS_MAX` (64) posts and `WORDS_MAX` words, and past either denied. A text, file or
+  command past `BODY_MAX` (8 MiB) is not read and is denied for its size. A `$(cat f)` in a value adds the file.
   `check_post(post)` is the hook's verdict: `secret` and `attribution` deny (a commit message is checked for those
-  two only); a chat send that is not a draft is denied unless the env store's `outbound.chat_send` is `allow`;
-  every other hit, a missing session footer on a new PR and a text it could not read are warnings.
+  two only), as does `too-large`; a chat send that is not a draft is denied unless the env store's
+  `outbound.chat_send` is `allow`; every other hit, a missing session footer on a new PR and a text it could not
+  read are warnings.
 
 Usage:
   outbound_lint.py <file | -> --surface review|reply|pr|comment|chat|doc-comment|report [--items] [--json]
@@ -1386,6 +1397,7 @@ Usage:
       by their index); each hit names its item. `--json`: one JSON array of hit objects instead.
       `--pr-files <files.json>` (review and reply only; any other surface is a bad flag): the exemption above;
       each exempt path prints as `exempt local-path [<item>] line <n>: <path>` and leaves the exit as it was.
+      A text past `LINT_MAX` prints `<class> skipped [<item>] line 0: <the rules not run>` (see Size).
       Exit 0 clean, 1 only `warn` hits, 2 a `block` hit, 3 not checked (unreadable input, a bad flag, an
       unreadable env store, a `tracker.key_regex` that does not compile cleanly, a POSIX class included, a
       `--pr-files` that is unreadable or not a JSON array of `{filename}` objects or strings).
@@ -1426,7 +1438,7 @@ drifts. Usage: gen_eval_rules.py [--check]  (exit 1 when a prompt would change).
 
 ```text
 usage: swarm.py [-h]
-                {init,add,approve,assign,status,progress,pass,apply,tick,render,resume,grant,watch,decision,hold,budget,show} ...
+                {init,add,approve,assign,status,progress,pass,apply,tick,render,resume,grant,watch,decision,hold,budget,workers,show} ...
 
 swarm.py — an epic's task ledger: one JSON file a session writes, one row per ticket.
 
@@ -1447,37 +1459,49 @@ Every subcommand takes the epic key first:
             to a dropped row. A dropped row is never assigned, re-briefed or moved, `add --update` cannot change it, and no
             row can name it as a dependency
   approve   the owner's go on the plan, with its --decision line. `assign` refuses until then
-  assign    a worker takes the row: --kind, --name, --ref, --worktree, --branch. --rebrief moves no row. Either way the
+  assign    a worker takes the row: --kind, --name, --ref, --worktree, --branch. --rebrief moves no row; with a --name
+            other than the row's it replaces the worker in place (branch, head and PR kept). Either way the
             READY in force ends, because the head it named is about to move. Refused before the plan's go, under a STOP or
-            HOLD on the ticket or on either lane, at a budget cap, past the worker cap, or with a dependency not done; an
-            incident lane skips only the plan's go and the dependencies. After a FAIL on the merged commit only a new
-            --branch is taken and a re-brief is refused. --cap-usd above the current cap needs the owner's --decision line, also at the cap and
+            HOLD on the ticket or on either lane, at the epic cap with `swarm.budget.hard_stop` armed, past the worker cap,
+            or with a dependency not done; an incident lane skips only the plan's go and the dependencies. A run past any
+            of its caps (dollars, forks, minutes while running, split, tokens, cache read) is replaced, not resumed: a
+            re-brief, or an assign to the same --name, is refused with a line naming each cap and saying to replace the
+            worker; a fresh --name starts a new run whose spend starts at zero (`run_base`), and the replaced run's name
+            and ref are `retired` from the row: the ledger first, the spawn after, its ref recorded with `progress --ref`,
+            which refuses a retired ref. A replacement is a spawn: refused under the epic's STOP or HOLD. After
+            a FAIL on the merged commit only a new --branch is taken and a re-brief is refused. --cap-usd above the current cap needs the owner's --decision line, also at the cap and
             with --rebrief; a first cap or a lower one needs none
   status    the orchestrator's moves: pr, ready-to-merge (--head), parked (--reason), merged (--sha), blocked (a FAIL on
             the merged commit, --reason), done. A move the table does not have is refused, and so is `pr` on a PR already
             merged or closed, and `pr` or `ready-to-merge` on a row with a FAIL recorded
-  apply     one grammar line, CLAIMED, PR, READY or BLOCKED. A second copy of an id changes nothing. A line from a sender
+  apply     one grammar line, CLAIMED, PR, READY or BLOCKED. A second copy of an id changes nothing; another line under
+            an id already applied is refused (exit 3), naming both lines. A line from a sender
             that is not the row's worker is recorded and moves nothing. DONE moves no row and is refused
   progress  a new commit, status or comment restarts the clock (--head, --note); --spent records spend, which is not
             progress; --ref records the worker's ref after the spawn and moves no row; --stall counts a stall;
             --head <full sha> --carry-read --note "…" moves the READY in force to a head that moved only by a merge of
             the base (docs/swarm.md § Hosted CI as evidence, rule 2): a `carry` log line, no status move
   pass      `DW-<n> --evidence "…" --by verifier`, on a merged row with no FAIL recorded. The last DW moves the row to
-            verified
+            verified. A late id (added by `add --update --dw` after that) takes its pass on a verified or done row, which
+            keeps its status; `status done` is refused (exit 3) while an id on a verified row has no pass
   tick      the orchestrator's input: ready and assignable tickets, stalled workers (assigned and claimed only), READY
-            lines with no PR yet, open re-briefs, recorded FAILs, budget state, watches due, whether a digest is due, open decisions, STOPs and HOLDs
+            lines with no PR yet, open re-briefs, recorded FAILs, budget state, one `signal` line per reached cap with its
+            recommended action (`signals` in --json), watches due, whether a digest is due, open decisions, STOPs and HOLDs
             (--json). It writes what `swarm_budget.py sweep` writes: `spent`, each row's `spend` reading, the
-            epic's `spend` map and, when `swarm.budget.hard_stop` is armed, a STOP and its log line. A breach of a fork, minute or split cap, a cap that does not parse, a stop not
-            written, an epic cap with no orchestrator reading or a sweep that raises goes in `no_assign` and empties
-            `assignable`. --session-id names the orchestrator's session; without it this session counts only if its registry
+            epic's `spend` map and, when `swarm.budget.hard_stop` is armed, a STOP and its log line. A reached cap is a
+            signal and leaves `assignable` open; with the stop armed, the epic cap, a breach and an epic cap with no
+            orchestrator reading go in `no_assign` and empty `assignable`. A cap that does not parse, a stop not written or
+            a sweep that raises does so always. --session-id names the orchestrator's session; without it this session counts only if its registry
             row says `role: orchestrator` on this epic
   render    prints the `## Swarm` section and writes `sessions/<name>/prs.tsv` (repo, pr, head7, state, ticket; the state
-            is the row's status; the header line alone means no open PR)
+            is the row's status; the five-column header alone means no open PR). It keeps the claim rows the file already
+            holds (a `role` column: author, review, watch; six columns then), except one on a PR the ledger lists too
   resume    compares the ledger with `git ls-remote` and `gh pr list`, prints the difference and what to do with a lost
             worker (drive-to-merge, respawn-in-place, reassign, record-merge, update, ask), writes nothing without --apply. It never
             writes a pass or a READY head, so a restored row still needs its READY and its verifier (--json)
   grant, watch, decision, hold, budget   the epic's other records. A grant and a change to a cap need a --decision line;
             `budget --spent` records spend, which decides nothing, and needs none
+  workers   `workers <key> --max <n> --decision <line>` changes `max_workers` on an existing ledger; no line, no change
   show      prints the ledger, or one row, as JSON
 
 The file is `<content root>/state/swarm/<key>.json`. Times are UTC, `YYYY-MM-DDTHH:MM:SSZ`; ticket keys are strings:
@@ -1497,7 +1521,9 @@ The file is `<content root>/state/swarm/<key>.json`. Times are UTC, `YYYY-MM-DDT
       "worker": {"kind": subagent|peer|headless|null, "name", "ref", "worktree", "branch"},
       "head": <the last known pushed sha>, "ready_head": <the sha of the READY in force, the one the gates pin>,
       "body": <PR body file>, "pr": n|null, "pr_state": open|merged|closed|null, "merged_sha", "merged_by",
-      "budget_cap": n|null, "cap_decision": <the line behind the last raise>, "spent": n, "last_progress", "stalls": n,
+      "budget_cap": n|null, "cap_decision": <the line behind the last raise>, "spent": n, "run_base": n, the row's
+      `spent` when its present worker took it (the run's spend is `spent` less this), "retired": [{"name", "ref"}], the
+      runs replaced past a cap, "last_progress", "stalls": n,
       "stall_counted_at", "rebriefs": n, "rebrief_open": <time>|null, a re-brief with no READY or BLOCKED since,
       "fail": {"at", "merged_sha", "branch", "reason"}|null, a FAIL on the merged commit until a fix is assigned,
       "dws": [DW-n, …], "passes": {DW-n: {"evidence", "by", "at"}},
@@ -1508,15 +1534,15 @@ The file is `<content root>/state/swarm/<key>.json`. Times are UTC, `YYYY-MM-DDT
 
 Another script reads the file as plain JSON or imports this module: `load(key)`, `edit(key)` (a locked read-modify-write),
 `ledger_path(key)`, `tick_report(led)`, `budget_state(led)`, `worker_limit(led)` (the last two resolve ledger, then config,
-then default), `next_status(act, status)`, `parse_status_line(line)`, `STATUSES`, `MOVES`. Unknown keys in a row or in the file are kept. `edit` writes only when something changed.
+then default), `spend_signals(led)`, `signal_line(signal)`, `hard_stop_setting()`, `run_spent(row)`, `next_status(act, status)`, `parse_status_line(line)`, `STATUSES`, `MOVES`. Unknown keys in a row or in the file are kept. `edit` writes only when something changed.
 
 Config, defaults here: `swarm.stall_minutes` 90, `swarm.max_workers` 4, `swarm.budget.epic_usd` and
-`swarm.budget.worker_usd` none (no cap until `init` or `budget` sets one).
+`swarm.budget.worker_usd` none (no cap until `init` or `budget` sets one), `swarm.budget.hard_stop` false (a cap signals).
 
 Exit codes: 0 ok; 1 no such ledger or ticket; 2 bad usage, a malformed line, a failed read; 3 refused by a rule. Stdlib only.
 
 positional arguments:
-  {init,add,approve,assign,status,progress,pass,apply,tick,render,resume,grant,watch,decision,hold,budget,show}
+  {init,add,approve,assign,status,progress,pass,apply,tick,render,resume,grant,watch,decision,hold,budget,workers,show}
     init                create the ledger
     add                 add a ticket's row (--update changes one)
     approve             the owner's go on the plan
@@ -1540,6 +1566,8 @@ positional arguments:
     hold                record a HOLD, or --release it
     budget              change a cap, on the owner's decision line; or record
                         the epic's spend
+    workers             change max_workers on an existing ledger, on the
+                        owner's decision line
     show                print the ledger, or one row, as JSON
 
 options:
@@ -1635,7 +1663,8 @@ options:
 ## `swarm_msg.py`
 
 ```text
-usage: swarm_msg.py [-h] {format,parse,send,drain,ack,pending} ...
+usage: swarm_msg.py [-h]
+                    {format,parse,parse-verdict,held,send,drain,ack,pending} ...
 
 swarm_msg.py — the swarm message grammar of docs/swarm.md § Message grammar as code, and the per-worker inbox and outbox.
 
@@ -1655,8 +1684,25 @@ Usage:
       word, a missing field and a grammar version it does not read are refused (exit 2), naming what is accepted.
   swarm_msg.py send --key <key> <worker> <line | record | -> [--inbox]
       Appends one validated record to <worker>'s outbox, or with --inbox to its inbox.
-      A second send of an id that box already holds appends one copy, marked `resent`, with a fresh `at`; a further one
-      changes nothing. The copy sits after the read mark, so `drain` shows the line again.
+      An id names one line: a line whose id that box already holds with other content is refused, naming both lines.
+      `note`, `reason` and `ran` hold 300 characters at most, checked by `format` and `send`; a longer one already in a
+      box is read as it stands, and a re-send of a record the box holds is never capped. "The same line" is the parsed line (word, fields, values), so spacing, field order and quote style do not
+      make a conflict. A second send of an id that box already holds appends one copy, marked `resent`, with a fresh `at`;
+      a further one changes nothing. The copy sits after the read mark, so a worker's `drain` shows it again; the tick's
+      `inbox.py local` drops a copy whose original it already read (a line is read once), so for the orchestrator a
+      resend matters only while the original was not read.
+  swarm_msg.py parse-verdict <line | ->
+      Reads the verifier's one return line (`agents/verifier.md` § Return), `PASS|FAIL <ticket> <head> phase=read|merged|gates
+      <ids> · <why>`, and prints it as JSON: `verdict`, `ticket`, `head`, `phase`, `ids`, `tail`. Exit 3: nothing on the
+      input; 4: a second non-empty line; 5: one line that is not that grammar (`-` only on a FAIL; DW ids at read and merged,
+      VG ids at gates); 6: the verifier's `NEEDS <system>.<kind> <name>`; 2: bad usage.
+  swarm_msg.py held --key <key> <worker> <message | ->
+      Which lines of a returned run's final message <worker>'s outbox already holds? Reads the whole message (stdin for `-`)
+      and prints one line per non-empty input line, `<answer>TAB<line>[TAB<held lines>]`. `held`: the outbox holds the same
+      line (`same_line`; a bare NEEDS, DECISION or Assumed: line by its text): drop it. `absent`: not there: keep it.
+      `conflict`: its id is held by another line: keep it, the held lines follow. `other`: no grammar line (free text, a
+      decline): keep it, never an error. An empty message prints `empty: nothing to do`. Exit: the highest per-line code,
+      0 held (or empty), 1 absent, 3 conflict, 4 other; 2 is bad usage only.
   swarm_msg.py drain --key <key> <worker> [--outbox] [--json]
       Prints <worker>'s unread inbox lines (the orchestrator drains an outbox with --outbox) and marks them read; the mark
       is `in.read` / `out.read` beside the file, never in it.
@@ -1681,10 +1727,11 @@ in `<lane>/in`; a line in `<lane>/in` uses its stored `from`. Known leftover, in
 was once an orchestrator and later acts as a worker in the same key still reads as the orchestrator's, so it can show a
 false `resend`.
 
-Exit codes: 0 ok; 1 absent (`ack`: no such id); 2 bad usage, a refused line or an I/O error. Stdlib only.
+Exit codes: 0 ok; 1 absent (`ack`: no such id); 2 bad usage, a refused line or an I/O error;
+`held` also 3 (conflict), 4 (other); `parse-verdict` also 3 (empty input), 4 (a second non-empty line), 5 (one line, not the verdict grammar), 6 (the verifier's own `NEEDS <system>.<kind> <name>` return: a missing fact, not noise). Stdlib only.
 
 positional arguments:
-  {format,parse,send,drain,ack,pending}
+  {format,parse,parse-verdict,held,send,drain,ack,pending}
 
 options:
   -h, --help            show this help message and exit
@@ -1695,15 +1742,15 @@ options:
 ```text
 usage: swarm_budget.py [-h] {sweep,status,digest,caps,forget} ...
 
-swarm_budget.py — the swarm's budget brake: what each worker and the epic spent, who is past a cap, the hard stop.
+swarm_budget.py — the swarm's budget signals: what each worker and the epic spent, who is past a cap, the hard stop.
 
-`docs/swarm.md` is the contract: § The swarm tick step 6, § Authority matrix (only the owner raises a cap) and § STOP and
-the call in flight. `swarm.py tick` calls `sweep` inside the orchestrator's session; nothing runs between sessions. Spend is
+`docs/swarm.md` is the contract: § The swarm tick step 6, § Authority matrix (a cap is a signal, a stop is a setting; only
+the owner raises a cap) and § STOP and the call in flight. `swarm.py tick` calls `sweep` inside the orchestrator's session; nothing runs between sessions. Spend is
 counted at each return and each tick, so a cap can be overshot by one step. `swarm.py` holds the one dollar flag
 (`budget_state`): this script writes the `spent` fields it reads, and adds the breaches a dollar figure cannot show.
 
 Every subcommand takes the epic key first:
-  sweep    read every worker and the orchestrator, write `spent`, report the breaches. With `swarm.budget.hard_stop` on, a
+  sweep    read every worker and the orchestrator, write `spent`, print one `signal` line per breach. With `swarm.budget.hard_stop` on, a
            breach writes `STOP-<key>` through `lease.py stop`, prints what that says, and prints one line per running subagent:
            `task-stop <ticket> task=<agent id>` for the orchestrator's `TaskStop`, or `task-stop-unknown <ticket>` when its ref
            gives no id and that worker was not reached. It never touches a pid. --session-id names the orchestrator's session;
@@ -1721,12 +1768,19 @@ Every subcommand takes the epic key first:
 use. Each resolves assignment, then config, then default (the dollar cap has the ledger's `swarm.py budget` value between
 them): `swarm.budget.worker_usd` none, `swarm.budget.worker_forks` 4, `swarm.budget.worker_minutes` none,
 `swarm.budget.split_turns` 10. `swarm.budget.epic_usd` (none) is the epic's and `swarm.budget.hard_stop` (false) arms the
-stop. A key set to null is no cap, whichever key it is. A headless worker takes `spend_usd` as `--max-budget-usd`.
+stop. Two volume thresholds, config only, apply to a worker's run and to the orchestrator's session alike:
+`swarm.budget.tokens` 4000000 (uncached input, cache writes and output) and `swarm.budget.cache_read` 50000000 (cache-read
+tokens). A key set to null is no cap, whichever key it is. A headless worker takes `spend_usd` as `--max-budget-usd`.
 
-**A breach.** `spend` at or past the cap, `forks` or `minutes` past it, and `split`: the stats line's split hint on for
-`split_turns` consecutive turns, for a worker or for the orchestrator. Forks, minutes and split count only a worker that
-is running. The worker finishes the step, pushes, sends `BLOCKED <ticket> budget orchestrator` and starts nothing new
-(`docs/delegation.md` § The worker brief). Only the owner raises a cap.
+**A breach is a signal.** `spend` at or past the cap, `forks` or `minutes` past it, `tokens` or `cache_read` at or past
+it, and `split`: the stats line's split hint on for `split_turns` consecutive turns, for a worker or for the orchestrator.
+Forks, minutes, split and the volumes count only a worker that is running. Each breach is one line,
+`signal <ticket|orchestrator|epic> kind=… value=… cap=… action=replace-worker|hand-off|owner|stopped` (`stopped`: a worker's while the armed STOP stands; the epic's, `owner`, adds `per_child=` and
+`top=`, what drove it), in the sweep, the tick and the digest; it closes no pool. The worker finishes the step, pushes,
+sends `BLOCKED <ticket> budget orchestrator` and starts nothing new (`docs/delegation.md` § The worker brief); a re-brief
+of a run past any of its caps is refused (`swarm.py assign --rebrief` reads `rebrief_breaches`), so the orchestrator
+replaces the worker. Only with
+`swarm.budget.hard_stop` armed does a breach stop: the STOP below, and the tick's `no_assign`. Only the owner raises a cap.
 
 **A reading.** One record per transcript under the row's `spend`, keyed by the worker's `ref` (a session id, a subagent's
 agent id or a transcript's absolute path): `usage` is `session_stats.py`'s TOTAL, plus for a subagent the forks its own
@@ -1744,8 +1798,8 @@ second row naming the ref takes the meter at its first sweep; the row before it 
 **An orchestrator.** A session is recorded on the epic only when `--session-id` names it or its registry row says
 `role: orchestrator` on this epic, so one tick from another session cannot put that session's total on the figure.
 
-**Failing closed.** A cap that does not parse, a stop not written and an epic cap with no orchestrator reading this sweep refuse
-the next spawn (`refuse`). A `hard_stop` that is neither true, false nor null reads as true. A worker's transcript that cannot
+**Failing closed.** A cap that does not parse, a stop not written and, with the stop armed, an epic cap with no
+orchestrator reading this sweep refuse the next spawn (`refuse`). A `hard_stop` that is neither true, false nor null reads as true. A worker's transcript that cannot
 be read is a reported line (`spend-unread`) and closes nothing: that worker keeps its last figure until a reading or
 `swarm.py progress --spent` gives another.
 

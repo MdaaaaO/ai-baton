@@ -78,7 +78,7 @@ SUBMIT="$(dirname "$0")/submit-review.sh"; APPEND="$(dirname "$0")/ledger-append
 BUNDLE_DIRS="head base diffs repo-rules"
 BUNDLE_FILES=".bundle-owner manifest.json manifest.json.tmp bundle.json bundle.json.tmp pr.json files.json files.json.tmp diff.patch
   checks.json status.json threads.json threads.raw reviews.json review_comments.json issue_comments.json errors.txt skipped.tsv
-  kb-traps.md triage.json sheet.json traps.json ff.json impact.json trivial.json request.draft.json request.json request.json.tmp
+  kb-traps.md triage.json sheet.json traps.json ff.json impact.json trivial.json auto.json request.draft.json request.json request.json.tmp
   walk.json kb.json replies.draft.json replies.json sa.md post.log voice.md delta.patch prior.json delta.json delta-gate.json"
 say(){ printf '%s\n' "$*"; }
 leave(){ # leave CODE: exit with a code of the table above; any other code (what submit-review.sh's table lacks) is 15
@@ -254,8 +254,8 @@ print(json.dumps({"edits": edits, "unmarked": unmarked}))
   else unmarked=$(jq '[.[]? | select(.result == "hit")] | length' "$ctx/traps.json" 2>/dev/null) || unmarked=0; fi
   # the review's own record goes to the ledger, never into the KB file (#788): one `kb_flush` row with the two counts. A traps.json
   # that cannot be read leaves traps_hit out (unknown), never 0. The row is written only after this run's posted or shadow row on
-  # the same head: submit-review.sh's ledger_clean_pending reads "the last row on this head", so a new path that flushes without
-  # posting first must keep kb_flush rows out of that read (select(.status != "kb_flush")) before it lands
+  # the same head; submit-review.sh's ledger_clean_pending asks whether the head has a clean_pending row at all, so no row
+  # that follows it (kb_flush, surfaced, announced, any kind) hides it and a second one is never appended
   hits=$(jq -e '[.[]? | select(.result == "hit")] | length' "$ctx/traps.json" 2>/dev/null) || hits=""
   author=$(jq -r '.pr_meta.author // "?"' "$ctx/manifest.json")
   row=$(jq -nc --arg r "$repo" --argjson p "$pr" --arg h "$head" --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg ev "$ev" --argjson n "$n" --arg hits "$hits" --argjson kb "$kb_added" \

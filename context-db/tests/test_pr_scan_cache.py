@@ -21,6 +21,7 @@ from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
 PR_SCAN = KIT / "skills" / "pr-scan" / "pr-scan.sh"
+LEDGER_APPEND = KIT / "skills" / "pr-review" / "scripts" / "ledger-append.sh"
 TRIVIAL = KIT / "skills" / "pr-review" / "scripts" / "trivial-check.py"
 OWNER = "acme"
 REPO = "acme/widgets"
@@ -269,6 +270,37 @@ class EnrichmentCache(unittest.TestCase):
                 self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
                 self.assertGreaterEqual(len(self.api_calls()), 3, self.api_calls())
 
+    def _append_self_reviewed(self):
+        row = json.dumps({"status": "self_reviewed", "repo": REPO, "pr": PR_NUM, "head": HEAD,
+                          "ts": "2026-01-03T00:00:00Z", "fixed": 2, "skipped": 1})
+        ap = subprocess.run(["bash", str(LEDGER_APPEND), str(self.state_dir / "ledger.jsonl")],
+                            input=row + "\n", capture_output=True, text=True, timeout=60)
+        self.assertEqual(ap.returncode, 0, ap.stderr)
+
+    def test_a_self_reviewed_row_leaves_another_authors_pr_unaffected(self):
+        # regression guard (#870): passes on origin/main too; the row is no decision on the head
+        self._append_self_reviewed()
+        r = self.run_scan()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.row()["pr"], PR_NUM)
+
+    def test_an_own_pr_with_a_self_reviewed_row_stays_out_of_the_queue(self):
+        self._append_self_reviewed()
+        own = json.dumps([{"number": PR_NUM, "updatedAt": T1, "isDraft": False,
+                           "author": {"login": ME}, "headRefOid": HEAD}])
+        r = self.run_scan(STUB_SWEEP_JSON=own)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        queue = json.loads((self.scanout / "latest" / "queue.json").read_text())
+        self.assertEqual([x for x in queue if x["pr"] == PR_NUM], [], queue)
+
+    def test_ledger_append_takes_the_self_reviewed_shape_and_refuses_a_row_without_a_head(self):
+        self._append_self_reviewed()
+        got = json.loads((self.state_dir / "ledger.jsonl").read_text().splitlines()[-1])
+        self.assertEqual((got["status"], got["fixed"], got["skipped"]), ("self_reviewed", 2, 1))
+        bad = subprocess.run(["bash", str(LEDGER_APPEND), str(self.state_dir / "ledger.jsonl")],
+                             input='{"status":"self_reviewed","repo":"a/b","pr":1}\n', capture_output=True, text=True, timeout=60)
+        self.assertEqual(bad.returncode, 1, bad.stderr)
+
     def test_a_row_we_reviewed_or_with_our_open_thread_rereads_its_threads(self):
         reviewed = [{"user": {"login": ME}, "state": "COMMENTED", "body": "", "commit_id": HEAD, "id": 1}]
         self.assertEqual(self.run_scan(T1, False, STUB_REVIEWS_JSON=json.dumps(reviewed),
@@ -468,6 +500,32 @@ class EnrichmentCache(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertEqual(self.api_calls(), [f"api repos/{REPO}/pulls/{PR_NUM}"] * 2, self.api_calls())
 
+    def test_an_entry_whose_pull_is_not_the_rows_pull_cannot_hide_the_row(self):
+        # DW-2: fails on origin/main, where a full hit trusts the cached pull whatever it says (state, draft, author)
+        self.assertEqual(self.run_scan(T1).returncode, 0)
+        good = json.loads(self.cache_path().read_text())
+        k = f"{REPO}#{PR_NUM}"
+        other = f"https://example.test/{REPO}/pull/{PR_NUM + 1}"
+        bad = {
+            "another pull, closed": lambda e: e["pr"].update(html_url=other, state="closed"),
+            "another pull, a draft": lambda e: e["pr"].update(html_url=other, draft=True),
+            "another pull, our own": lambda e: e["pr"].update(html_url=other, user={"login": ME}),
+            "no url": lambda e: e["pr"].pop("html_url"),
+            "a url that is no string": lambda e: e["pr"].update(html_url=7),
+            "a pull of another updated_at": lambda e: e["pr"].update(updated_at=T2, state="closed"),
+            "a null pull": lambda e: e.update(pr=None),
+        }
+        for name, spoil in bad.items():
+            with self.subTest(name):
+                cache = json.loads(json.dumps(good))
+                spoil(cache["entries"][k])
+                self.cache_path().write_text(json.dumps(cache))
+                r = self.run_scan()
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(f"api repos/{REPO}/pulls/{PR_NUM}", self.api_calls())   # read afresh
+                self.assertEqual(self.row()["pr"], PR_NUM)
+                self.assertIn(" cache_hits=0 ", self.summary())
+
     def test_an_entry_claiming_eligible_never_lets_a_bot_row_through(self):
         self.set_bots(); self.set_auto("shadow", [BOT])
         self.assertEqual(self.run_scan(T1, True, **self.bot_env()).returncode, 0)
@@ -535,6 +593,24 @@ class TrivialCheckRefusesEarly(unittest.TestCase):
                 for read in ("/files", "/reviews", "graphql", "/check-runs", "/status"):
                     self.assertIn(read, calls)
                 self.assertTrue(out["eligible"], out)
+
+
+class SelfModeSkillText(unittest.TestCase):
+    def test_the_self_contract_states_the_no_post_rule_and_the_ledger_row(self):
+        skill = (KIT / "skills" / "pr-review" / "SKILL.md").read_text()
+        self.assertIn("[--self]", skill.split("---", 2)[1])
+        self.assertIn("`--self` (`reference/self.md`)", skill)
+        ref = (KIT / "skills" / "pr-review" / "reference" / "self.md").read_text()
+        for needle in ("never calls `submit-review.sh` or `reply-threads.sh`", "posts nothing", "no commit, no push",
+                       '"status":"self_reviewed"', "scripts/ledger-append.sh", "refuses", "differs from the reviewed head",
+                       "takes no `:review` claim and releases none", "releases it at the end of the run", "as in `SKILL.md`", "written by hand"):
+            self.assertIn(needle, ref)
+
+    def test_the_other_paths_of_the_skill_are_still_there(self):
+        skill = (KIT / "skills" / "pr-review" / "SKILL.md").read_text()
+        for h in ("## Auto-approve path for trivial PRs", "## Unattended auto-COMMENT path for direct review requests",
+                  "## Not in scope"):
+            self.assertIn(h, skill)
 
 
 if __name__ == "__main__":

@@ -67,6 +67,13 @@ printf '%s\\n' "$*" >> "$STUB_CTX_LOG"
 """
 
 
+# A no-op `sleep` first on the test's PATH keeps every call and its retry or poll, without the wait (the pattern of
+# test_pr_review_voice.py); the shim run that justified it is in the PR body.
+def no_wait(bin_dir: Path) -> None:
+    (bin_dir / "sleep").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "sleep").chmod(0o755)
+
+
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash") and shutil.which("flock"), "jq, bash, flock needed")
 class PostBase(unittest.TestCase):
     def setUp(self):
@@ -78,6 +85,7 @@ class PostBase(unittest.TestCase):
             f = self.tmp / "bin" / name
             f.write_text(text)
             f.chmod(0o755)
+        no_wait(self.tmp / "bin")
         self.root = self.tmp / "ws" / ".context"
         (self.root / "reference" / "env").mkdir(parents=True)
         (self.root / "reference" / "env" / "config.json").write_text(json.dumps({"github": {"review_bot": "", "sandbox_token_prefix": ""}}))

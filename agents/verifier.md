@@ -2,8 +2,8 @@
 name: verifier
 description: "Independent check of swarm work: a ticket's READY head (phase=read), its merged commit (phase=merged, alone calling swarm.py pass), an epic's agent gates (phase=gates). Use when swarm-run hands over a head, a merged PR or gates due. Not a PR review; never for the change's author."
 metadata:
-  version: "7"
-  updated: "2026-12-03"
+  version: "8"
+  updated: "2026-12-05"
   reviewed: "2026-12-03"
 model: opus
 effort: medium
@@ -130,7 +130,7 @@ FAIL <ticket> <head> phase=<read|merged|gates> <ids> · <why>
 `phase=merged`, the default-branch commit at `phase=gates`. `<ids>` is `DW-<n>[, …]` or, at `phase=gates`, `VG-<n>[, …]`, or
 `-` where a failure is no one id's (a moved head, an unmerged PR, a missing input). A `PASS` lists every id it covers. A `FAIL`
 lists every id that failed, and at `phase=gates` its tail also names the gates you signed. The line moves no row by itself and
-is not a grammar line, so it carries no `v=`, `id=` or `from=`. What the orchestrator does with it is `docs/swarm.md` § Lifecycle.
+is not a grammar line, so it carries no `v=`, `id=` or `from=`. The orchestrator parses it with `swarm_msg.py parse-verdict` (exit 3 for empty, 4 for a second non-empty line, 5 for a line off this grammar, 6 for the `NEEDS` return). What the orchestrator does with it is `docs/swarm.md` § Lifecycle.
 A missing env fact ends the run: return exactly `NEEDS <system>.<kind> <name>` in its place (§ 1 covers the CI command); never search or infer.
 
 ## Never
