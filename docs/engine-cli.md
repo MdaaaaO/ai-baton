@@ -285,7 +285,8 @@ options:
   -h, --help       show this help message and exit
   --base BASE      the base ref (default origin/main)
   --head HEAD
-  --skip-bump      accepted, a no-op since #906 (ci.yml still passes it)
+  --skip-bump      accepted, a no-op since #906 (kept so an older caller never
+                   breaks)
   --json           print the findings as a JSON list
   --repo REPO      the repository (default: the working directory's git top
                    level)

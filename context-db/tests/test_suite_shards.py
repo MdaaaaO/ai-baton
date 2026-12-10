@@ -94,7 +94,8 @@ class Shards(unittest.TestCase):
         self.assertEqual(sorted(got), ["test_portable_lib", "test_python_floor"])
 
     def make_n(self, level, shard="TEST_SHARD=1/3", env_shard=None, **extra):
-        env = {k: v for k, v in os.environ.items() if k not in ("MAKELEVEL", "MAKEFLAGS", "MFLAGS", "TEST_SHARD")}
+        # an outer `make test T=…` exports its command-line variables: none may reach the nested make
+        env = {k: v for k, v in os.environ.items() if k not in ("MAKELEVEL", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "TEST_SHARD", "T")}
         if level:
             env["MAKELEVEL"] = str(level)
         if env_shard:
