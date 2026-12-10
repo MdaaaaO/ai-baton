@@ -395,14 +395,29 @@ class Assign(CliCase):
         self.ok("add", EPIC, "8", "--incident")
         self.refused("assign", EPIC, "8", "--kind", "subagent", "--name", "lane-8")
 
-    def test_refused_at_the_epic_budget_and_at_the_workers_cap(self):
+    def test_the_epic_cap_refuses_only_under_the_hard_stop(self):
+        """DW-4: with `swarm.budget.hard_stop` true the epic cap refuses `assign`, as before; off, it is a signal."""
         self.plan("7", "8", epic_usd=10)
+        self.ok("budget", EPIC, "--spent", "10", "--decision", "the reader's total")
+        self.store_config(budget={"hard_stop": True})
+        self.assertIn("epic budget", self.refused("assign", EPIC, "7", "--kind", "subagent", "--name", "lane-7"))
+        (self.root / "reference" / "env" / "config.json").write_text(
+            json.dumps({"environment": "ci", "swarm": {"budget": {"hard_stop": False}}}), encoding="utf-8")
+        self.assign("7", "lane-7", "feat/7-x")
+        self.assertEqual(self.row()["status"], "assigned")
+
+    def test_a_run_at_its_cap_is_replaced_not_resumed(self):
+        """DW-6: the same worker past its cap is refused, with the line that says to replace it; a fresh one is taken."""
+        self.plan("7", "8")
         self.ok("add", EPIC, "8", "--update", "--cap-usd", "2")
         self.ok("approve", EPIC, "--decision", "go")
+        self.assign("8", "lane-8", "feat/8-x")
         self.ok("progress", EPIC, "8", "--spent", "2")
-        self.assertIn("worker budget", self.refused("assign", EPIC, "8", "--kind", "subagent", "--name", "lane-8"))
-        self.ok("budget", EPIC, "--spent", "10", "--decision", "the reader's total")
-        self.assertIn("epic budget", self.refused("assign", EPIC, "7", "--kind", "subagent", "--name", "lane-7"))
+        err = self.refused("assign", EPIC, "8", "--kind", "subagent", "--name", "lane-8")
+        self.assertIn("worker budget at its cap (2.00 of 2.00): replace the worker", err)
+        self.assign("8", "lane-8b", "feat/8-x")  # the ledger first; the spawn's ref comes after, with `progress --ref`
+        r = self.row("8")
+        self.assertEqual((r["worker"]["name"], r["run_base"], swarm.run_spent(r)), ("lane-8b", 2.0, 0.0))
 
     def test_refused_under_a_stop_and_a_hold(self):
         self.plan("7", "8")
@@ -647,6 +662,44 @@ class Pass(CliCase):
         self.assertIn("no change", self.ok("pass", EPIC, "7", "DW-1", "--evidence", "seen", "--by", "verifier"))
         self.assertEqual(self.ledger_file().read_bytes(), before)
 
+    def to_verified(self) -> None:
+        self.to_merged()
+        self.ok("pass", EPIC, "7", "DW-1", "--evidence", "one", "--by", "verifier")
+        self.ok("pass", EPIC, "7", "DW-2", "--evidence", "two", "--by", "verifier")
+        self.assertEqual(self.row()["status"], "verified")
+
+    def test_dw1_a_late_id_on_a_verified_row_takes_its_pass(self):
+        self.to_verified()
+        self.ok("add", EPIC, "7", "--update", "--dw", "DW-3")
+        self.assertEqual(self.row()["status"], "verified")
+        out = self.ok("pass", EPIC, "7", "DW-3", "--evidence", "late", "--by", "verifier")
+        self.assertIn("passed late", out)
+        r = self.row()
+        self.assertEqual((r["status"], sorted(r["passes"])), ("verified", ["DW-1", "DW-2", "DW-3"]))
+
+    def test_dw2_done_is_refused_while_an_id_has_no_pass(self):
+        self.to_verified()
+        self.ok("add", EPIC, "7", "--update", "--dw", "DW-3")
+        msg = self.refused("status", EPIC, "7", "done")
+        self.assertIn("DW-3", msg)
+        self.assertEqual(self.row()["status"], "verified")
+        self.ok("pass", EPIC, "7", "DW-3", "--evidence", "late", "--by", "verifier")
+        self.ok("status", EPIC, "7", "done")
+        self.assertEqual(self.row()["status"], "done")
+
+    def test_dw5_a_done_row_takes_a_late_pass_and_repeats_no_action(self):
+        self.to_verified()
+        self.ok("status", EPIC, "7", "done")
+        self.ok("add", EPIC, "7", "--update", "--dw", "DW-3")
+        self.assertEqual(self.row()["status"], "done")
+        log_before = len(self.ledger()["log"])
+        self.ok("pass", EPIC, "7", "DW-3", "--evidence", "late", "--by", "verifier")
+        r = self.row()
+        self.assertEqual((r["status"], sorted(r["passes"])), ("done", ["DW-1", "DW-2", "DW-3"]))
+        new = self.ledger()["log"][log_before:]
+        self.assertEqual([(e["act"], e.get("note")) for e in new], [("pass", "DW-3")])
+        self.assertIn("no change", self.ok("pass", EPIC, "7", "DW-3", "--evidence", "late", "--by", "verifier"))
+
 
 class TickDigest(CliCase):
     """#743 DW-1: the tick reports whether a digest is due, in its table and in `--json`."""
@@ -808,18 +861,19 @@ class Tick(CliCase):
         self.ok("budget", EPIC, "--spent", "10", "--decision", "the reader's total")
         t = self.tick()
         self.assertEqual(t["budget"]["state"], "over")
-        self.assertTrue(any("epic budget" in r for r in t["no_assign"]))
+        self.assertEqual([(x["scope"], x["action"]) for x in t["signals"]], [("epic", "owner"), ("worker", "replace-worker")])
+        self.assertFalse(any("epic budget" in r for r in t["no_assign"]))
+        self.store_config(budget={"hard_stop": True})
+        self.assertTrue(any("epic budget" in r for r in self.tick()["no_assign"]))
 
     def test_budget_defaults_to_no_cap_and_reads_the_store(self):
         self.plan("7")
         self.assertEqual(self.tick()["budget"]["state"], "no-cap")
         self.store_config(budget={"epic_usd": 5, "worker_usd": 1})
+        self.assign()
         self.ok("progress", EPIC, "7", "--spent", "1")
-        self.assign_refused_for_budget()
+        self.assertIn("worker budget", self.refused("assign", EPIC, "7", "--rebrief"))
         self.assertEqual(self.tick()["budget"]["epic_usd"], 5)
-
-    def assign_refused_for_budget(self) -> None:
-        self.assertIn("worker budget", self.refused("assign", EPIC, "7", "--kind", "subagent", "--name", "lane-7"))
 
     def test_assignable_stops_at_the_worker_cap(self):
         self.plan("1", "2", "3", "4", "5")
@@ -872,6 +926,8 @@ class Tick(CliCase):
         self.assertEqual((t["assignable"], t["stops"]), ([], [EPIC]))
         stop.unlink()
         self.ok("budget", EPIC, "--epic-usd", "1", "--spent", "1", "--decision", "a line")
+        self.assertEqual(self.tick()["assignable"], ["7"], "off, the epic cap is a signal")
+        self.store_config(budget={"hard_stop": True})
         self.assertEqual(self.tick()["assignable"], [])
 
     def test_an_incident_lane_goes_first_and_past_the_plan_but_not_past_a_cap(self):
@@ -881,6 +937,7 @@ class Tick(CliCase):
         self.ok("approve", EPIC, "--decision", "go")
         self.assertEqual(self.tick()["assignable"], ["8", "7"])
         self.ok("budget", EPIC, "--epic-usd", "1", "--spent", "1", "--decision", "a line")
+        self.store_config(budget={"hard_stop": True})
         self.assertEqual(self.tick()["assignable"], [])
 
     def test_lists_ready_with_no_pr_and_a_head_past_its_ready(self):
@@ -971,6 +1028,43 @@ class Render(CliCase):
         self.ok("render", EPIC)
         self.assertEqual(self.prs_file().read_text(encoding="utf-8"), "repo\tpr\thead7\tstate\tticket\n")
 
+    def test_a_render_keeps_every_review_claim_row(self):
+        self.plan("7")
+        self.to_pr("7", SHA_A)
+        self.prs_file().parent.mkdir(parents=True)
+        self.prs_file().write_text("repo\tpr\thead7\tstate\tticket\trole\nacme/widgets\t12\t\tclaimed\t\treview\n"
+                                   "acme/gadgets\t3\t\tclaimed\t\twatch\nacme/old\t9\t\tclaimed\t\tauthor\n"
+                                   "owner/repo\t107\t\tclaimed\t\treview\n", encoding="utf-8")
+        self.ok("render", EPIC)
+        self.assertEqual(self.prs_file().read_text(encoding="utf-8").splitlines(), [
+            "repo\tpr\thead7\tstate\tticket\trole",
+            f"owner/repo\t107\t{SHA_A[:7]}\tpr\t7\t",
+            "acme/widgets\t12\t\tclaimed\t\treview",
+            "acme/gadgets\t3\t\tclaimed\t\twatch",
+            "acme/old\t9\t\tclaimed\t\tauthor",   # every role is kept; the claim on the ledger's own PR (107) is dropped
+        ])
+        self.ok("render", EPIC)  # a second render changes nothing
+        self.assertEqual(len(self.prs_file().read_text(encoding="utf-8").splitlines()), 5)
+
+    def test_a_bare_ledger_repo_matches_the_github_org_only(self):
+        """DW-8: `x#5` on the ledger is `<github.org>/x`: another owner's `x#5` claim stays, the org's own goes."""
+        env_dir = self.root / "reference" / "env"
+        env_dir.mkdir(parents=True)
+        (env_dir / "config.json").write_text(json.dumps({"environment": "ci", "github": {"org": "acme"}}), encoding="utf-8")
+        self.ok("init", EPIC, "--repo", "x", "--session", "orch-1")
+        self.ok("add", EPIC, "7")
+        self.ok("approve", EPIC, "--decision", "go on the plan")
+        self.to_pr("7", SHA_A)
+        self.prs_file().parent.mkdir(parents=True, exist_ok=True)
+        self.prs_file().write_text("repo\tpr\thead7\tstate\tticket\trole\nother-owner/x\t107\t\tclaimed\t\treview\n"
+                                   "ACME/X\t107\t\tclaimed\t\twatch\n", encoding="utf-8")
+        self.ok("render", EPIC)
+        self.assertEqual(self.prs_file().read_text(encoding="utf-8").splitlines(), [
+            "repo\tpr\thead7\tstate\tticket\trole",
+            f"x\t107\t{SHA_A[:7]}\tpr\t7\t",
+            "other-owner/x\t107\t\tclaimed\t\treview",
+        ])
+
     def test_a_named_session_is_kept_on_the_ledger(self):
         self.plan("7")
         self.ok("render", EPIC, "--session", "orch-2")
@@ -998,6 +1092,7 @@ class Render(CliCase):
         self.assertIn("| 0/1 |", row)
         self.assertIn("| #3 |", row)
         written = sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*") if p.is_file() and "state" not in p.parts)
+        written = [w for w in written if not w.endswith(".lock")]  # the lock file `write_claims` shares
         self.assertEqual(written, [os.path.join("sessions", "orch-1", "prs.tsv")])
 
     def test_a_cell_cannot_break_the_table(self):
@@ -1039,10 +1134,14 @@ class Apply(CliCase):
         self.apply("BLOCKED", line_id="m02")
         self.assertEqual(self.row()["status"], "claimed")
 
-    def test_a_used_id_on_another_line_is_flagged_and_moves_nothing(self):
+    def test_a_used_id_on_another_line_is_refused_naming_both_and_moves_nothing(self):
         self.apply("CLAIMED", line_id="m01")
-        self.assertIn("read differently", self.apply("BLOCKED", line_id="m01"))
+        err = self.refused("apply", EPIC, status_line("BLOCKED", line_id="m01"))
+        self.assertIn("already applied to another line", err)
+        self.assertIn("CLAIMED 7", err)
+        self.assertIn("BLOCKED 7", err)
         self.assertEqual(self.row()["status"], "claimed")
+        self.assertIn("no change", self.apply("CLAIMED", line_id="m01"), "the same line again is a resend")
 
     def test_ready_records_the_head_and_moves_no_row(self):
         self.apply("CLAIMED", line_id="m01")
@@ -1476,6 +1575,160 @@ class CapRaise(CliCase):
         self.assertFalse(self.ledger()["plan_approved"], "a raise through `add` still goes back to the owner")
 
 
+class CapIsASignal(CliCase):
+    """#832: a reached cap is a signal with a recommended action; a stop is `swarm.budget.hard_stop`, off by default."""
+
+    def test_a_reached_epic_and_worker_cap_is_one_signal_line_each_and_assignable_stays_open(self):
+        """DW-3, through the tick's printed form."""
+        self.plan("7", "8", epic_usd=10, worker_usd=2)
+        self.assign()
+        self.ok("progress", EPIC, "7", "--spent", "3")
+        self.ok("budget", EPIC, "--spent", "10", "--decision", "the reader's total")
+        out = self.ok("tick", EPIC)
+        self.assertEqual(re.findall(r"(?m)^signal .*$", out),
+                         ["signal epic kind=spend value=10.00 cap=10.00 action=owner per_child=3.00 top=7",
+                          "signal 7 kind=spend value=3.00 cap=2.00 action=replace-worker"])
+        self.assertRegex(out, r"(?m)^assignable 8$")
+        self.assertNotIn("no-assign", out)
+
+    def test_with_the_hard_stop_the_epic_cap_empties_assignable(self):
+        """DW-4."""
+        self.store_config(budget={"hard_stop": True})
+        self.plan("7", "8", epic_usd=10)
+        self.ok("budget", EPIC, "--spent", "10", "--decision", "the reader's total")
+        t = self.tick()
+        self.assertEqual(t["assignable"], [])
+        self.assertTrue(any(r.startswith("epic budget at its cap") for r in t["no_assign"]), t["no_assign"])
+
+    def test_a_rebrief_past_the_cap_is_refused_and_says_to_replace_the_worker(self):
+        """DW-6: the re-brief reads the row's spend first. A raise on the owner's line, or a fresh worker, goes on."""
+        self.plan("7")
+        self.to_pr()
+        self.ok("assign", EPIC, "7", "--rebrief", "--cap-usd", "2")
+        self.ok("progress", EPIC, "7", "--spent", "2.5")
+        before = self.ledger()["tickets"]["7"]["rebriefs"]
+        err = self.refused("assign", EPIC, "7", "--rebrief")
+        self.assertIn("7: re-brief refused: the run is past worker budget at its cap (2.50 of 2.00): replace the worker", err)
+        self.assertEqual(self.row()["rebriefs"], before)
+        self.ok("assign", EPIC, "7", "--rebrief", "--cap-usd", "5", "--decision", "the owner raised it")
+        self.ok("progress", EPIC, "7", "--spent", "5")
+        self.refused("assign", EPIC, "7", "--rebrief")
+        self.refused("assign", EPIC, "7", "--kind", "subagent", "--name", "lane-7b")  # `assign` does not move a row at `pr`
+        self.ok("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b")
+        r = self.row()
+        self.assertEqual((r["status"], r["worker"]["name"], r["worker"]["branch"], r["pr"]), ("pr", "lane-7b", "feat/7-x", 107))
+        self.assertEqual(self.tick()["signals"], [])
+        self.ok("assign", EPIC, "7", "--rebrief")
+
+    def past_cap_at_pr(self) -> None:
+        """Row 7 at `pr`, worker lane-7 on transcript spawn-7, its run past a 2.00 cap."""
+        self.plan("7")
+        self.to_pr()
+        self.ok("progress", EPIC, "7", "--ref", "spawn-7")
+        self.ok("assign", EPIC, "7", "--rebrief", "--cap-usd", "2")
+        self.ok("progress", EPIC, "7", "--spent", "2.5")
+
+    def test_a_name_switch_does_not_resume_a_run_past_its_cap(self):
+        """Re-brief 1, WARN 1, route one: once replaced, the old name never re-briefs the row again, past cap or not."""
+        self.past_cap_at_pr()
+        self.ok("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b", "--ref", "spawn-7b")
+        self.assertEqual(self.row()["retired"], [{"name": "lane-7", "ref": "spawn-7"}])
+        err = self.refused("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7", "--ref", "spawn-7c")
+        self.assertIn("lane-7 ran a run replaced past its cap", err)
+        self.assertEqual(self.row()["worker"]["name"], "lane-7b")
+
+    def test_a_fresh_name_on_the_old_ref_is_the_same_run_and_refused(self):
+        """Re-brief 1, WARN 1, route two: the replacement is a new spawn; the old transcript under a new name is refused,
+        on the assign line and on the `progress --ref` that records the spawn after it (re-brief 2: ledger first)."""
+        self.past_cap_at_pr()
+        err = self.refused("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b", "--ref", "spawn-7")
+        self.assertIn("--ref spawn-7 is the run being replaced", err)
+        self.assertEqual(self.row()["worker"]["name"], "lane-7")
+        self.ok("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b")
+        self.assertIn("ref spawn-7 is a run replaced past its cap",
+                      self.refused("progress", EPIC, "7", "--ref", "spawn-7"))
+        self.ok("progress", EPIC, "7", "--ref", "spawn-7b")
+        err = self.refused("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7c", "--ref", "spawn-7")
+        self.assertIn("ref spawn-7 is a run replaced past its cap", err)
+
+    def test_a_hard_stop_value_nobody_can_read_arms_it(self):
+        self.store_config(budget={"hard_stop": "yes"})
+        self.plan("7", epic_usd=1)
+        self.ok("budget", EPIC, "--spent", "1", "--decision", "the reader's total")
+        self.assertTrue(any(r.startswith("epic budget at its cap") for r in self.tick()["no_assign"]))
+
+
+class RenderAndClaims(CliCase):
+    """DW-7: a claim written while a render runs is in prs.tsv after both finish."""
+
+    def prs_file(self) -> Path:
+        return self.root / "sessions" / "orch-1" / "prs.tsv"
+
+    def test_a_claim_written_while_a_render_runs_is_not_lost(self):
+        """DW-7: render and `session.write_claims` share the lock on prs.tsv; the second waits for the first."""
+        import threading
+        import session
+        self.plan("7")
+        self.to_pr("7", SHA_A)
+        path = self.prs_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        real_tsv, in_render, claim_done = swarm.prs_tsv, threading.Event(), threading.Event()
+        order = []
+
+        def slow_tsv(led, existing=""):
+            in_render.set()  # the render has read the file: a claim lands now, between its read and its write
+            claim_done.wait(timeout=0.3)
+            order.append("render-writes")
+            return real_tsv(led, existing)
+
+        def claim():
+            in_render.wait(timeout=5)
+            with mock.patch.object(session, "SESS_DIR", str(self.root / "sessions")):
+                session.write_claims("orch-1", [("acme/widgets", 12, "review")])
+            order.append("claim-written")
+            claim_done.set()
+
+        t = threading.Thread(target=claim)
+        t.start()
+        with mock.patch.object(swarm, "prs_tsv", slow_tsv), mock.patch.dict(os.environ, {"CONTEXT_ROOT": str(self.root)}):
+            swarm.main(["render", EPIC])
+        t.join(timeout=10)
+        self.assertEqual(order, ["render-writes", "claim-written"])  # the claim waited for the render's lock
+        self.assertIn("acme/widgets\t12\t\tclaimed\t\treview", path.read_text(encoding="utf-8"))
+
+
+class SignalMatchesAssign(CliCase):
+    """A worker past its cap gets `stopped` exactly where a replacement is refused: STOP or HOLD on the epic, the ticket, the lane."""
+
+    def over(self):
+        self.plan("7", worker_usd=2)
+        self.assign()
+        self.ok("progress", EPIC, "7", "--spent", "3")
+
+    def action(self) -> str:
+        return next(x["action"] for x in self.tick()["signals"] if x.get("ticket") == "7")
+
+    def test_each_refusal_turns_replace_worker_into_stopped(self):
+        self.over()
+        self.assertEqual(self.action(), "replace-worker")
+        stop_dir = self.root / "state" / "swarm"
+        for scope in (EPIC, "7", "lane-7"):
+            (stop_dir / f"STOP-{scope}").write_text("{}", encoding="utf-8")
+            self.assertEqual(self.action(), "stopped", f"STOP on {scope}")
+            self.refused("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b")
+            (stop_dir / f"STOP-{scope}").unlink()
+            self.assertEqual(self.action(), "replace-worker")
+
+    def test_a_hold_on_the_epic_the_ticket_or_the_lane_does_the_same(self):
+        self.over()
+        for scope in (EPIC, "7", "lane-7"):
+            self.ok("hold", EPIC, scope, "--releaser", "lane-x", "--reason", "a shared resource")
+            self.assertEqual(self.action(), "stopped", f"HOLD on {scope}")
+            self.refused("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b")
+            self.ok("hold", EPIC, scope, "--release", "--by", "lane-x")
+            self.assertEqual(self.action(), "replace-worker")
+
+
 class LanesUnderStopOrHold(CliCase):
     """`assign` checks the lane named on the line, and the row's old worker too when it differs."""
 
@@ -1516,6 +1769,62 @@ class LanesUnderStopOrHold(CliCase):
         self.stop("lane-other")
         self.assign()
         self.assertEqual(self.row()["worker"]["name"], "lane-7")
+
+
+class ReplacementUnderHold(CliCase):
+    """DW-4: a replacement is a spawn; a HOLD on the epic refuses it as it refuses a plain `assign`."""
+
+    def test_a_rebrief_with_a_fresh_name_is_refused_like_a_plain_assign(self):
+        self.plan("7", "8")
+        self.assign()
+        self.ok("hold", EPIC, EPIC, "--releaser", "lane-x", "--reason", "a shared resource")
+        plain = self.refused("assign", EPIC, "8", "--kind", "subagent", "--name", "lane-8", "--branch", "feat/8-x")
+        swap = self.refused("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b")
+        self.assertIn(f"HOLD on {EPIC}", plain)
+        self.assertEqual(swap.replace("7: not assigned", "<t>: not assigned"), plain.replace("8: not assigned", "<t>: not assigned"))
+        self.assertEqual(self.row()["worker"]["name"], "lane-7")
+
+
+class RefIdentity(CliCase):
+    """DW-5: one transcript named by a relative and by an absolute path is one run."""
+
+    def test_the_same_transcript_two_ways_is_stored_once_and_found_again(self):
+        self.plan("7")
+        cwd = Path.cwd()
+        absolute = str((cwd / "transcripts" / "w.jsonl").resolve())
+        self.assign("7", "lane-7", "feat/7-x", "--ref", str(Path("transcripts") / "w.jsonl"))
+        self.assertEqual(self.row()["worker"]["ref"], absolute)
+        self.ok("progress", EPIC, "7", "--ref", absolute)
+        self.assertEqual(self.row()["worker"]["ref"], absolute)
+        self.assertEqual(swarm.canon_ref("agent-9"), "agent-9")  # a bare id is not a path
+
+    def test_a_retired_transcript_is_refused_under_either_name(self):
+        self.plan("7")
+        cwd = Path.cwd()
+        absolute = str((cwd / "transcripts" / "w.jsonl").resolve())
+        self.assign("7", "lane-7", "feat/7-x", "--ref", absolute, "--cap-usd", "1")
+        self.ok("progress", EPIC, "7", "--spent", "2")
+        self.ok("assign", EPIC, "7", "--rebrief", "--kind", "subagent", "--name", "lane-7b")
+        self.assertEqual(self.row()["retired"][0]["ref"], absolute)
+        err = self.refused("progress", EPIC, "7", "--ref", str(Path("transcripts") / "w.jsonl"))
+        self.assertIn("replaced past its cap", err)
+
+
+class ChangeMaxWorkers(CliCase):
+    """DW-2: `max_workers` on an existing ledger changes only with a decision line, and the tick reads it."""
+
+    def test_no_decision_no_change_and_the_tick_reads_the_new_value(self):
+        self.plan("7", max_workers=1)
+        self.assertEqual(self.tick()["max_workers"], 1)
+        self.refused("workers", EPIC, "--max", "3")
+        self.assertEqual(self.ledger()["max_workers"], 1)
+        self.ok("workers", EPIC, "--max", "3", "--decision", "owner: three at once")
+        self.assertEqual(self.tick()["max_workers"], 3)
+        self.assertEqual(self.ledger()["log"][-1]["note"], "owner: three at once")
+
+    def test_a_value_below_one_is_a_usage_error(self):
+        self.plan("7")
+        self.refused("workers", EPIC, "--max", "0", "--decision", "x", code=2)
 
 
 class OpenRebriefs(CliCase):
@@ -1878,7 +2187,8 @@ class Resume(CliCase):
         self.assertIn("same worktree", res["note"])
         self.assertIn("never a fresh assignment", res["note"])
         self.assertIn("saved transcript", res["note"])
-        self.assertIn("findings inline", res["note"])
+        self.assertIn("findings go in the worker's assignment file", res["note"])
+        self.assertNotIn("inline", res["note"], "#811: findings live in the assignment file, `note` holds one sentence")
         self.assertIn("rebrief=1", res["note"])
         self.assertNotIn("unsaved", res["note"])
         (self.tmp / "wt7" / "unsaved").write_text("work", encoding="utf-8")

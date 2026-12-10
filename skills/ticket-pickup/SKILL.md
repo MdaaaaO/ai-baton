@@ -2,8 +2,8 @@
 name: ticket-pickup
 description: "Verifies a ticket's Sizing line against the default branch, probes its Done-when ids and Sketch, decides main session vs sub-agent, sizes a missing line, claims the ticket. Use when picking up, starting or resuming a ticket. Not for creating (`ticket-open`) or updating (`ticket-update`)."
 metadata:
-  version: "14"
-  updated: "2026-12-02"
+  version: "15"
+  updated: "2026-12-06"
   reviewed: "2026-11-04"
   facts: "tracker.kind,tracker.mcp_tools.edit"
 user-invocable: true
@@ -17,8 +17,7 @@ re-derived from scratch at pickup. This skill is the other end: it reads that ca
 holds, and acts on it. Inline, not forked — it decides and launches, so its reasoning has to stay in the
 main session's turn.
 
-**Pick the adapter first:** the resolved-profile block already in your SessionStart context names `tracker: kind=…`; once a compaction drops that block, or it never printed, fall back to `python3 $BATON/context-db/bin/kit_profile.py get tracker.kind` (from the workspace root). Follow **exactly one** adapter below. Any other kind → say "no tracker adapter for
-kind X in this environment" and stop — never improvise.
+**Adapter:** read `tracker.kind` from the resolved-profile block in your context, or `python3 $BATON/context-db/bin/kit_profile.py get tracker.kind` (from the workspace root) once a compaction dropped it; the one-adapter rule is `ticket-open` § Pick the adapter. Follow exactly one adapter below; any other kind → say there is no tracker adapter for kind X here and stop, never improvise.
 
 ## 1. Read the ticket
 

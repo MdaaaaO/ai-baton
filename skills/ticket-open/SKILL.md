@@ -2,8 +2,8 @@
 name: ticket-open
 description: "Checklist for CREATING a ticket (Jira or GitHub issues): goal interview gate, placement, labels, epic/parent link, a lean opening block plus the required `## Done when` ids, cold-reader and length gates, the .context/ doc. Use when creating a ticket, right before/after posting it."
 metadata:
-  version: "25"
-  updated: "2026-12-02"
+  version: "26"
+  updated: "2026-12-06"
   reviewed: "2026-11-04"
   facts: "tracker.kind"
 user-invocable: true
@@ -15,6 +15,8 @@ Create a ticket with its fields already right and one lean opening block, so the
 every session can read intent at a glance. Mirrors `pr-open`. The shared mechanics live in the
 env config / `.context/reference/environment.md` — this skill *sequences* them, it does not
 restate them.
+
+## Pick the adapter
 
 **Pick the adapter first:** the resolved-profile block already in your SessionStart context names `tracker: kind=…`; once a compaction drops that block, or it never printed, fall back to `python3 $BATON/context-db/bin/kit_profile.py get tracker.kind` (from the workspace root). Follow **exactly one** adapter below. Any other kind → say "no tracker adapter for
 kind X in this environment" and stop — never improvise.
