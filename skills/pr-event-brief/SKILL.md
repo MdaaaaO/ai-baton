@@ -5,7 +5,7 @@ metadata:
   version: "21"
   updated: "2026-12-10"
   reviewed: "2026-12-10"
-  facts: "github.review_bot"
+  facts: "github.review_bot,github.review_bots"
 argument-hint: <owner/repo> <pr_number> "<event line>"
 arguments: [repo, pr, event]
 context: fork
@@ -34,11 +34,14 @@ re-request or merge anything — the main session does that.
 2. Bot verdict — resolve the login for `$repo` exactly like the watcher does (`PR_WATCH_BOT_LOGIN` if set, else
    `kit_profile.py review-bot $repo`: the repo's entry in `github.review_bots`, else `github.review_bot`), **checking
    its exit status apart from its value** (a failed `kit_profile.py review-bot` must never read the same as "no bot
-   configured"), then pick one of three cases:
-   - **No bot for this repo**: the resolved login is empty **and** `$event` is not a `BOT REVIEW …`
+   configured"), then pick one of four cases:
+   - **Resolve failed**: `kit_profile.py review-bot` exited non-zero (1: neither key is in the store; 2: a bad
+     entry) — it prints no login either, so this is never the next case. Write
+     `BOT: unverified (resolve failed: <first stderr line>)`, never `BOT: n/a`, and carry on with steps 3–6; never `RE-REQUEST-BOT`.
+   - **No bot for this repo**: the command exited 0, the resolved login is empty **and** `$event` is not a `BOT REVIEW …`
      line. Write `BOT: n/a` and skip straight to step 3 — a repo with no review bot (or a machine with none) is the
      default, not a missing fact, and `NEEDS github.review_bot` would be the wrong story here.
-   - **Fork resolution failure**: the resolved login is empty **and** `$event` IS a `BOT REVIEW …` line —
+   - **Fork resolution failure**: the command exited 0, the resolved login is empty **and** `$event` IS a `BOT REVIEW …` line —
      the event only exists because the watcher itself matched a bot login, so an empty value here means
      *this fork* could not resolve it (the env var was set in the watcher's shell only, or a failed
      `kit_profile.py review-bot` read as empty), never "no bot for this repo". Write
@@ -63,7 +66,7 @@ re-request or merge anything — the main session does that.
    thread to check if any are bot-authored: a thread is bot-authored when its `author.login` matches that
    login either exactly or after adding/stripping a trailing `[bot]` (REST logins for an App bot are
    usually `name[bot]`; GraphQL `login` usually drops the suffix — check both spellings), **or** its
-   `author.__typename` is `Bot`. When step 2 instead landed on "No bot for this repo" or "Fork resolution
+   `author.__typename` is `Bot`. When step 2 instead landed on "No bot for this repo", "Resolve failed" or "Fork resolution
    failure" (no login to compare against), this check simply does not apply — no thread counts as
    bot-authored, whatever its `__typename` says. `first:100` is one page (gh-cli's own pagination trap,
    here on a GraphQL cursor rather than a REST offset): if `pageInfo.hasNextPage` comes back true, the

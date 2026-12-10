@@ -60,6 +60,10 @@
 KIT="$(cd "$(dirname "$0")/../.." && pwd)"
 # shellcheck source=../_lib/portable.sh
 . "$KIT/skills/_lib/portable.sh"  # iso_to_epoch — GNU/Linux and macOS/BSD alike
+usage() { echo "usage: pr-watch.sh <owner/repo> <pr_number> <head_sha_prefix> [<pr_number> <head_sha_prefix> ...]" >&2; exit 2; }
+# Arguments first: the bot lookup below needs a valid <owner/repo>, and a bad call must say usage (exit 2), not a lookup error.
+case "${1:-}" in ?*/?*) ;; *) usage ;; esac
+[ $# -ge 3 ] && [ $(( ($# - 1) % 2 )) -eq 0 ] || usage
 # The review bot's login comes from the env config, resolved for THIS repo (kit_profile.py review-bot: github.review_bots, else github.review_bot); PR_WATCH_BOT_LOGIN overrides (skips the
 # lookup). `kit_profile.py get` exits 1 when the key is ABSENT (a real failure) and exits 0 printing an empty
 # line when the value is merely "" — capture the exit status separately: a failed lookup is an error (it would
@@ -100,7 +104,6 @@ else
   rm -f "$meerr"
 fi
 sync=${PR_WATCH_SYNC:-1}; sync_cool=${PR_WATCH_SYNC_COOLDOWN:-3600}; known_red=${PR_WATCH_KNOWN_RED:-}
-usage() { echo "usage: pr-watch.sh <owner/repo> <pr_number> <head_sha_prefix> [<pr_number> <head_sha_prefix> ...]" >&2; exit 2; }
 repo=$1; [ -z "$repo" ] && usage; shift
 [ $# -lt 2 ] && usage; [ $(( $# % 2 )) -ne 0 ] && usage
 base_dir="${TMPDIR:-/tmp}/pr-watch-$(printf %s "$repo" | tr / -)"

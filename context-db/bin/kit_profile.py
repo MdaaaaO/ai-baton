@@ -507,10 +507,15 @@ def review_facts(environ: dict | None = None) -> dict:
 def review_bot_for(repo: str) -> str | None:
     """The review bot's login for `repo` (`owner/name`): its entry in `github.review_bots` (a login, or "" = the bot is
     off there), else the machine-wide `github.review_bot`. `None` when the repo has no entry and `github.review_bot`
-    itself is absent from the store. The repo compares case-insensitively; a non-string entry raises ValueError."""
+    itself is absent from the store. The repo compares case-insensitively; a non-string entry or machine value, or two
+    keys that differ only by case, raise ValueError."""
     entries = get("github.review_bots")
     if isinstance(entries, dict):
         want = repo.strip().lower()
+        spelled = [str(k).strip().lower() for k in entries]
+        dup = sorted({k for k in spelled if spelled.count(k) > 1})
+        if dup:
+            raise ValueError(f"github.review_bots has keys that differ only by case ({', '.join(dup)}): keep one")
         for k, v in entries.items():
             if str(k).strip().lower() == want:
                 if not isinstance(v, str):
@@ -519,7 +524,9 @@ def review_bot_for(repo: str) -> str | None:
     elif entries is not None:
         raise ValueError(f"github.review_bots must be an object of <owner/repo> → login, not {type(entries).__name__}")
     machine = get("github.review_bot")
-    return None if machine is None else str(machine).strip()
+    if machine is not None and not isinstance(machine, str):
+        raise ValueError(f"github.review_bot must be a login string or \"\", not {type(machine).__name__}")
+    return None if machine is None else machine.strip()
 
 
 def review_facts_missing(facts: dict, need: list[str]) -> list[str]:

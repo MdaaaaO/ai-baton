@@ -17,7 +17,7 @@
   body: once the gates hold, merge it by hand with the footer lines only, never the whole body —
   `gh pr merge <n> --repo <o>/<r> --squash --subject '<title> (#<n>)' --body-file <footers>` — or the footer, and with
   it the release's bump level and notes, never reaches the default branch.
-- Re-request the bot with `DELETE` + `POST pulls/N/requested_reviewers` (the env config's `github.review_bot`). A run that finishes in ~20 s without posting = re-request again; `gh pr ready --undo && gh pr ready` is the fallback.
+- Re-request the bot with `DELETE` + `POST pulls/N/requested_reviewers` (the login `python3 $BATON/context-db/bin/kit_profile.py review-bot <o>/<r>` prints; it prints an empty line where the bot is off — then there is nothing to re-request). A run that finishes in ~20 s without posting = re-request again; `gh pr ready --undo && gh pr ready` is the fallback.
 - Before an automated merge, test the bot verdict **on its own** — `bot-verdict.sh` prints a plain `green`/`yellow`/`red`/`none`, so `case "$v" in green) …` never risks matching a combined string against the human `reviewDecision` `APPROVED`, the bug the old ad hoc regex had to guard against.
 - Do not watch PRs another session owns — one watcher per PR *across sessions*. Within your own session
   that is still one **process** for several PRs (the multi-PR form), not one Monitor each.

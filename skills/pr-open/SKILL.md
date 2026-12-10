@@ -5,7 +5,7 @@ metadata:
   version: "50"
   updated: "2026-12-10"
   reviewed: "2026-12-10"
-  facts: "slack.review-venue,slack.channel,slack.user,github.review_bot,github.owner_teams,tracker.kind,tracker.mcp_tools.edit,tracker.url_template"
+  facts: "slack.review-venue,slack.channel,slack.user,github.review_bot,github.review_bots,github.owner_teams,tracker.kind,tracker.mcp_tools.edit,tracker.url_template"
 ---
 
 # pr-open — what "the PR is open" means here
@@ -14,7 +14,7 @@ A PR is not open until all of this is done, in this order. The Slack review draf
 environment has Slack (`systems.slack`); everything else holds in every environment.
 
 **Read the config first** (from the workspace root; `K=python3 $BATON/context-db/bin/kit_profile.py`):
-`$K get tracker.kind`, `tracker.url_template`, `github.review_bot`, `github.owner_teams`,
+`$K get tracker.kind`, `tracker.url_template`, `github.review_bot` (the machine-wide default; step 2 asks `$K review-bot <o>/<r>` for the repo), `github.owner_teams`,
 `systems.signed_commits`, `labels.shared`, `labels.repos.<repo>` (may be absent), `systems.slack`,
 `slack.repo_channels.<owner/repo>`, `commits.default` / `commits.repos.<owner/repo>` (§ Commit style). Never hardcode any of these values.
 

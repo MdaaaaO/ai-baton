@@ -39,9 +39,9 @@
       "target": "config",
       "tool": "cli",
       "args": {
-        "cmd": "gh pr list -R {name} --state merged --limit 10 --json number,reviews --jq '.[] | \"#\\(.number) reviewers: \\([.reviews[].author.login] | unique | join(\" \"))\"'"
+        "cmd": "for n in $(gh api 'repos/{name}/pulls?state=closed&per_page=10' --jq '.[].number'); do echo \"#$n\"; gh api \"repos/{name}/pulls/$n/reviews?per_page=100\" --jq '.[] | select(.user.type == \"Bot\") | .user.login'; done"
       },
-      "verify": "name = <owner/repo>. A `[bot]` login that reviewed most of those PRs and a review workflow that is active (`gh workflow list -R <owner/repo> --all`: state `active`) → write that login; a review workflow `disabled_manually` or `disabled_inactivity`, or no `[bot]` reviewer on the recent PRs → the bot is off here: write \"\". Never write a login from one signal alone",
+      "verify": "name = <owner/repo>. The listing is REST: a bot reviewer is a login whose `user.type` is `Bot`, printed as the REST spelling (an App bot is `name[bot]`) — the spelling the pr-watch scripts compare against, so write it exactly as printed. The same `[bot]` login under most of those PRs and a review workflow that is active (`gh workflow list -R <owner/repo> --all`: state `active`) → write that login; a review workflow `disabled_manually` or `disabled_inactivity`, or no `Bot` reviewer on the recent PRs → the bot is off here: write \"\". A PR whose reviews could not be read is not evidence of no bot. Never write a login from one signal alone",
       "ttl_days": 0,
       "purpose": "the review bot of ONE repo (login, or \"\" = off there); a repo with no entry uses github.review_bot"
     },

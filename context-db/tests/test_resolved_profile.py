@@ -73,6 +73,17 @@ class ReviewBotPerRepo(unittest.TestCase):
     def test_the_repo_compares_case_insensitively(self):
         self.assertEqual(self.resolve("O/Off", {"review_bot": "m", "review_bots": {"o/off": ""}}).stdout, "\n")
 
+    def test_two_keys_that_differ_only_by_case_are_exit_two_not_a_silent_first_match(self):
+        r = self.resolve("o/x", {"review_bot": "m", "review_bots": {"o/x": "a", "O/X": ""}})
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("differ only by case", r.stderr)
+
+    def test_a_machine_wide_bot_that_is_not_a_string_is_exit_two_not_a_repr(self):
+        for bad in (["a-bot"], 5, {"x": 1}):
+            r = self.resolve("o/r", {"review_bot": bad})
+            self.assertEqual((r.returncode, r.stdout), (2, ""), bad)
+            self.assertIn("review_bot must be a login string", r.stderr)
+
     def test_neither_key_is_exit_one_and_a_bad_entry_exit_two(self):
         self.assertEqual(self.resolve("o/r", {}).returncode, 1)
         self.assertEqual(self.resolve("o/r", {"review_bot": "m", "review_bots": {"o/r": 5}}).returncode, 2)

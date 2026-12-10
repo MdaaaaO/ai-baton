@@ -83,7 +83,7 @@ returns). You get a ≤10-line brief ending in one `ACTION:` (`REPLY+RESOLVE` / 
 resolves, re-requests, merges post to GitHub and stay on the main model. On a real `HEAD MOVED`, re-request the bot
 and run `python3 $BATON/skills/pr-open/diagram-plan.py --pr <o/r> <n> --check` yourself — `OK` / `NO MARKER` →
 nothing; `DRIFT` (incl. a malformed marker) → fork `pr-event-brief` with the HEAD MOVED line only and act on its
-`REDRAW` per `docs/diagrams.md`. Also run `python3 $BATON/skills/pr-open/codeowners.py check <o/r> --pr <n> [--ignore <github.review_bot>]`:
+`REDRAW` per `docs/diagrams.md`. Also run `python3 $BATON/skills/pr-open/codeowners.py check <o/r> --pr <n> [--ignore <login>]` (`<login>` is `python3 $BATON/context-db/bin/kit_profile.py review-bot <o/r>`; pass `--ignore` only when it prints one):
 exit 0 → nothing; exit 3 `OWNERS CHANGED +…` → request the `+` owners; exit 2 is a failed read, never "OK"
 (`$BATON/skills/pr-open/reference/codeowners.md`). Skip the fork for `MERGED`/`CLOSED` (close out per
 `reference/events.md`), `LOOKUP FAILED` and `ERROR … startup:` — a failed read is not a PR event. A brief slot

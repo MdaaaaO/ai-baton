@@ -110,6 +110,15 @@ class EmptyReviewDecision(unittest.TestCase):
         self.assert_merged(on)
         self.assertIn("bot mode — gating on test-review-bot", on.stdout)
 
+    def test_a_bad_review_bots_entry_is_an_error_line_never_no_bot_mode(self):
+        (self.tmp / "ws" / ".context" / "reference" / "env" / "config.json").write_text(json.dumps(
+            {"github": {"review_bot": "", "review_bots": {"o/r": 5}, "sandbox_token_prefix": ""}}))
+        r = self.run_merge("APPROVED", [self.review("ann", "APPROVED", "2026-01-01T10:00:00Z")])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("ERROR o/r#7", r.stdout)
+        self.assertNotIn("no-bot mode", r.stdout)
+        self.assertNotIn("pr merge", self.calls())
+
     def test_a_repo_with_no_entry_uses_the_machine_wide_bot(self):
         (self.tmp / "ws" / ".context" / "reference" / "env" / "config.json").write_text(json.dumps(
             {"github": {"review_bot": "test-review-bot", "review_bots": {"o/other": ""}, "sandbox_token_prefix": ""}}))
