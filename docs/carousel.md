@@ -25,8 +25,12 @@ A decision left in prose breaks the rule whatever its wording. Two forms get pas
 Both end a turn with no `AskUserQuestion` call, which is what the `Stop` hook looks for: `context-db/bin/carousel_check.py`
 reads the end of the final reply (a line ending in a question mark or an offer phrase in the last three lines —
 "tell me if", "let me know", "shall we", "I can also open …", "your go:" and the like — a "waits for you" heading in
-the last fifteen), skips code, and warns — it never blocks. It stays silent when the turn called the carousel and
-when the reply ends with the numbered `Decisions` block of § No tool; a prose line after the block counts as a
+the last fifteen) and skips code. A flagged turn is blocked once (owner decision, 2026-12-05, #805): the hook
+answers `decision: block` with one line that names the breach, and the model moves the ask into a carousel in the
+same turn — the user sees one extra turn. The stop after that block carries `stop_hook_active` and is never blocked,
+so it cannot loop; an input the check cannot judge blocks nothing and, on a plugin install, leaves one line in
+the session's `hooks.log` (`hooks/log-fail.sh`). It stays silent when the turn called the carousel and when the
+reply ends with the numbered `Decisions` block of § No tool; a prose line after the block counts as a
 prose ask. `carousel_stats.py` counts carousel calls and prose asks per session, before and after a compaction;
 `--since <YYYY-MM-DD>` and `--until <YYYY-MM-DD>` keep only the sessions that started in that range.
 

@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "K=\"${CLAUDE_PLUGIN_ROOT}/context-db/bin/kit_profile.py\"\nS=\"$(python3 \"$K\" scratch 2>/dev/null)\"\nif [ -n \"$S\" ] && [ ! -L \"$S/hooks.log\" ] && ( : >>\"$S/hooks.log\" ) 2>/dev/null; then T=\"$S/hooks.log\"; else T=/dev/null; fi\nif [ -n \"${CLAUDE_ENV_FILE:-}\" ]; then\n  python3 \"$K\" session-env --update \"$CLAUDE_ENV_FILE\" 2>>\"$T\" || { if [ \"$T\" = /dev/null ]; then echo \"ai-baton: session-env failed writing to $CLAUDE_ENV_FILE - (no log available)\"; else echo \"ai-baton: session-env failed writing to $CLAUDE_ENV_FILE - see $T\"; fi; }\nfi\npython3 \"$K\" workspace-rules 2>>\"$T\" || echo \"ai-baton: the SessionStart hook could not load WORKSPACE.md (kit_profile.py workspace-rules failed) - the always-on rules are missing from this session; run /kit-health\"\npython3 \"$K\" link-repo-skills 2>>\"$T\" || true\nexit 0",
+            "command": "K=\"${CLAUDE_PLUGIN_ROOT}/context-db/bin/kit_profile.py\"\nH=\"${CLAUDE_PLUGIN_ROOT}/hooks/log-fail.sh\"\nS=\"$(python3 \"$K\" scratch 2>/dev/null)\"\nif [ -n \"$S\" ] && [ ! -L \"$S/hooks.log\" ] && { [ ! -e \"$S/hooks.log\" ] || [ -f \"$S/hooks.log\" ]; } && ( : >>\"$S/hooks.log\" ) 2>/dev/null; then T=\"$S/hooks.log\"; else T=/dev/null; fi\n# each call through log-fail.sh: one hooks.log line per failure; a root without it keeps the whole stderr\nL() { if [ -f \"$H\" ]; then sh \"$H\" \"$@\"; else shift; [ \"$1\" = --keep-stderr ] && shift; \"$@\" 2>>\"$T\"; fi; }\nif [ -n \"${CLAUDE_ENV_FILE:-}\" ]; then\n  L --rc python3 \"$K\" session-env --update \"$CLAUDE_ENV_FILE\" || { if [ \"$T\" = /dev/null ]; then echo \"ai-baton: session-env failed writing to $CLAUDE_ENV_FILE - (no log available)\"; else echo \"ai-baton: session-env failed writing to $CLAUDE_ENV_FILE - see $T\"; fi; }\nfi\nL --rc python3 \"$K\" workspace-rules || echo \"ai-baton: the SessionStart hook could not load WORKSPACE.md (kit_profile.py workspace-rules failed) - the always-on rules are missing from this session; run /kit-health\"\nL --rc --keep-stderr python3 \"$K\" link-repo-skills || true\nexit 0",
             "timeout": 10
           }
         ]
@@ -15,12 +15,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/context-db/bin/ctx_sync.py\" run --no-push --quiet --timeout 10 --lock-wait 2 2>/dev/null || true",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/log-fail.sh\" python3 \"${CLAUDE_PLUGIN_ROOT}/context-db/bin/ctx_sync.py\" run --no-push --quiet --timeout 10 --lock-wait 2 2>/dev/null || true",
             "timeout": 30
           },
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/context-db/bin/ctx_adapter.py\" hook brief-registry 2>/dev/null || true",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/log-fail.sh\" python3 \"${CLAUDE_PLUGIN_ROOT}/context-db/bin/ctx_adapter.py\" hook brief-registry 2>/dev/null || true",
             "timeout": 10
           }
         ]
@@ -30,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/context-db/bin/ctx_adapter.py\" hook brief-session 2>/dev/null || true",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/log-fail.sh\" python3 \"${CLAUDE_PLUGIN_ROOT}/context-db/bin/ctx_adapter.py\" hook brief-session 2>/dev/null || true",
             "timeout": 10
           }
         ]
@@ -41,7 +41,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/context-db/bin/carousel_check.py\" hook 2>/dev/null || true",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/log-fail.sh\" python3 \"${CLAUDE_PLUGIN_ROOT}/context-db/bin/carousel_check.py\" hook 2>/dev/null || true",
             "timeout": 10
           }
         ]
@@ -53,7 +53,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/context-db/bin/ctx_adapter.py\" hook pre-tool-use 2>/dev/null || true",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/log-fail.sh\" python3 \"${CLAUDE_PLUGIN_ROOT}/context-db/bin/ctx_adapter.py\" hook pre-tool-use 2>/dev/null || true",
             "timeout": 10
           }
         ]
@@ -65,12 +65,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/context-db/bin/ctx_adapter.py\" hook post-tool-use 2>/dev/null || true",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/log-fail.sh\" python3 \"${CLAUDE_PLUGIN_ROOT}/context-db/bin/ctx_adapter.py\" hook post-tool-use 2>/dev/null || true",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/context-db/bin/ctx_adapter.py\" hook post-tool-use-async 2>/dev/null || true",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/log-fail.sh\" python3 \"${CLAUDE_PLUGIN_ROOT}/context-db/bin/ctx_adapter.py\" hook post-tool-use-async 2>/dev/null || true",
             "timeout": 120,
             "async": true
           }
@@ -81,12 +81,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/context-db/bin/ctx_adapter.py\" hook post-tool-use 2>/dev/null || true",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/log-fail.sh\" python3 \"${CLAUDE_PLUGIN_ROOT}/context-db/bin/ctx_adapter.py\" hook post-tool-use 2>/dev/null || true",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/context-db/bin/ctx_adapter.py\" hook post-tool-use-async 2>/dev/null || true",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/log-fail.sh\" python3 \"${CLAUDE_PLUGIN_ROOT}/context-db/bin/ctx_adapter.py\" hook post-tool-use-async 2>/dev/null || true",
             "timeout": 120,
             "async": true
           }
