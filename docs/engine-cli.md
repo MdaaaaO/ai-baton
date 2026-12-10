@@ -265,7 +265,8 @@ options:
   --no-git         skip the reviewed-vs-last-edit check (no git history to
                    compare against)
   --loading-table  print the numbers docs/loading.md quotes (units,
-                   description bytes, bodies, body bytes) and exit
+                   description bytes, bodies, body bytes, the always-on sizes,
+                   caps and fail thresholds, the layer-1 sum) and exit
   --write          with --loading-table: rewrite a marked number in
                    docs/loading.md, but only one the drift check would fail on
                    (a count that differs, or a byte total outside tolerance)
@@ -280,7 +281,7 @@ usage: review_gate.py [-h] [--base BASE] [--head HEAD] [--skip-bump] [--json]
                       [--repo REPO] [--tree]
                       [{all,leak,bump}]
 
-tier-0 review gate: leak shapes on added lines, version/updated bumps
+tier-0 review gate: leak shapes on added lines, the unit version rule
 
 positional arguments:
   {all,leak,bump}
@@ -289,7 +290,7 @@ options:
   -h, --help       show this help message and exit
   --base BASE      the base ref (default origin/main)
   --head HEAD
-  --skip-bump      wording-only PR: no version/updated check
+  --skip-bump      accepted, a no-op since #906 (ci.yml still passes it)
   --json           print the findings as a JSON list
   --repo REPO      the repository (default: the working directory's git top
                    level)

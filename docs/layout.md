@@ -43,14 +43,14 @@ it at session start (`docs/context-sync.md`, the `context.sync` config key).
 
 | Path | What it is |
 |---|---|
-| `WORKSPACE.md` | **The environment-agnostic body of the workspace `CLAUDE.md`** (the *core* layer, ≤ 10 KB). Loads into every session by import (clone) or hook (plugin) — details below. |
+| `WORKSPACE.md` | **The environment-agnostic body of the workspace `CLAUDE.md`** (the *core* layer, its cap in `docs/loading.md` § Layer 1). Loads into every session by import (clone) or hook (plugin) — details below. |
 | `../.context/reference/env/` | **The env fact store** (not in this repo — `.context/` content): structural switches plus one markdown table per system, managed by `kb.py` — details below. |
 | `../.context/reference/environment.md` | **This environment's prose** (not in this repo — `.context/` content, imported by the root `CLAUDE.md` as `@.context/reference/environment.md`): the domains, the capabilities this machine turns on (`systems.*`), conventions, always-on rules, and the repo map. Seeded by `setup.sh` from `environment-template/environment.md`. |
 | `environment-template/` | Skeleton of a new environment: `config.json` (the env store's structural switches — every top-level key the store knows; `kb.py config` prints the live ones, `docs/env-facts.md` § The store explains them) and `environment.md` (the prose doc); `setup.sh` seeds both when they are missing and never again (`sh $BATON/setup.sh --refresh-seeds` shows what a later template change would add). See `docs/new-environment.md`. |
 | `CLAUDE.md` | The kit's own memory file (≤ 600 B, `kit-verify` caps it): what this directory is, where the contributor and review rules live. On a clone Claude Code loads `.claude/CLAUDE.md` into a workspace session next to `WORKSPACE.md` (a plugin install has no such file, so it loads nowhere — the one `claude plugin validate` warning `plugin-validate` accepts, `docs/packaging.md`), and the review action restores it from the base branch in CI. |
 | `CLAUDE.example.md` | Skeleton of the root `CLAUDE.md` (preamble + the two imports + personal additions); `setup.sh` seeds it when none exists. |
 | `workspace.mk` | Shared Make targets for the root `Makefile` of a clone (`include .claude/workspace.mk`; a plugin install has no include): `sign*` (drain the sign queue on the host), `claude_sync` (fast-forward the kit to the newest release tag: `sync.sh --accept`), `kit_release` / `kit_release_dry` (a kit release PR, docs/contributing.md § Releases), `ctx_index` / `ctx_verify` / `ctx_find`. |
-| `settings.json` | Project-level harness settings on a clone (compact window, subagent model, `BATON=.claude`, the `SessionEnd` sync hook, the ctx-store adapter's `SessionStart` brief, `PreToolUse` deny and `PostToolUse` validate/heartbeat/catalog hooks, the carousel check's `Stop` warning, and `enabledMcpjsonServers` approving the `ctx` server `setup.sh` adds to the workspace `.mcp.json`). Shared; not shipped by the plugin, whose `hooks/hooks.json` SessionStart hook exports `BATON` and injects `WORKSPACE.md` instead, and carries the same ctx-store hooks and the same `Stop` warning (`docs/troubleshooting.md` § 1). |
+| `settings.json` | Project-level harness settings on a clone (compact window, subagent model, `BATON=.claude`, the `SessionEnd` sync hook, the ctx-store adapter's `SessionStart` brief, `PreToolUse` deny and `PostToolUse` validate/heartbeat/catalog hooks, the carousel check's `Stop` hook, and `enabledMcpjsonServers` approving the `ctx` server `setup.sh` adds to the workspace `.mcp.json`). Shared; not shipped by the plugin, whose `hooks/hooks.json` SessionStart hook exports `BATON` and injects `WORKSPACE.md` instead, and carries the same ctx-store hooks and the same `Stop` hook (`docs/troubleshooting.md` § 1). |
 | `settings.local.example.json` | Template for the ignored `settings.local.json` (clone path): your identity as `env` (`WORKSPACE_USER`, `WORKSPACE_GITHUB_LOGIN`, `WORKSPACE_TZ`, `WORKSPACE_SLACK_SELF_DM`, `WORKSPACE_SLACK_LATTICE_DM`). On a plugin install the same five are `userConfig` options (`/plugin configure ai-baton`), which win over the file. |
 | `setup.sh` | Idempotent first-run / post-recreate setup, safe to re-run — details below. |
 | `sync.sh` | **PR-only for the kit:** installs the `hooks/` guards (`pre-push`, `commit-msg`), fast-forwards `main` to the highest release tag `origin/main` contains (`kit.channel main` tracks `origin/main` directly; never commits or pushes kit files; a dirty or ahead `.claude/` is an `error` in `.sync-status`, nothing destructive). A newer tag only holds (preview + `.sync-status` `held <tag>`) until the one optional argument, `--accept`, applies it; nothing else is synced. See `docs/sync.md`. |
@@ -72,9 +72,9 @@ it at session start (`docs/context-sync.md`, the `context.sync` config key).
 
 The four fattest cells above, unabridged:
 
-- **`WORKSPACE.md`** — layout, the `.context/` DB, env facts, session registry, the skill trigger list, always-on
-  rules, cost & context hygiene. `kit-verify` caps it at 10 KB (it loads into every session's prefix —
-  `docs/loading.md`). It loads into every session by import or hook: on a clone the root `CLAUDE.md` imports it
+- **`WORKSPACE.md`** — layout, the `.context/` DB, env facts, session registry, the skill ordering hints, always-on
+  rules, cost & context hygiene. `kit-verify` caps it (it loads into every session's prefix; the cap and its size:
+  `docs/loading.md` § Layer 1). It loads into every session by import or hook: on a clone the root `CLAUDE.md` imports it
   (`@.claude/WORKSPACE.md`) and it updates with `make claude_sync`; on a plugin install the SessionStart hook
   injects it (`kit_profile.py workspace-rules`) and it updates with `claude plugin update`. No names, logins,
   memory pointers — those stay in the preamble / `settings.local.json` — and nothing that differs between
@@ -105,12 +105,12 @@ The four fattest cells above, unabridged:
   reviewer reads it from the base branch), `packaging.md` (plugin + clone), `loading.md` (what loads when — the
   three layers, the byte budgets, how to measure, why a template change never reaches an existing machine),
   `architecture.md` (the one diagram: session → `CLAUDE.md` imports → skills / agents → engine → context DB ←
-  hooks / sync), `authoring.md` (the checklist: every frontmatter key with its rule, body rules, bump, tests,
+  hooks / sync), `authoring.md` (the checklist: every frontmatter key with its rule, body rules, version, tests,
   evals, review gate), `engine-cli.md` (the engine's CLI reference, generated from `make help` + every tool's
   `--help` by `make -C $BATON/context-db engine-cli-doc`), `glossary.md` (the kit's terms), `contributing.md`
   (the full contributor reference — issue → PR → review → release, one section per topic), `decisions/` (ADR-style
   notes for a design choice a contributor would otherwise re-litigate; `decisions/README.md` is the spec and
-  index), `CHANGELOG.md` (one line per skill/agent version bump). Every `SKILL.md`/agent carries
+  index); the hand-written per-unit `CHANGELOG.md` is retired (history in git; the release log is the root `CHANGELOG.md`). Every `SKILL.md`/agent carries
   `version`/`updated`/`reviewed` (+ optional
   `requires`, `facts`) as strings under `metadata:` — the Claude Code profile of the Agent Skills spec,
   `docs/contributing.md` § Skill frontmatter; `make -C $BATON/context-db kit-verify [STALE=90]` enforces it and checks
