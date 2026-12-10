@@ -71,10 +71,12 @@ names only the gates still open. After the run, post the plan file back: `gh iss
 
 ## The return, read
 
+Pass the line to `python3 $E/swarm_msg.py parse-verdict -` on stdin through a quoted heredoc (`<<'V'` … `V`), never as a shell argument: its notes carry backticks the shell would run. Exit 0 = a verdict (JSON), 3 empty, 4 a second line, 5 off the grammar (none is a verdict: run the verifier once more; if it fails again, read the return yourself and treat it as the verifier's `NEEDS`), 6 `NEEDS <system>.<kind> <name>` (resolve the fact, then re-run).
+
 | Return | Step |
 |---|---|
 | `PASS <t> <head> phase=read` | opens the merge gate for that head at the next tick; a newer `READY` voids it |
-| `FAIL <t> <head> phase=read` | `ASSIGN … rebrief=1` with the why in `note="…"` |
+| `FAIL <t> <head> phase=read` | `ASSIGN … rebrief=1` with the why in the assignment file and one sentence in `note="…"` |
 | `PASS <t> <sha> phase=merged` | the passes are in the ledger; `ticket-close`, then `status done` |
 | `FAIL <t> <sha> phase=merged` | `status blocked --reason`; a new assignment on a new branch |
 | `PASS`/`FAIL <epic> <sha> phase=gates` | post the plan file back; `gates.py status` decides the close |

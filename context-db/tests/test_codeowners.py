@@ -5,6 +5,7 @@ the PR's base ref, 404 vs a real failure, paged files, the PR author left out), 
 Stdlib unittest, no network. Run: make -C .claude/context-db test."""
 from __future__ import annotations
 import io
+import tempfile
 import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -334,6 +335,181 @@ class CheckCli(unittest.TestCase):
         routes = {"pulls/9": (0, "hubot\n", ""), "pulls/9/reviews": (0, "", "")}
         rc, out, _, _ = run_main(routes, "check", "o/r", "--pr", "9")
         self.assertEqual((rc, out), (0, "OWNERS OK none\n"))
+
+
+UID = "U" + "0" + "ABCDEF"  # built, not typed: the kit never ships a member-id literal
+WID = "W" + "0" + "XYZ123"
+SLACK_DOC = """---
+type: reference
+---
+
+## user
+
+| name | value | purpose | learned-from |
+|---|---|---|---|
+{rows}
+"""
+
+
+def user_row(name: str, value: str, learned: str = "user 2026-12-01") -> str:
+    return f"| {name} | {value} | cc | {learned} |"
+
+
+class SlackCc(unittest.TestCase):
+    """`slack-cc` against a throw-away env store (kb.ENV on a temp dir, never this machine's): a row gives
+    `<@ID>`, a person without one gives `NEEDS slack.user <login>` (exit 4), a team its own line, a broken store
+    its own exit 2."""
+    ROUTES = {"pulls/9": (0, "hubot\n", ""), "pulls/9/files": (0, "a.py\n", ""),
+              "contents/.github/CODEOWNERS": (0, "* @octocat\n", "")}
+
+    def cc(self, rows: list[str] | None, owners: str = "@octocat", doc: str | None = None, **patches):
+        routes = {**self.ROUTES, "contents/.github/CODEOWNERS": (0, f"* {owners}\n", "")}
+        with tempfile.TemporaryDirectory() as d:
+            env = Path(d).resolve() / "env"
+            env.mkdir()
+            if rows is not None:
+                (env / "slack.md").write_text(doc or SLACK_DOC.format(rows="\n".join(rows)), encoding="utf-8")
+            with mock.patch.object(co.kb, "ENV", env), mock.patch.object(co.kb, "safe_config", lambda: None):
+                for k, v in patches.items():
+                    mock.patch.object(co, k, v).start()
+                try:
+                    return run_main(routes, "slack-cc", "o/r", "9")[:3]
+                finally:
+                    mock.patch.stopall()
+
+    def test_store_row_prints_the_mentions_on_one_line(self):  # DW-1
+        rc, out, _ = self.cc([user_row("octocat", UID), user_row("Mona", WID)], "@octocat @Mona")
+        self.assertEqual((rc, out), (0, "<@" + UID + "> <@" + WID + ">\n"))
+
+    def test_login_case_is_blind_both_ways(self):  # DW-1
+        self.assertEqual(self.cc([user_row("octocat", UID)], "@OctoCat")[:2], (0, "<@" + UID + ">\n"))
+        self.assertEqual(self.cc([user_row("Mixed", UID)], "@mixed")[:2], (0, "<@" + UID + ">\n"))
+
+    def test_person_without_a_row_is_needs_and_no_mention(self):  # DW-2
+        rc, out, _ = self.cc([user_row("octocat", UID)], "@octocat @Mona")
+        self.assertEqual((rc, out), (4, "NEEDS slack.user Mona\n"))
+
+    def test_empty_value_is_no_row(self):  # DW-2
+        self.assertEqual(self.cc([user_row("octocat", "")])[:2], (4, "NEEDS slack.user octocat\n"))
+
+    def test_no_store_file_is_needs_not_a_guess(self):  # DW-2: a blank machine reads as today
+        self.assertEqual(self.cc(None)[:2], (4, "NEEDS slack.user octocat\n"))
+
+    def test_row_filed_under_a_display_name_is_not_found_by_login(self):  # DW-2: the old key never guesses
+        self.assertEqual(self.cc([user_row("Octo Cat", UID)])[:2], (4, "NEEDS slack.user octocat\n"))
+
+    def test_team_has_its_own_line_and_people_are_still_mentioned(self):
+        rc, out, _ = self.cc([user_row("octocat", UID)], "@octocat @example/core")
+        self.assertEqual((rc, out), (0, "<@" + UID + ">\nteam:core\n"))
+
+    def test_team_only_prints_the_team_line_exit_0(self):
+        self.assertEqual(self.cc(None, "@example/core")[:2], (0, "team:core\n"))
+
+    def test_person_without_row_still_stops_the_line_beside_a_team(self):
+        rc, out, _ = self.cc(None, "@octocat @example/core")
+        self.assertEqual((rc, out), (4, "NEEDS slack.user octocat\n"))
+
+    def test_malformed_stored_id_is_refused(self):
+        rc, out, err = self.cc([user_row("octocat", "@octocat")])
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("not a Slack member id", err)
+
+    def test_stale_row_is_used_and_the_hint_goes_to_stderr(self):
+        rc, out, err = self.cc([user_row("octocat", UID, "tool:slack_list_users 2020-01-01")])
+        self.assertEqual((rc, out), (0, "<@" + UID + ">\n"))
+        self.assertIn("still used; re-verify with `kb.py discover slack.user 'octocat'`", err)
+
+    def test_unreadable_store_is_exit_2_not_needs(self):
+        with mock.patch.object(co.kb, "parse_doc", side_effect=OSError("denied")):
+            rc, out, err = self.cc(None)
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("cannot be read", err)
+
+    def test_reader_not_importable_is_exit_2_not_needs(self):
+        rc, out, err = self.cc(None, kb=None)
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("cannot be imported", err)
+
+    def test_case_variants_with_different_ids_are_refused_in_every_case(self):
+        rows = [user_row("OctoCat", UID), user_row("octocat", WID)]
+        for login in ("@octocat", "@OctoCat", "@OCTOCAT"):
+            rc, out, err = self.cc(rows, login)
+            self.assertEqual((rc, out), (2, ""), login)
+            self.assertIn("differ only in case", err)
+
+    def test_case_variants_with_one_id_are_fine(self):
+        rows = [user_row("OctoCat", UID), user_row("octocat", UID)]
+        self.assertEqual(self.cc(rows, "@octocat")[:2], (0, "<@" + UID + ">\n"))
+
+    def test_row_from_the_old_search_is_never_used(self):
+        rc, out, err = self.cc([user_row("octocat", UID, "tool:slack_search_users 2026-12-01")])
+        self.assertEqual((rc, out), (4, "NEEDS slack.user octocat\n"))
+        self.assertIn("old display-name search", err)
+        self.assertIn("--from user", err)
+
+    def test_malformed_user_table_is_exit_2_not_needs(self):
+        doc = "---\ntype: reference\n---\n\n## user\n\n| name | value |\n|---|---|\n| octocat | " + UID + " |\n"
+        rc, out, err = self.cc([], doc=doc)
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("malformed", err)
+
+    def test_prose_headings_beside_a_good_row_do_not_break_the_store(self):
+        for head in ("## usernames", "## user-notes", "## users we know", "## user groups"):
+            doc = SLACK_DOC.format(rows=user_row("octocat", UID)) + "\n" + head + "\n\nhand-written prose\n"
+            rc, out, err = self.cc([], doc=doc)
+            self.assertEqual((rc, out), (0, "<@" + UID + ">\n"), head)
+            self.assertNotIn("malformed", err)
+
+    def test_malformed_user_table_stays_exit_2_beside_prose_headings(self):
+        doc = ("---\ntype: reference\n---\n\n## usernames\n\nprose\n\n## user\n\n| name | value |\n|---|---|\n"
+               "| octocat | " + UID + " |\n")
+        self.assertEqual(self.cc([], doc=doc)[:2], (2, ""))
+
+    def test_warning_kind_reads_the_whole_heading(self):
+        self.assertEqual(co.warning_kind("slack.md:3: '## usernames' has no |a| table right after it — read as prose"), "usernames")
+        self.assertEqual(co.warning_kind("slack.md:3: '## user' has no |a| table right after it — read as prose"), "user")
+        self.assertEqual(co.warning_kind("slack.md:9: duplicate row name 'x' under ## user (first at line 7) — the later row wins"), "user")
+        self.assertIsNone(co.warning_kind("something else"))
+
+    def test_duplicate_row_name_is_exit_2(self):
+        rc, out, _ = self.cc([user_row("octocat", UID), user_row("octocat", WID)])
+        self.assertEqual((rc, out), (2, ""))
+
+    def test_slack_md_as_a_directory_is_exit_2(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = Path(d).resolve() / "env"
+            (env / "slack.md").mkdir(parents=True)
+            with mock.patch.object(co.kb, "ENV", env), mock.patch.object(co.kb, "safe_config", lambda: None):
+                rc, out, err, _ = run_main({**self.ROUTES}, "slack-cc", "o/r", "9")
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("not a file", err)
+
+    def test_author_is_left_out_and_no_owner_is_exit_3(self):
+        routes = {**self.ROUTES, "pulls/9": (0, "octocat\n", "")}
+        with mock.patch.object(co, "lookup_user", lambda login: UID):
+            rc, out, _, _ = run_main(routes, "slack-cc", "o/r", "9")
+        self.assertEqual((rc, out), (3, ""))
+
+    def test_unreadable_pr_is_exit_2(self):
+        rc, out, _, _ = run_main({"pulls/9": (1, "", "boom")}, "slack-cc", "o/r", "9")
+        self.assertEqual((rc, out), (2, ""))
+
+
+class SlackUserManifest(unittest.TestCase):
+    """The kind's recipe (through the manifest loader): keyed by GitHub login, never a Slack search with it."""
+
+    def test_recipe_asks_and_never_searches_by_login(self):
+        with tempfile.TemporaryDirectory() as d:  # a throw-away store: never this machine's `_discovery` overlay
+            env = Path(d).resolve() / "env"
+            env.mkdir()
+            with mock.patch.object(co.kb, "ENV", env):
+                plan = co.kb.discover_plan("slack.user", "octocat", {})
+                problems = co.kb.validate_manifests()
+        self.assertIn("ask:", plan)
+        self.assertNotIn("call:", plan)
+        self.assertIn("never a Slack search with the login", plan)
+        self.assertIn("--from user", plan)
+        self.assertEqual(problems, [])
 
 
 if __name__ == "__main__":

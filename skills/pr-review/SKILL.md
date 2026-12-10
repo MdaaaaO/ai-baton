@@ -2,11 +2,11 @@
 name: pr-review
 description: "Reviews another's PR as the user: snapshot, trap KB, Opus pass, walks findings, posts one review, replies in threads, writes notes back to the KB and self-assessment; a trivial PR auto-approves via Sonnet. Use when reviewing a PR pr-scan surfaces or the user names; the user's own only on their explicit ask."
 metadata:
-  version: "77"
-  updated: "2026-12-05"
+  version: "80"
+  updated: "2026-12-06"
   reviewed: "2026-11-04"
   facts: "systems.jira,systems.datalake,systems.slack,tracker.mcp_tools.search,datalake.mcp_tools.probe"
-argument-hint: "<owner/repo> <pr> [--deep] [--post] [--dive-all] [--local]"
+argument-hint: "<owner/repo> <pr> [--deep] [--post] [--dive-all] [--local] [--self]"
 ---
 
 # pr-review — review a PR, post it as the user, grow the repo KB
@@ -16,7 +16,7 @@ walks every finding before anything is posted** (step 5, the Post / Deep dive / 
 `notion-page-review`). `--post` (or "review and post") skips that gate for a COMMENT with no STOP finding; APPROVE /
 REQUEST_CHANGES are always the user's explicit call.
 
-References in `reference/`: `runner.md` (where each step runs, spawn, return), `walk.md` (steps 5–7 in full), `scope.md`
+References in `reference/`: `runner.md` (where each step runs, spawn, return), `walk.md` (steps 5–7 in full), `self.md` (`--self`), `scope.md`
 (classes, event policy, follow-up ledger; severity is `agents/review-runner.md` step 3), `review-writing.md`, `slop.md`,
 `verify.md`, `stakeholder-impact.md`, `kb-writeback.md`, `auto-approve.md`. State: `.context/state/pr-review/` (config, ledger,
 `.submitted/`; override with `PR_REVIEW_HOME`). GitHub facts (login, `github.org`, `github.bots`) come from the env store via
@@ -65,7 +65,7 @@ repeat submit, among others; `post.sh`'s own codes 12-15 are its header); its `p
 Details: `reference/walk.md` § 6.
 
 ## 7. Thread replies (follow_up / replies_only) *(main session)*
-Same loop as 5 over `$CTX/replies.draft.json` (the runner's thread drafts), decisions in `$CTX/replies.json`, preview and submit
+Same loop as 5 over `$CTX/replies.draft.json` (the runner's thread drafts), decisions in `$CTX/replies.json` (with the head it was drafted on; one without a head is re-drafted, never posted), preview and submit
 via `reply-threads.sh`; never resolve a thread we did not open. Details: `reference/walk.md` § 7.
 
 ## 8. Flush — the review is not done until the KB grew *(main session)*
@@ -102,9 +102,9 @@ header of `scripts/submit-review.sh`; spawn, `on_stop`, modes, logging, kill swi
 user explicitly asked for reviews of their own PRs (a lane told to review every PR of one epic, theirs included): then the
 session names each own PR itself (`<owner/repo> <pr>`), runs steps 1–4 as above and exports `PR_REVIEW_ALLOW_OWN=1` for that
 lane's `submit-review.sh` calls, which admit a `COMMENT` only (never APPROVE or REQUEST_CHANGES; `docs/env-vars.md`). Never set
-it from config, or for a lane the user did not point at their own PRs.
+it from config, or for a lane the user did not point at their own PRs. `--self` (`reference/self.md`): a fix list on your own PR, nothing posted.
 
 ## Not in scope
-Our own PRs (`pr-open`, `pr-watch`, `pr-event-brief`) beyond the opt-in COMMENT above; merging (`pr-merge.sh` in `pr-watch`);
+Our own PRs (`pr-open`, `pr-watch`, `pr-event-brief`) beyond the opt-in COMMENT above and `--self`; merging (`pr-merge.sh` in `pr-watch`);
 re-requesting the `github.review_bot`; review asks — Slack drafts only where `systems.slack` (`pr-open`); unattended
 REQUEST_CHANGES.

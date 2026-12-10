@@ -4,7 +4,7 @@
 Renders the pr-scan brief from one finished run dir, so no model turns it into markdown. Reads
 `<dir>/queue.json` (rows with `.section` / `.state_label` from row-state.py), `<dir>/summary.txt` (the
 sweep's `summary:` line) and `<dir>/errors.txt`; prints the brief, or the single word `NO-OP` when the
-summary says `new=0`, `hidden_new=0` and `pending_auto=0` (`hidden_new` leaves out the unseen rows an earlier
+summary says `new=0`, `hidden_new=0`, `dead_new=0` and `pending_auto=0` (`dead_new`: a row that just turned to `runner died`; `hidden_new` leaves out the unseen rows an earlier
 brief announced). The layout is `reference/answer-format.md` § Template; its column
 rules are the functions below.
 
@@ -249,7 +249,8 @@ def hidden_unseen(queue: list, max_rows: int) -> list:
 def render(queue: list, summary: dict, errors: list, names: dict, max_rows: int, now: str,
            out_dir: str, trailer: bool, owner_teams: list = ()) -> tuple[str, list, list]:
     """Returns (text, printed rows, announced rows). NO-OP prints and announces no row."""
-    if num(summary, "new") == 0 and num(summary, "hidden_new") == 0 and num(summary, "pending_auto") == 0:
+    if num(summary, "new") == 0 and num(summary, "hidden_new") == 0 and num(summary, "pending_auto") == 0 \
+            and num(summary, "dead_new") == 0:
         # hidden_needs alone never wakes: those rows were surfaced before, and marking the printed rows cannot clear it
         return "NO-OP", [], []
     shown = queue[:max_rows]

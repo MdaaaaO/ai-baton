@@ -191,6 +191,7 @@ class BriefRendersTheDocumentedTemplate(unittest.TestCase):
         states = [("needs you (author replied)", "Needs you"), ("needs you (body refused)", "Needs you"),
                   ("needs you (STOP)", "Needs you"), ("needs you (post uncertain)", "Needs you"),
                   ("needs you (datalake reauth)", "Needs you"),
+                  ("needs you (post failed)", "Needs you"), ("needs you (runner died)", "Needs you"),
                   ("new (auto)", "New — not started"), ("new (manual)", "New — not started"),
                   ("follow-up (auto)", "New — not started"), ("follow-up (manual)", "Follow-up — manual"),
                   ("approve pending checks (retry gate)", "New — not started"),

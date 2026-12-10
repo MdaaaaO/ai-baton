@@ -6,8 +6,8 @@ Loaded from `SKILL.md` § Answer. The rules below are the code's rules: a change
 
 ## NO-OP
 
-The tick is NO-OP when the summary says `new=0`, `hidden_new=0` and `pending_auto=0` (this section is the one home of the
-rule; `hidden_new` counts only unseen rows past `max_rows` that no earlier brief announced, § Template 4). The whole output is the single word `NO-OP`, no table and no trailer,
+The tick is NO-OP when the summary says `new=0`, `hidden_new=0`, `dead_new=0` and `pending_auto=0` (this section is the one home of the
+rule; `hidden_new` counts only unseen rows past `max_rows` that no earlier brief announced, § Template 4; `dead_new` counts shown rows that just turned to `runner died` and have no `runner_dead` ledger row yet: news for exactly one sweep, because `--mark` writes that row). The whole output is the single word `NO-OP`, no table and no trailer,
 and `printed.json` is `[]`, so `--mark` marks nothing. A sweep error does not change the word; `pr-scan.sh` exits 1
 on it, and the Monitor path turns that exit into its own `PR SCAN ERRORS` line (`SKILL.md` § `--monitor`: for a session that is awake anyway).
 
@@ -89,6 +89,7 @@ label stays whole with its parentheses read as words. One table, and no two stat
 | `needs you (STOP)` | Needs you | `STOP` |
 | `needs you (post uncertain)` | Needs you | `post uncertain` |
 | `needs you (post failed)` | Needs you | `post failed` |
+| `needs you (runner died)` | Needs you | `runner died` |
 | `new (auto)` | New — not started | `auto` |
 | `new (manual)` | New — not started | `manual` |
 | `follow-up (auto)` | New — not started | `follow-up auto` |
