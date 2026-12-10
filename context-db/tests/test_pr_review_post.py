@@ -441,6 +441,46 @@ class Unattended(PostBase):
         self.assertTrue(self.ctx.exists())
 
 
+class CheckMode(PostBase):
+    """#954: `post.sh CTX --check` runs the file checks of a post and nothing else."""
+
+    def check(self):
+        r = self.post("--check", waits=False)
+        self.assertEqual(self.gh_calls(), [], "--check makes no gh call")
+        self.assertEqual(self.ledger(), [], "--check writes no ledger row")
+        self.assertIsNone(self.posted(), "--check posts nothing")
+        self.assertTrue(self.ctx.exists() and (self.ctx / "kb.json").exists(), "--check keeps the bundle")
+        return r
+
+    def test_a_bundle_the_post_accepts_passes_with_one_line(self):
+        self.bundle(body="Checked: a.py, correctness.")
+        r = self.check()
+        self.assertEqual((r.returncode, self.one_line(r).split(" - ")[0]), (0, "check ok"), r.stdout + r.stderr)
+
+    def test_a_kb_bullet_above_500_characters_exits_2_and_names_it(self):
+        self.bundle(kb={"bullets": ["- **ok** — short.", "- **long** — " + "x" * 500]})
+        r = self.check()
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("at most 500 characters (bullet #2 has 513 characters", self.one_line(r))
+
+    def test_an_approve_body_above_300_characters_or_3_lines_exits_2_and_names_it(self):
+        for body, cause in (("Checked: " + "x" * 300, "a body of 309 characters (limit 300)"),
+                            ("a\nb\nc\nd", "a body of 4 lines (limit 3)")):
+            with self.subTest(cause=cause):
+                self.bundle(body=body)
+                r = self.check()
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(cause, self.one_line(r))
+
+    def test_the_old_checks_still_refuse_in_check_mode(self):
+        self.bundle(draft_head="0" * 40)
+        self.assertEqual(self.check().returncode, 2)
+
+    def test_check_takes_no_other_mode(self):
+        r = self.post("--check", "--interactive", waits=False)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+
 class Interactive(PostBase):
     def test_the_request_is_built_from_the_walked_decisions_previewed_then_submitted(self):
         findings = [{"n": 1, "sev": "WARN", "class": "c", "path": "a.py", "line": 2, "side": "RIGHT", "finding": "f",
