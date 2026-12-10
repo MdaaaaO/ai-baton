@@ -207,6 +207,15 @@ def write_sessions(root: Path) -> None:
     write(root, "sessions/kit-epsilon.md", session_doc("kit-epsilon", "ended", "2026-10-09T20:00:00Z"))
     write(root, "sessions/archive/kit-zeta.md", session_doc("kit-zeta", "ended", "2026-09-20T10:00:00Z"))
     write(root, "sessions/_ledger.md", ledger_text())
+    asks = "id\taction\tlink\tsince\tstate\trecheck\tclosed\treason\n"  # #952: the open user actions per lane
+    write(root, "sessions/kit-alpha/asks.tsv", asks
+          + "kit-alpha:1\taccept build 12\thttps://ci.example/b/12\t2026-10-10T08:00:00Z\tnow\tcheck status\t\t\n"
+          + "kit-alpha:2\tsend the draft\thttps://chat.example/d/7\t2026-10-08T08:00:00Z\toptional\tuser\t"
+            "2026-10-09T08:00:00Z\tmoot: answered in the thread\n")
+    write(root, "sessions/kit-gamma/asks.tsv", asks
+          + "kit-gamma:1\tanswer the carousel\tpane widgets-2\t2026-10-09T08:00:00Z\tnow\tuser\t\t\n")
+    write(root, "sessions/kit-delta/asks.tsv", asks  # an ended lane is not live: its item is not listed
+          + "kit-delta:1\tpaste the starter\t-\t2026-10-01T08:00:00Z\toptional\tuser\t\t\n")
 
 
 def write_docs(root: Path) -> None:
@@ -600,7 +609,7 @@ class DataShape(unittest.TestCase):
         self.assertEqual(sorted(DATA["cost"]["totals"]), ["by_epic", "hours", "last_30d", "last_7d", "rows", "turns", "usd"])
         self.assertEqual(sorted(DATA["catalog"]), ["counts", "docs", "domains", "problems"])
         self.assertEqual(sorted(DATA["priorities"]), ["items", "path", "present", "problems"])
-        self.assertEqual(sorted(DATA["queues"]), ["kit_health", "pr_review", "sign_queue"])
+        self.assertEqual(sorted(DATA["queues"]), ["kit_health", "pr_review", "sign_queue", "user_asks"])
         self.assertEqual(sorted(DATA["pointers"]), ["index", "memory", "problems", "session_index", "sources"])
         self.assertEqual(sorted(DATA["swarm"]), ["epics", "path", "problems"])
         entry = DATA["sessions"]["active"][0]
@@ -730,6 +739,22 @@ class Deterministic(Store):
         self.assertEqual(data["tz"], ZONE_NAME)
         self.assertEqual(data["sessions"]["active"][0]["heartbeat_local"], profile.local_str(AS_OF, ZONE))
         self.assertTrue(data["sessions"]["active"][0]["heartbeat_local"].endswith(" +02"))
+
+
+class UserAsks(unittest.TestCase):
+    """#952: the page lists the same rows as `user_asks.py list --all`: the open items of every live lane, oldest first."""
+
+    def test_the_open_items_of_the_live_lanes_oldest_first(self):
+        q = DATA["queues"]["user_asks"]
+        self.assertEqual((q["path"], q["problems"]), ("sessions/<name>/asks.tsv", []))
+        self.assertEqual([(r["session"], r["id"]) for r in q["rows"]], [("kit-gamma", "kit-gamma:1"), ("kit-alpha", "kit-alpha:1")])
+        self.assertEqual(q["rows"][1], {"session": "kit-alpha", "id": "kit-alpha:1", "action": "accept build 12",
+                                        "link": "https://ci.example/b/12", "url": "https://ci.example/b/12",
+                                        "since": "2026-10-10T08:00:00Z", "state": "now", "recheck": "check status"})
+        self.assertIsNone(q["rows"][0]["url"])  # a pane ref is a link with no URL
+        import user_asks
+        rows, _ = user_asks.all_open(str(BASE / "sessions"))
+        self.assertEqual([r["id"] for r in rows], [r["id"] for r in q["rows"]])  # the same rows as `list --all`
 
 
 class MissingSources(Store):

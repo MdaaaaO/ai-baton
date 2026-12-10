@@ -34,6 +34,21 @@ reply ends with the numbered `Decisions` block of § No tool; a prose line after
 prose ask. `carousel_stats.py` counts carousel calls and prose asks per session, before and after a compaction;
 `--since <YYYY-MM-DD>` and `--until <YYYY-MM-DD>` keep only the sessions that started in that range.
 
+**The closing table of user actions is not a "waits for you" list** (#952). A decision goes in the carousel; an
+*action* only the user can take (an accept in an external tool, a chat draft to send, a merge word, a starter to
+paste, a host command, a carousel open in another pane) is one stored row in `sessions/<name>/asks.tsv`, written by
+`context-db/bin/user_asks.py add`: its direct link (else the pane ref or the command), since when, its state (`now`,
+`waits-third-party`, `optional`) and its `recheck`, the read that shows it done (`user` when only the user knows). A
+reply that leaves an item open ends with one table of them, the output of `user_asks.py list --session <name>`
+(action, link, since with its age, state; `now` first), under no "waits for you" heading. The table names a
+carousel's pane, never its question, which stays in the carousel, so the two never list one item twice. An item
+the session sees done, or one gone moot, closes with `close <id> --reason <why>`; the closed row stays in the file.
+The same `Stop` hook warns, one `systemMessage` and never a block, when the session has an open item and the final
+reply holds no table row (a line starting with `|`) with its link, or the item has no link; a turn it blocks for a
+prose ask gets the warning at the stop after the block. `user_asks.py list --all` lists the open items of every
+live lane, oldest first; the mission page's `queues.user_asks` holds the same rows, and a successor registered with
+`SUCCESSOR_OF` copies its ended predecessor's open rows, ids kept.
+
 ## Assumptions — a decision the session took itself
 
 An assumption is one of the decisions above, taken by the session itself under standing-go

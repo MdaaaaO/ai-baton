@@ -178,6 +178,16 @@ row; the brief shows `lane: <session>`; `pr-review` step 0 asks the one question
 successor sees the predecessor's `review`/`watch` rows in a block of their own, never as open PRs to watch, and
 `owns:` counts `author` rows only; a swept lane restored from `archive/` loses its `review`/`watch` rows.
 
+## Open user actions
+
+A step only the user can take is one row of `sessions/<name>/asks.tsv` (`user_asks.py`; the rule and the closing table:
+`docs/carousel.md` § Two leaks that are breaches too). `SUCCESSOR_OF=<name>` prints `predecessor <name> open user
+actions (asks.tsv):` after the PR blocks: when the predecessor's row is `ended`, its open rows are copied into the
+successor's file with their ids, since and recheck unchanged, a row the successor already holds is not copied twice,
+and the closed rows stay in the predecessor's file; the block then shows the successor's open items as a table. A
+predecessor still `active` is not copied from (its rows are shown, `not copied`): register again once it ended. No
+`asks.tsv` prints `none`. Rename and archive carry the file with `sessions/<name>/`.
+
 ## Liveness and failover
 
 **A successor orchestrator re-briefs.** For each worker in the `live assignments` block send one

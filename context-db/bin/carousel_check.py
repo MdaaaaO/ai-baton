@@ -6,8 +6,9 @@ carousel, never in prose. The two forms that slip through are an optional offer 
 if you want X") and a "waits for you" list. This module decides, from a session transcript, whether the LAST
 turn broke that, and is the `Stop` hook:
 
-    carousel_check.py hook            # Stop-hook JSON on stdin; prints `{"decision": "block", "reason": <one line>}`
-                                      # or nothing; exit 0, or 1 with one stderr line when it cannot judge the turn
+    carousel_check.py hook            # Stop-hook JSON on stdin; prints `{"decision": "block", "reason": <one line>}`,
+                                      # `{"systemMessage": <one line>}` (open user actions, below) or nothing; exit 0,
+                                      # or 1 with one stderr line when it cannot judge the turn
     carousel_check.py check <file>    # the text of a final reply in <file>: prints its ask kind (question, offer,
                                       # waits-list) or nothing; exit 0
 
@@ -29,7 +30,14 @@ Three patterns, each anchored to the end of the reply, each a CANDIDATE the mode
   question    one of the last three lines ends with `?`
   offer       one of the last three lines holds an offer phrase ("tell me if", "let me know", "want me to", …)
   waits-list  a heading or label in the last 15 lines such as "Waits for you" or "Open decisions"
-`kind(text)` is shared with `carousel_stats.py`, which counts the same thing over many transcripts. Stdlib only.
+`kind(text)` is shared with `carousel_stats.py`, which counts the same thing over many transcripts.
+
+Open user actions (#952): when the stopping session (its registry row's `session_id` is the payload's) has open
+items in `sessions/<name>/asks.tsv` (`user_asks.py`), the final reply must hold a table row (a line that starts
+with `|`) carrying each item's link. An open item with no such row, or with no link at all, gives one
+`{"systemMessage": …}` warning line that names the items. It WARNS and never blocks; it is skipped on a turn the
+prose-ask check blocks (the stop after that block, with `stop_hook_active`, gets it); a payload without
+`session_id`, a session with no row or no file, and any error reading them give no warning. Stdlib only.
 """
 from __future__ import annotations
 import json
@@ -40,6 +48,8 @@ import sys
 
 CAROUSEL_TOOL = "AskUserQuestion"
 BLOCK_MARK = "carousel check: this reply ends on a prose ask"  # the head of this hook's block reason
+ASKS_MARK = "user actions:"  # the head of the open-item warning
+ASKS_SHOWN = 3  # items the warning names before `+n more`
 TAIL_BYTES = 4_000_000  # the hook reads only the end of a transcript: the last turn is always near it
 LINES_OFFER, LINES_LIST = 3, 15
 
@@ -186,6 +196,59 @@ def _tail_records(path: str):
             yield o
 
 
+def final_text(payload: dict) -> str:
+    """The text of the reply the turn ended on: the payload's `last_assistant_message`, else the transcript's last turn."""
+    text = payload.get("last_assistant_message")
+    if isinstance(text, str) and text.strip():
+        return text
+    path = payload.get("transcript_path")
+    if not isinstance(path, str) or not path:
+        return ""
+    last = None
+    for last in turns(_tail_records(path)):
+        pass
+    return last["final"] if last else ""
+
+
+def missing_rows(items: list, text: str) -> list:
+    """The open items the reply shows no table row for: no link at all, or no line starting with `|` that holds the link."""
+    rows = [ln for ln in (text or "").splitlines() if ln.lstrip().startswith("|")]
+    out = []
+    for it in items:
+        link = (it.get("link") or "").strip()
+        if not link or link == "-" or not any(link in r for r in rows):
+            out.append(it)
+    return out
+
+
+def asks_warning(payload: dict, text: str | None = None, sess_dir: str | None = None) -> str:
+    """The one warning line for open user actions the final reply leaves out of its closing table, or ''. Never raises:
+    a store it cannot read gives no warning (the check fails open, like the block)."""
+    try:
+        sid = payload.get("session_id") if isinstance(payload, dict) else None
+        if not isinstance(sid, str) or not sid.strip():
+            return ""
+        import user_asks  # noqa: E402  — same dir; only a session with an id pays for the import
+        names = user_asks.sessions_for_id(sid.strip(), sess_dir)
+        items = []
+        for name in names:
+            items += [r for r in user_asks.read(name, sess_dir) if user_asks.is_open(r)]
+        if not items:
+            return ""
+        miss = missing_rows(items, final_text(payload) if text is None else text)
+    except Exception:  # noqa: BLE001 — fail open: no warning
+        return ""
+    if not miss:
+        return ""
+    named = "; ".join(f"{it['id']} {it['action'][:60]}" + ("" if (it.get("link") or "-") != "-" else " (no link)")
+                      for it in miss[:ASKS_SHOWN])
+    more = f" +{len(miss) - ASKS_SHOWN} more" if len(miss) > ASKS_SHOWN else ""
+    who = names[0] if len(names) == 1 else ",".join(names)
+    return (f"{ASKS_MARK} {len(miss)} open item(s) of {who} have no row with their link in this reply's closing "
+            f"table: {named}{more}. End the reply with the table of `user_asks.py list --session {who}`, give a "
+            "`now` item its link, or close a moot one with `close --reason` (docs/carousel.md).")
+
+
 def warn(payload: dict) -> str:
     """The one line that names the breach for one Stop-hook input, or ''. Raises ValueError on a payload it cannot
     judge (no transcript path, no boolean `stop_hook_active`) and OSError on a transcript it cannot read."""
@@ -219,12 +282,17 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["hook"]:
         try:
             raw = sys.stdin.read() if sys.stdin is not None and not sys.stdin.isatty() else ""
-            msg = warn(json.loads(raw or "{}"))
+            payload = json.loads(raw or "{}")
+            msg = warn(payload)
         except Exception as e:  # noqa: BLE001 — fail open: no block, one stderr line for the hooks log, exit 1
             sys.stderr.write(f"carousel_check.py: {type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"[:200] + "\n")
             return 1
         if msg:
             sys.stdout.write(json.dumps({"decision": "block", "reason": msg}) + "\n")
+            return 0
+        note = asks_warning(payload)  # a warning, never a block: only when this turn is not blocked
+        if note:
+            sys.stdout.write(json.dumps({"systemMessage": note}) + "\n")
         return 0
     if len(argv) == 2 and argv[0] == "check":
         with open(argv[1], encoding="utf-8", errors="replace") as fh:
