@@ -21,6 +21,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 KIT = HERE.parents[1]
 HOOKS = json.loads((KIT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+CLONE_HOOKS = json.loads((KIT / "settings.json").read_text(encoding="utf-8"))["hooks"]
 SECRET = "payload-" + "marker-7f3a"  # what the hook gets on stdin: it must never reach the log
 
 RAISES = "import sys\nsys.stdin.read()\nraise RuntimeError('stub ' + ' '.join(sys.argv[1:3]) + ' failed')\n"
@@ -32,8 +33,8 @@ PROFILE = ("import os, sys, pathlib\n"
            "    raise RuntimeError('stub kit_profile ' + sys.argv[1] + ' failed')\n")
 
 
-def commands() -> list[tuple[str, str]]:
-    return [(f"{event}[{i}.{j}]", h["command"]) for event, groups in HOOKS.items()
+def commands(hooks: dict = HOOKS) -> list[tuple[str, str]]:
+    return [(f"{event}[{i}.{j}]", h["command"]) for event, groups in hooks.items()
             for i, g in enumerate(groups) for j, h in enumerate(g["hooks"])]
 
 
@@ -105,6 +106,64 @@ class EveryCommandLeavesOneLine(Fixture):
         r = self.run_sh(cmd, "{}", timeout=20, CLAUDE_ENV_FILE=str(self.tmp / "env"))
         self.assertEqual(r.returncode, 0)
         self.assertIn("(no log available)", r.stdout)
+
+
+class CloneInstall(Fixture):
+    """The root settings.json (a clone install): `$CLAUDE_PROJECT_DIR/.claude` holds the kit (DW-1, DW-2 of #932)."""
+
+    def setUp(self):
+        super().setUp()
+        self.proj = self.tmp / "proj"
+        kit = self.proj / ".claude"
+        (kit / "hooks").mkdir(parents=True)
+        shutil.copy(KIT / "hooks" / "log-fail.sh", kit / "hooks" / "log-fail.sh")
+        (kit / "context-db").mkdir()
+        (kit / "context-db" / "bin").symlink_to(self.bin)
+        (kit / "sync.sh").write_text("echo progress\necho 'sync broke' >&2\nexit 5\n", encoding="utf-8")
+
+    def run_clone(self, cmd: str, stdin: str = "") -> subprocess.CompletedProcess:
+        return self.run_sh(cmd, stdin, CLAUDE_PROJECT_DIR=str(self.proj))
+
+    def test_each_command_that_fails_leaves_one_line_and_the_hook_exits_0(self):
+        cmds = commands(CLONE_HOOKS)
+        self.assertEqual(len(cmds), 10)
+        for name, cmd in cmds:
+            with self.subTest(name):
+                before = len(self.lines())
+                r = self.run_clone(cmd, self.payload())
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+                new = self.lines()[before:]
+                self.assertEqual(len(new), 1, new)
+                self.assertRegex(new[0], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ hook (sh \S*sync\.sh|\w+\.py .*) "
+                                         r"exit \d+: ")
+                self.assertNotIn(SECRET, new[0])
+
+    def test_a_command_that_prints_to_stdout_still_reaches_the_caller(self):
+        (self.bin / "carousel_check.py").write_text("import sys\nsys.stdin.read()\nprint('{\"decision\": \"block\"}')\n",
+                                                    encoding="utf-8")
+        [cmd] = [c for _, c in commands(CLONE_HOOKS) if "carousel_check.py" in c]
+        r = self.run_clone(cmd, self.payload())
+        self.assertEqual((r.returncode, r.stdout, r.stderr, self.lines()), (0, '{"decision": "block"}\n', "", []))
+
+
+class EveryHookCommandIsWrapped(unittest.TestCase):
+    """DW-3 of #932: the two installs cannot drift. A command ending in `|| true` must run through log-fail.sh; the
+    plugin's first SessionStart command (it calls kit_profile.py and logs by itself, through the same wrapper) is the
+    one command that does not end in `|| true`."""
+
+    def test_no_command_of_either_file_ends_in_or_true_without_the_wrapper(self):
+        for label, hooks in (("hooks/hooks.json", HOOKS), ("settings.json", CLONE_HOOKS)):
+            for name, cmd in commands(hooks):
+                with self.subTest(f"{label} {name}"):
+                    if cmd.rstrip().endswith("|| true"):
+                        self.assertIn("hooks/log-fail.sh", cmd)
+                    else:
+                        self.assertEqual((label, "kit_profile.py" in cmd), ("hooks/hooks.json", True), cmd)
+
+    def test_the_plugin_exception_is_the_first_session_start_command_only(self):
+        loose = [n for n, c in commands(HOOKS) if not c.rstrip().endswith("|| true")]
+        self.assertEqual(loose, ["SessionStart[0.0]"])
+        self.assertEqual([n for n, c in commands(CLONE_HOOKS) if not c.rstrip().endswith("|| true")], [])
 
 
 class Wrapper(Fixture):
