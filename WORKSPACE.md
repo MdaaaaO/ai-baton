@@ -100,8 +100,8 @@ Specs: `docs/env-facts.md`, `docs/new-environment.md`.
 
 Only names/descriptions load each session; the body loads on invoke. **Never rely on a skill for an
 always-on rule** — those are § Rules above (and in `environment.md`). Order: `session-handoff`, then
-`session-retro`; `pr-open`, then `pr-watch`; `gh-cli` before any non-trivial `gh` loop or count; `pr-review`
-never on the user's own PR; `requires`-gated skills: `environment.md`.
+`session-retro`; `pr-open`, then `pr-watch`; `gh-cli` before any non-trivial `gh` loop or count; `kit-health`
+after a sync or kit change; `pr-review` never on the user's own PR; `requires`-gated skills: `environment.md`.
 
 ## Cost & context hygiene
 

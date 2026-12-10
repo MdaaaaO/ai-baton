@@ -551,20 +551,21 @@ def budget_span_values(desc_bytes: int | None = None) -> dict[str, str]:
     always-on file the doc's layer-1 table lists, the first byte count each cap fails at, the description
     total's cap, and layer 1's sum from the kit (root skeleton, both always-on files, every description; pass
     `desc_bytes` when `loading_numbers()` was already read). Read from `ALWAYS_ON_BUDGET` and `DESC_TOTAL_BYTES` themselves, so lowering a cap here and
-    forgetting the doc fails the drift check instead of leaving a hand-typed number behind. A measured size ends
-    in `-bytes` and so takes the byte tolerance; a cap is matched exactly. A missing file is the budget check's
+    forgetting the doc fails the drift check instead of leaving a hand-typed number behind. A file's measured size
+    ends in `-size` and is matched exactly like a cap, so the doc can never show a size its cap column forbids; only
+    the layer-1 sum, which moves with every description edit, ends in `-bytes` and takes the byte tolerance. A missing file is the budget check's
     finding (`check_always_on_budget`), so its measured span is left out here rather than reported twice."""
     out: dict[str, str] = {}
     total = 0
     if (KIT / ROOT_SKELETON).is_file():
         total += _always_on_size(ROOT_SKELETON)
-        out["skeleton-bytes"] = f"{total:,} B"
+        out["skeleton-size"] = f"{total:,} B"
     for key, rel in (("workspace", "WORKSPACE.md"), ("env-template", "environment-template/environment.md")):
         cap = ALWAYS_ON_BUDGET[rel]
         if (KIT / rel).is_file():
             size = _always_on_size(rel)
             total += size
-            out[f"{key}-bytes"] = f"{size:,} B"
+            out[f"{key}-size"] = f"{size:,} B"
         out[f"{key}-cap"] = f"{cap:,} B"
         out[f"{key}-fail"] = f"{cap + 1:,} B"
     out["desc-cap"] = f"{DESC_TOTAL_BYTES:,} B"
@@ -1297,7 +1298,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-env", action="store_true", help="environment-free: skip the env-store checks (a bare clone, a contributor's PR)")
     ap.add_argument("--no-git", action="store_true", help="skip the reviewed-vs-last-edit check (no git history to compare against)")
     ap.add_argument("--loading-table", action="store_true",
-                    help="print the numbers docs/loading.md quotes (units, description bytes, bodies, body bytes) and exit")
+                    help="print the numbers docs/loading.md quotes (units, description bytes, bodies, body bytes, "
+                         "the always-on sizes, caps and fail thresholds, the layer-1 sum) and exit")
     ap.add_argument("--write", action="store_true",
                     help="with --loading-table: rewrite a marked number in docs/loading.md, but only one the "
                          "drift check would fail on (a count that differs, or a byte total outside tolerance)")

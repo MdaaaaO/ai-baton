@@ -56,6 +56,16 @@ def strip_spans(text: str) -> str:
     return kit_verify.LOADING_MARKER.sub("", text)
 
 
+def typed_shapes(n: int) -> list[str]:
+    """Every way a hand could type the byte count `n`: thousands comma, bare digits, a Python literal, and the KB
+    form when `n` is a round hundred."""
+    out = [f"{n:,}", str(n), f"{n:_}"]
+    if n % 100 == 0:
+        kb = f"{n / 1000:g}"
+        out += [f"{kb} KB", f"{kb}KB"]
+    return out
+
+
 class GeneratedBudgetNumbers(unittest.TestCase):
     """DW-4: the byte numbers in docs/loading.md are generated, never typed."""
 
@@ -78,7 +88,7 @@ class GeneratedBudgetNumbers(unittest.TestCase):
         self.assertEqual(v["workspace-fail"], f"{cap + 1:,} B")
         self.assertEqual(v["desc-cap"], f"{kit_verify.DESC_TOTAL_BYTES:,} B")
         size = len((kit_verify.KIT / "WORKSPACE.md").read_bytes().replace(b"\r\n", b"\n"))
-        self.assertEqual(v["workspace-bytes"], f"{size:,} B")
+        self.assertEqual(v["workspace-size"], f"{size:,} B")
 
     def test_the_real_doc_marks_every_budget_number(self):
         errors: list[str] = []
@@ -93,6 +103,19 @@ class GeneratedBudgetNumbers(unittest.TestCase):
         errors = self.with_doc(edited)
         self.assertTrue(any("kit-verify:workspace-cap" in e and "--loading-table --write" in e for e in errors), errors)
 
+    def test_a_hand_edit_inside_an_always_on_size_fails(self):
+        # an always-on size is matched exactly, not within the byte tolerance: the doc must never show a size
+        # above the cap in the next column (8,796 B beside 8,500 B passed a 5% tolerance)
+        doc = kit_verify.LOADING_MD.read_text(encoding="utf-8")
+        size = int(kit_verify.budget_span_values()["workspace-size"].removesuffix(" B").replace(",", ""))
+        for key in ("workspace-size", "env-template-size", "skeleton-size"):
+            self.assertFalse(kit_verify._within_tolerance(key, "8,420 B", "8,419 B"), key)
+        edited = re.sub(r"(<!-- kit-verify:workspace-size -->).*?(<!-- /kit-verify:workspace-size -->)",
+                        rf"\g<1>{size + 1:,} B\g<2>", doc)
+        self.assertNotEqual(edited, doc)
+        errors = self.with_doc(edited)
+        self.assertTrue(any("kit-verify:workspace-size" in e for e in errors), errors)
+
     def test_a_removed_span_fails(self):
         errors = self.with_doc("no markers here\n")
         self.assertEqual({e.split("kit-verify:")[1].split(" ")[0] for e in errors}, set(kit_verify.budget_span_values()))
@@ -100,8 +123,13 @@ class GeneratedBudgetNumbers(unittest.TestCase):
     def test_no_cap_is_typed_outside_a_span(self):
         bare = strip_spans(kit_verify.LOADING_MD.read_text(encoding="utf-8"))
         for key in ("workspace-cap", "workspace-fail", "env-template-cap", "env-template-fail", "desc-cap", "desc-fail"):
-            number = kit_verify.budget_span_values()[key].removesuffix(" B")
-            self.assertNotIn(number, bare, f"{number} ({key}) is typed by hand in docs/loading.md")
+            for shape in typed_shapes(int(kit_verify.budget_span_values()[key].removesuffix(" B").replace(",", ""))):
+                self.assertIsNone(re.search(rf"(?<![\d.,_]){re.escape(shape)}(?![\d_]|[.,]\d)", bare),
+                                  f"{shape!r} ({key}) is typed by hand in docs/loading.md")
+
+    def test_typed_shapes_catch_every_spelling(self):
+        self.assertEqual(typed_shapes(8_500), ["8,500", "8500", "8_500", "8.5 KB", "8.5KB"])
+        self.assertEqual(typed_shapes(9_901), ["9,901", "9901", "9_901"])
 
     def test_write_fills_an_empty_span(self):
         with tempfile.TemporaryDirectory() as tmp:

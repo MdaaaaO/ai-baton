@@ -261,7 +261,8 @@ options:
   --no-git         skip the reviewed-vs-last-edit check (no git history to
                    compare against)
   --loading-table  print the numbers docs/loading.md quotes (units,
-                   description bytes, bodies, body bytes) and exit
+                   description bytes, bodies, body bytes, the always-on sizes,
+                   caps and fail thresholds, the layer-1 sum) and exit
   --write          with --loading-table: rewrite a marked number in
                    docs/loading.md, but only one the drift check would fail on
                    (a count that differs, or a byte total outside tolerance)
