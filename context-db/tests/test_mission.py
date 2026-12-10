@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -1022,6 +1023,47 @@ class Sessions(unittest.TestCase):
         (d / "kit-x-20261104").mkdir()   # an archived lane's suffixed stem
         (d / "kit-x-20261104" / "prs.tsv").write_text("repo\tpr\thead7\tstate\tticket\n", encoding="utf-8")
         self.assertEqual(mission.prs_tsv_entries(d / "kit-x-20261104.md"), [])  # header alone: no open PR
+
+    def test_a_header_only_prs_tsv_of_a_render_does_not_fall_back_to_the_prose_list(self):
+        d = Path(tempfile.mkdtemp(prefix="kit-mission-hdr-"))
+        self.addCleanup(shutil.rmtree, d, True)
+        prose = "## Open PRs\n\n- acme/widgets#40 draft\n"
+        (d / "kit-x").mkdir()
+        (d / "kit-x" / "prs.tsv").write_text("repo\tpr\thead7\tstate\tticket\n", encoding="utf-8")   # what `swarm.py render` writes
+        self.assertEqual(mission.session_open_prs(d / "kit-x.md", prose), [])
+        (d / "kit-x" / "prs.tsv").write_text("repo\tpr\thead7\tstate\tticket\trole\n", encoding="utf-8")   # a released claim
+        self.assertEqual([p["number"] for p in mission.session_open_prs(d / "kit-x.md", prose)], [40])
+        (d / "kit-y.md").write_text("", encoding="utf-8")   # no prs.tsv at all
+        self.assertEqual([p["number"] for p in mission.session_open_prs(d / "kit-y.md", prose)], [40])
+
+    def test_a_claim_on_a_pr_the_session_owns_is_listed_once(self):
+        d = Path(tempfile.mkdtemp(prefix="kit-mission-dup-"))
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / "kit-x").mkdir()
+        (d / "kit-x" / "prs.tsv").write_text("repo\tpr\thead7\tstate\tticket\trole\nacme/widgets\t12\tabc1234\tpr\t686\t\n"
+                                             "Acme/Widgets\t12\t\tclaimed\t\treview\nacme/widgets\t13\t\tclaimed\t\twatch\n", encoding="utf-8")
+        got = mission.session_open_prs(d / "kit-x.md", "")
+        self.assertEqual([(e["number"], e.get("claim")) for e in got], [(12, None), (13, "watch")])
+
+    def test_a_bare_repo_name_and_owner_repo_are_one_listed_pr(self):
+        d = Path(tempfile.mkdtemp(prefix="kit-mission-bare-"))
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / "kit-x").mkdir()
+        (d / "kit-x" / "prs.tsv").write_text("repo\tpr\thead7\tstate\tticket\trole\nwidgets\t12\tabc1234\tpr\t686\t\n"
+                                             "acme/widgets\t12\t\tclaimed\t\treview\nacme/gadgets\t4\t\tclaimed\t\twatch\n"
+                                             "gadgets\t4\t\tclaimed\t\twatch\n", encoding="utf-8")
+        with unittest.mock.patch.object(mission, "conf", side_effect=lambda k: "acme" if k == "github.org" else ""):
+            got = mission.prs_tsv_entries(d / "kit-x.md")
+        self.assertEqual([(e["number"], e.get("claim")) for e in got], [(12, None), (4, "watch")])
+
+    def test_an_author_claim_on_a_pr_with_an_own_row_is_listed_once(self):
+        d = Path(tempfile.mkdtemp(prefix="kit-mission-author-"))
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / "kit-x").mkdir()
+        (d / "kit-x" / "prs.tsv").write_text("repo\tpr\thead7\tstate\tticket\trole\nacme/widgets\t12\t\tclaimed\t\tauthor\n"
+                                             "acme/widgets\t12\tabc1234\tpr\t686\t\n", encoding="utf-8")
+        got = mission.prs_tsv_entries(d / "kit-x.md")
+        self.assertEqual([(e["number"], e["text"]) for e in got], [(12, "acme/widgets#12 abc1234 pr 686")])
 
     def test_a_session_with_prs_tsv_lists_those_prs_in_the_built_data(self):
         tmp = Path(tempfile.mkdtemp(prefix="kit-mission-tsvb-"))

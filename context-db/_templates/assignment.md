@@ -14,7 +14,7 @@ updated: {{DATE}}
      orchestrator copies this file to `.context/state/swarm/<key>/<worker>/assignment.md` and fills every field; a
      field with nothing to say reads `none`, never blank. The worker reads this file first, then the ticket, and
      takes nothing the file does not name. A re-brief rewrites the fields it changes and bumps `updated:`; the
-     `ASSIGN … rebrief=1` line carries the findings inline. One field per `## ` heading, in this order. -->
+     findings go into this file; the `ASSIGN … rebrief=1` line carries one sentence in `note` (300 characters at most). One field per `## ` heading, in this order. -->
 
 ## Ticket
 <!-- <owner/repo>#<n>, its title, and the link. The ticket body is the spec; this file never paraphrases it. -->
@@ -22,7 +22,9 @@ updated: {{DATE}}
 ## Worker
 <!-- lane `<worker>` (the from= on every line), kind `subagent | peer | headless`, model, and the epic key `<key>`
      (also `key:` above). Every inbox and outbox call takes it: `swarm_msg.py drain --key <key> <worker>`,
-     `swarm_msg.py send --key <key> <worker> …`, `swarm_msg.py ack --key <key> --as <worker> <id>`. -->
+     `swarm_msg.py send --key <key> <worker> …`, `swarm_msg.py ack --key <key> --as <worker> <id>`.
+     Each line the worker sends gets a fresh id (`swarm_msg.py format` without `--id`, never the id of the `ASSIGN`
+     line: `send` refuses an id another word already holds), and `git push` runs as its own command. -->
 
 ## Worktree
 <!-- The absolute path of this ticket's worktree, and the exact line that makes it when it does not exist yet:

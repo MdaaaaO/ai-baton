@@ -48,7 +48,8 @@
 # apply or every reason of the refusal is on CACHE_REFUSALS (the pull alone decides it, only a PR change clears it). While
 # `updatedAt` is unchanged it stands in for the pull and the gate, so the row drops again with no gh call; it is never a
 # full hit (no reviews, no threads). A row waiting on the review bot, CI, threads or a person is checked live every tick.
-# The reader ignores any entry not of exactly that shape. A fingerprint of the facts, the review-bot login, the whole
+# The reader ignores any entry not of exactly that shape, and any entry whose pull is not the row's own (its `html_url` must end in the
+# key's `/<repo>/pull/<n>` and its `updated_at` is the row's): a forged or misfiled entry cannot hide a row, the live read runs. A fingerprint of the facts, the review-bot login, the whole
 # auto_approve block, the rule-set tag and the checksums of this script, trivial-check.py and bot-verdict.sh drops every
 # entry when one changes; a changed fingerprint, an unreadable or oversized file or `--no-cache` means a full enrichment. Atomic rename.
 # Exits: 0 clean; 1 a gh call failed after its retry (errors=); 2 usage/config; 3 another sweep holds the lock
@@ -94,6 +95,20 @@ AUTO_MAXF=$(jq -r '.auto_approve.max_files // 10' "$CFG"); AUTO_MAXL=$(jq -r '.a
 AUTOC_MODE=$(jq -r '.auto_comment.mode // "off"' "$CFG"); AUTOC_PRIOS=$(jq -c '.auto_comment.prios // [1]' "$CFG")
 AUTOC_MAX=$(jq -r '.auto_comment.max_per_tick // 3' "$CFG")
 AUTOC_REREVIEW=$(jq -r '.auto_comment.include_re_review // false' "$CFG")
+# #901, a runner that died without a ledger status: a row is DEAD when `auto_comment.dead_runner_ticks` (a whole number from 1 to 100,
+# default 3) `handed` ledger rows (one per `--mark` that gave the head to a runner) stand since the head's last real status AND the first of them
+# is at least `auto_comment.dead_runner_minutes` (1 to 10080, default 60: a review runner's real run time, with room) old by its own `ts`.
+# A dead row takes no max_per_tick slot. A bad value is a usage error (exit 2) naming the key, never a silent default.
+dead_key(){ # <key> <default> <max> -> the value, or exit 2
+  local v; v=$(jq -r --arg k "$1" '.auto_comment | if type == "object" and has($k) then (.[$k] | tojson) else "" end' "$CFG")
+  [ -n "$v" ] || { echo "$2"; return 0; }
+  [[ $v =~ ^[1-9][0-9]{0,5}$ ]] && [ "$v" -le "$3" ] || { echo "pr-scan: auto_comment.$1 must be a whole number from 1 to $3, got $v (config.json)" >&2; return 1; }
+  echo "$v"
+}
+AUTOC_DEAD=$(dead_key dead_runner_ticks 3 100) || exit 2
+AUTOC_DEADMIN=$(dead_key dead_runner_minutes 60 10080) || exit 2
+# the clock: `--now EPOCH` (whole seconds, for tests: no sleep) stands in for `date`; anything else is a usage error
+NOW_EPOCH=""
 TRIVIAL=$(dirname "$0")/../pr-review/scripts/trivial-check.py
 ROW_STATE=$(dirname "$0")/row-state.py
 eval "$(python3 "$KIT/context-db/bin/kit_profile.py" gh-env)"  # github.sandbox_token_prefix, if any
@@ -102,12 +117,15 @@ while IFS= read -r _repo; do REPOS+=("$_repo"); done < <(jq -r '.sweep_repos[]' 
 MARK_ONLY=0; NO_CACHE=0; QUIET=0; MARK_RUN=""; REPO_OVERRIDE=(); BRIEF=0; MARK=0; PR_KEYS=()
 while [ $# -gt 0 ]; do case $1 in
   --days) DAYS=$2; shift 2;; --limit) CAP=$2; shift 2;; --repo) REPO_OVERRIDE+=("$2"); shift 2;;
+  --now) [ $# -ge 2 ] && [ -n "$2" ] || { echo "pr-scan: --now needs a value (epoch seconds)" >&2; exit 2; }; NOW_EPOCH=$2; shift 2;;
   --mark-only) MARK_ONLY=1; shift;; --run) MARK_RUN=$2; shift 2;; --quiet) QUIET=1; shift;; --no-cache) NO_CACHE=1; shift;;
   --brief) BRIEF=1; QUIET=1; shift;; --mark) MARK=1; shift;;
   --pr) [ $# -ge 2 ] || { echo "pr-scan: --pr needs a value (owner/name#n)" >&2; exit 2; }
     [[ $2 =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*#[1-9][0-9]{0,8}$ ]] || { echo "pr-scan: --pr needs owner/name#n, got '$2'" >&2; exit 2; }
     PR_KEYS+=("$2"); shift 2;;
-  *) echo "usage: pr-scan.sh [--days N] [--limit N] [--repo o/r]... [--pr o/r#n]... [--quiet] [--no-cache] [--brief [--mark]] | pr-scan.sh --mark-only --run <dir>" >&2; exit 2;; esac; done
+  *) echo "usage: pr-scan.sh [--days N] [--limit N] [--repo o/r]... [--pr o/r#n]... [--quiet] [--no-cache] [--now EPOCH] [--brief [--mark]] | pr-scan.sh --mark-only --run <dir>" >&2; exit 2;; esac; done
+[ -n "$NOW_EPOCH" ] || NOW_EPOCH=$(date -u +%s)
+[[ $NOW_EPOCH =~ ^[0-9]{1,12}$ ]] || { echo "pr-scan: --now must be whole epoch seconds, got '$NOW_EPOCH'" >&2; exit 2; }
 [ ${#REPO_OVERRIDE[@]} -gt 0 ] && REPOS=("${REPO_OVERRIDE[@]}")
 [ "$MARK" = 1 ] && [ "$BRIEF" = 0 ] && { echo "pr-scan: --mark only goes with --brief (it marks the rows the brief printed)" >&2; exit 2; }
 [ "${#PR_KEYS[@]}" -gt 0 ] && [ "$MARK_ONLY" = 1 ] && { echo "pr-scan: --pr narrows a sweep; --mark-only never sweeps — pick one" >&2; exit 2; }
@@ -125,9 +143,32 @@ mark_run(){
     [ "$QUIET" = 1 ] || echo "pr-scan --mark-only: $dir already marked"
     return 0
   fi
-  ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  ts=$(epoch_to_iso "$NOW_EPOCH")
   rows=$(jq -c --arg ts "$ts" --argjson m "$MAXROWS" "$pick"' | select(.surfaced|not) | {repo, pr, head, status:"surfaced", ts:$ts, src, kind, auto:(.auto.eligible // false)}' "$file") \
     || { echo "pr-scan --mark-only: could not render the surfaced rows from $dir" >&2; rm -f "$dir/.marked"; return 5; }
+  # the tick's hand-offs (#901), from the rows this run PRINTED only (a row the cut hid got no runner): a `handed` row per C-eligible
+  # row, and a `runner_dead` row, once, for a row the sweep found dead (the ledger is read again under a lock, so two marks run out
+  # of order write one). Both are bookkeeping, no status of the head.
+  hrows=$(jq -c --arg ts "$ts" --argjson m "$MAXROWS" "$pick"' | (select(.kind != "done" and (.auto_comment.eligible // false) == true) | {repo, pr, head, status:"handed", ts:$ts, src, kind})' "$file") \
+    || { echo "pr-scan --mark-only: could not render the handed rows from $dir" >&2; rm -f "$dir/.marked"; return 5; }
+  [ -z "$hrows" ] || rows=${rows:+$rows$'\n'}$hrows
+  drows=$(jq -c --arg ts "$ts" --argjson m "$MAXROWS" "$pick"' | select(.runner_dead != null and (.runner_dead.reported | not)) | {repo, pr, head, status:"runner_dead", ts:$ts, src, kind, ticks:.runner_dead.ticks}' "$file") \
+    || { echo "pr-scan --mark-only: could not render the runner_dead rows from $dir" >&2; rm -f "$dir/.marked"; return 5; }
+  if [ -n "$drows" ]; then
+    # the ledger-append runs inside this lock (with_lock: flock, else the lock dir), so the check and the write are one step
+    mark_dead_locked(){
+      local fresh
+      # an unparseable ledger fails the mark (the sweep reads the same failure as exit 4): never "no runner_dead yet"
+      jq -s . "$LEDGER" >/dev/null 2>&1 || { echo "pr-scan --mark-only: $LEDGER is not valid JSONL — not writing runner_dead" >&2; return 5; }
+      fresh=$(jq -c --slurpfile led "$LEDGER" '. as $r | select(
+          [$led[] | select(.repo == $r.repo and .pr == $r.pr and .head == $r.head) | .status] as $st
+          | ($st | to_entries | map(select(.value | IN("surfaced","announced","handed","runner_dead") | not)) | (last.key // -1)) as $last
+          | $st[($last + 1):] | any(. == "runner_dead") | not)' <<<"$drows") || return 5
+      [ -z "$fresh" ] || printf '%s\n' "$fresh" | bash "$LEDGER_APPEND" "$LEDGER"
+    }
+    ( n=0; until with_lock "$ROOT/.dead-report.lock"; do n=$((n + 1)); [ "$n" -lt 150 ] || exit 3; sleep 0.1; done; mark_dead_locked ); drc=$?
+    if [ "$drc" != 0 ]; then rm -f "$dir/.marked"; echo "pr-scan --mark-only: the runner_dead rows were not written (rc=$drc)" >&2; return "$drc"; fi
+  fi
   # the hidden unseen rows the brief named (announced.json): an `announced` row each, never `surfaced`
   if [ -f "$dir/announced.json" ]; then
     arows=$(jq -c --arg ts "$ts" '.[] | select((.surfaced|not) and (.announced|not)) | {repo, pr, head, status:"announced", ts:$ts, src, kind}' "$dir/announced.json") \
@@ -306,15 +347,19 @@ while IFS= read -r row; do
   key=$(jq -r .key <<<"$row"); src=$(jq -r .src <<<"$row"); repo=${key%#*}; num=${key##*#}
   [ "$n" -ge "$CAP" ] && { dropped_cap=$((dropped_cap+1)); continue; }
   rowupd=$(jq -r .updated <<<"$row"); pr_only=$(jq -r '.pr_only // false' <<<"$row")
-  hit=$(jq -c --arg k "$key" --arg u "$rowupd" '.entries[$k] // empty | select(.updated==$u and .complete==true)' "$OUT/cache.json")
+  # an entry is read only when its pull is this row's pull: the key's own `/<repo>/pull/<n>` ends its `html_url` and its `updated_at`
+  # is the row's. A forged or misfiled entry (another PR's pull, a closed or own-author pull under this key) is ignored: the live read runs
+  pull_of="/$repo/pull/$num"
+  hit=$(jq -c --arg k "$key" --arg u "$rowupd" --arg pp "$pull_of" '.entries[$k] // empty | select(.updated==$u and .complete==true
+    and (.pr|type)=="object" and .pr.updated_at==$u and ((.pr.html_url|type)=="string") and (.pr.html_url|ascii_downcase|endswith($pp|ascii_downcase)))' "$OUT/cache.json")
   # a refused bot row: the pull and a gate result that is a refusal and nothing else (or no result, where the gate
   # did not apply); never a full hit, so a row it does not drop fetches its reviews and threads afresh. The reader
   # trusts nothing: any other shape (an extra key, a wrong type, a reason off CACHE_REFUSALS, a pull of another
   # `updatedAt`) is ignored and the live read runs
   rhit=""
-  [ -n "$hit" ] || rhit=$(jq -c --arg k "$key" --arg u "$rowupd" --arg re "$CACHE_REFUSALS" '.entries[$k] // empty
+  [ -n "$hit" ] || rhit=$(jq -c --arg k "$key" --arg u "$rowupd" --arg re "$CACHE_REFUSALS" --arg pp "$pull_of" '.entries[$k] // empty
     | select(type=="object" and keys==["auto","key","pr","refused","updated"] and .key==$k and .updated==$u and .refused==true
-      and (.pr|type)=="object" and .pr.updated_at==$u
+      and (.pr|type)=="object" and .pr.updated_at==$u and ((.pr.html_url|type)=="string") and (.pr.html_url|ascii_downcase|endswith($pp|ascii_downcase))
       and (.auto==null or ((.auto|type)=="object" and (.auto|keys)==["class","eligible","error","reasons","transient"]
         and .auto.eligible==false and .auto.class==null and .auto.transient==false and .auto.error==false
         and (.auto.reasons|type)=="array" and (.auto.reasons|length)>0
@@ -422,6 +467,20 @@ while IFS= read -r row; do
   # ledger: every status ever recorded for THIS head (order-independent — no grep on serialised key order)
   lset=$(jq -c --arg repo "$repo" --argjson pr "$num" --arg h "$head" '[.[] | select(.repo==$repo and .pr==$pr and .head==$h)]' <<<"$LEDGER_JSON")
   has(){ jq -e --arg s "$1" 'map(.status) | index($s)' >/dev/null <<<"$lset"; }
+  # dead runner (#901): the `handed` rows (one per `--mark` that gave this head to a runner) after the head's last real ledger status.
+  # `surfaced`, `announced`, `handed` and `runner_dead` are bookkeeping, every other status is the runner (or a person) answering, which
+  # clears the count. Dead = at least dead_runner_ticks of them AND the first one at least dead_runner_minutes old by its `ts` and the
+  # clock (NOW_EPOCH); a `ts` that is missing or not an ISO UTC time is never dead, never guessed. Read from the whole head's rows,
+  # before the transient post_failed rows below are dropped. A new head has its own rows, so starts at 0.
+  rd=$(jq -c --argjson n "$AUTOC_DEAD" --argjson mins "$AUTOC_DEADMIN" --argjson now "$NOW_EPOCH" 'map(.status) as $st
+    | ($st | to_entries | map(select(.value | IN("surfaced","announced","handed","runner_dead") | not)) | (last.key // -1)) as $last
+    | .[($last + 1):] as $tail
+    | ($tail | map(select(.status == "handed"))) as $h
+    | (try ($h[0].ts | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null) as $first
+    | {ticks: ($h | length), minutes: (if $first == null then null else (($now - $first) / 60 | floor) end),
+       dead: (($h | length) >= $n and $first != null and ($now - $first) >= ($mins * 60)),
+       reported: ($tail | any(.status == "runner_dead"))}' <<<"$lset")
+  rd_dead=0; [ "$(jq -r .dead <<<"$rd")" = true ] && rd_dead=1
   # a `--pr` key the union lacked skipped the sweep's pre-filters: the one on a terminal ledger status of this head still holds
   [ "$pr_only" = true ] && jq -e 'any(.[]; .status | IN("skipped","shadow_approve","auto_approved","shadow_comment","auto_approved_clean"))' >/dev/null <<<"$lset" && { dropped_done=$((dropped_done+1)); continue; }
   # the one case where our last review does not anchor my_head (a thread reply on a new head): it reads the live head, yet every review of ours there is a
@@ -474,7 +533,10 @@ while IFS= read -r row; do
     elif [ "$vstate" = APPROVED ] || [ "$vstate" = CHANGES_REQUESTED ]; then kind="done"   # our verdict stands on this head: watched while the PR is open
     elif { has reviewed || has auto_commented; } && ! jq -e '[.[] | select(.status=="surfaced" and .kind=="done")] | length > 0' >/dev/null <<<"$lset"; then kind="done"   # a review the kit posted: reported once
     else dropped_done=$((dropped_done+1)); continue; fi
-  elif [ -n "$my_head" ]; then kind=re_review
+  elif [ -n "$my_head" ]; then
+    # our kit review sits on an older head: a `skipped` status on the live head still reads as skipped (dropped, not a re-review row)
+    if has skipped; then dropped_skip=$((dropped_skip+1)); continue; fi
+    kind=re_review
   elif has skipped; then dropped_skip=$((dropped_skip+1)); continue
   elif has shadow_approve || has auto_approved || has shadow_comment || has auto_approved_clean; then dropped_done=$((dropped_done+1)); continue   # shadow_fallback stays: it is an ordinary row; a `held` row stays too (interactive pr-review still needs it); shadow_approve_clean alone is not done either — only the COMMENT posted beside it (auto_commented) is
   else kind=new; fi
@@ -510,7 +572,7 @@ while IFS= read -r row; do
   # STOP finding sent it back to the interactive walk — it stays an ordinary row but never re-counts toward
   # the cap), `uncertain` (a submit that ended in exit 7 with no review id) or blocked by `post_failed` rows (row-state.py 5d), capped at `max_per_tick` runners this tick.
   claimed_by=$(jq -r --arg k "$(tr '[:upper:]' '[:lower:]' <<<"$key")" '(.[$k] // []) | join(", ")' <<<"$CLAIMS" 2>/dev/null) || claimed_by=""
-  ac_eligible=false; ac_reason="mode off"
+  ac_eligible=false; ac_reason="mode off"; rd_row=null
   if [ "$AUTOC_MODE" != off ]; then
     if [ "${#PR_KEYS[@]}" -gt 0 ]; then ac_reason="single-PR run (--pr)"   # the slots and the claims' freed slot are read over every row: not readable here
     elif [ "$kind" = follow_up ]; then ac_reason="follow-up"
@@ -522,6 +584,7 @@ while IFS= read -r row; do
     elif [ "$post_failed" = 1 ]; then ac_reason="$pf"   # GitHub refused the request; a person fixes it (row-state.py 5d)
     elif in_list "$author" "$BOTS"; then ac_reason="bot author"
     elif ! jq -ne --argjson p "$prio_val" --argjson list "$AUTOC_PRIOS" '$list | index($p) != null' >/dev/null; then ac_reason="prio $prio_val not in auto_comment.prios"
+    elif [ "$rd_dead" = 1 ]; then ac_reason="runner died"   # the count and the age of the hand-overs are both reached, no ledger status since: no slot (#901)
     elif [ "$ac_count" -ge "$AUTOC_MAX" ]; then ac_reason="max_per_tick reached"
     else ac_eligible=true; ac_reason=""; ac_count=$((ac_count+1))
     fi
@@ -530,6 +593,7 @@ while IFS= read -r row; do
   # what they are with no claim file (`ac_pre`). A claimed row whose claim-free answer was a slot, the cap or the prio list
   # reads `claimed by <session>` and is never C; the slot it held is handed over after the cut (step 4), to a shown row only.
   ac_pre=$ac_eligible
+  [ "$ac_reason" = "runner died" ] && rd_row=$rd
   if [ -n "$claimed_by" ] && { [ "$ac_eligible" = true ] || [ "$ac_reason" = "max_per_tick reached" ] || [ "${ac_reason#prio }" != "$ac_reason" ]; }; then
     ac_eligible=false; ac_reason="claimed by $claimed_by"
   fi
@@ -539,11 +603,11 @@ while IFS= read -r row; do
     --argjson humans "$humans" --argjson approved "$approved" --argjson changes "$changes" --argjson threads "$threads" \
     --arg bot "$bot" --arg lstatus "$lstatus" --argjson surfaced "$surfaced" --argjson announced "$announced" --argjson deg "$deg" --argjson deep "$DEEP" --arg url "$(jq -r .html_url <<<"$pr")" --argjson auto "$auto" \
     --argjson req "$(jq -c '[.requested_reviewers[].login] + [.requested_teams[].slug | "@"+.]' <<<"$pr")" \
-    --argjson prio "$prio_val" --argjson mine "$mine_cur" --argjson ac_eligible "$ac_eligible" --arg ac_reason "$ac_reason" --arg claimed_by "$claimed_by" --argjson ac_pre "$ac_pre" \
+    --argjson prio "$prio_val" --argjson mine "$mine_cur" --argjson ac_eligible "$ac_eligible" --arg ac_reason "$ac_reason" --arg claimed_by "$claimed_by" --argjson ac_pre "$ac_pre" --argjson rdead "$rd_row" \
     '{repo:$repo, pr:$pr, head:$head, src:$src, kind:$kind, author:$author, title:$title, updated:$upd, base:$base,
       lines:($add+$del), files:$files, humans:$humans, approved:$approved, changes_requested:$changes, threads:$threads,
       bot:$bot, ledger:$lstatus, surfaced:$surfaced, announced:$announced, degraded:$deg, deep:(($add+$del)>$deep), url:$url, requested:$req, auto:$auto,
-      auto_comment: {eligible:$ac_eligible, reason:$ac_reason}, claimed_by:$claimed_by, ac_pre:$ac_pre,
+      auto_comment: {eligible:$ac_eligible, reason:$ac_reason}, claimed_by:$claimed_by, ac_pre:$ac_pre, runner_dead:$rdead,
       mine:$mine, prio:$prio}' >> "$OUT/candidates.jsonl"
 done < "$OUT/union.jsonl"
 # the cache for the next sweep: this sweep's clean entries over the old ones still in the union (a cap-deferred row keeps its entry)
@@ -555,7 +619,8 @@ if [ "$NO_CACHE" = 0 ]; then
 fi
 
 # 4. rank + present — `new` and `auto` are counted over the SHOWN rows, which are exactly the rows --mark-only records
-# The SHOWN rows (`.[:max_rows]`) are chosen first: every C-eligible row (it already holds a max_per_tick slot, so the
+# The SHOWN rows (`.[:max_rows]`) are chosen first: every row that just turned `runner died` and is not reported yet (#901: it lost the
+# C slot that kept it shown, and the brief must name it on this one sweep, so it keeps a place like a slot holder), then every C-eligible row (it already holds a max_per_tick slot, so the
 # runner must get it, whatever auto_comment.prios holds), then in rank order (a stable sort): the unseen rows that need the
 # user, the surfaced rows that need the user, the other unseen rows, the other surfaced rows, up to max_rows — so an unseen
 # row never hides behind surfaced rows, and a surfaced row that needs the user never loses its slot to an unseen sweep row.
@@ -574,14 +639,16 @@ NEED_DEF='def need: .kind != "done" and (.prio <= 3 or .kind == "follow_up" or (
 # true) goes to the next SHOWN row, in slot order, that is unclaimed and was deferred only by `max_per_tick reached`; a row
 # outside the shown set never gains C from a claim. `ac_pre` is dropped from queue.json.
 jq -s --argjson m "$MAXROWS" "$NEED_DEF"' def pre: (.ac_pre // .auto_comment.eligible // false);
+  def fresh: (.runner_dead != null and (.runner_dead.reported | not));
   def rk: sort_by([.prio, (if pre then 0 else 1 end), (.updated|explode|map(-.))]);
   def id: "\(.repo)#\(.pr)";
   . as $in | rk as $all
-  | ([$in[] | select(pre)][:$m]) as $e
-  | ([$all[] | select(pre | not)]) as $r
+  | ([$in[] | select(fresh)][:$m]) as $f
+  | ([$in[] | select(pre)][:($m - ($f | length))]) as $e
+  | ([$all[] | select((pre | not) and (fresh | not))]) as $r
   | ($r | sort_by(if (need and ((.surfaced|not))) then 0 elif need then 1 elif ((.surfaced|not) and .kind!="done") then 2 else 3 end)) as $ordered
-  | ($ordered[:($m - ($e|length))]) as $rs
-  | (($e + $rs) | rk) as $shown
+  | ($ordered[:($m - ($e|length) - ($f|length))]) as $rs
+  | (($f + $e + $rs) | rk) as $shown
   | ([$in[] | select(pre and ((.claimed_by // "") != ""))] | length) as $freed
   | ($shown | map(id)) as $sid
   | ([$in[] | select((.claimed_by // "") == "" and .auto_comment.reason == "max_per_tick reached" and (id as $k | $sid | index([$k]) != null)) | id][:$freed]) as $gain
@@ -611,6 +678,8 @@ newc=$(jq --argjson m "$MAXROWS" '[.[:$m][] | select((.surfaced|not) and .kind!=
 hiddenneeds=$(jq --argjson m "$MAXROWS" "$NEED_DEF"' [.[$m:][] | select(need and .surfaced)] | length' "$OUT/queue.json")
 hiddennew=$(jq --argjson m "$MAXROWS" '[.[$m:][] | select((.surfaced|not) and (.announced|not) and .kind!="done")] | length' "$OUT/queue.json")
 autoc=$(jq --argjson m "$MAXROWS" '[.[:$m][] | select(.auto.eligible // false)] | length' "$OUT/queue.json")
+# dead_new: shown rows that turned to `runner died` and are not yet reported (a `runner_dead` ledger row): news for exactly one sweep (#901)
+deadnew=$(jq --argjson m "$MAXROWS" '[.[:$m][] | select(.runner_dead != null and (.runner_dead.reported | not))] | length' "$OUT/queue.json")
 autocmt=$(jq --argjson m "$MAXROWS" '[.[:$m][] | select(.auto_comment.eligible // false)] | length' "$OUT/queue.json")
 # pending_auto: C-eligible rows (they hold a max_per_tick slot, so they are always shown unless max_per_tick > max_rows —
 # the cut ones still count, never silent) plus shown cap-deferred rows, with no terminal ledger status on this head, surfaced or not
@@ -627,7 +696,7 @@ if [ "$QUIET" = 0 ]; then
     | awk -F'\t' '{printf "%-4s %-28s %-10s %-4s %-18s %-9s %-7s %-14s %-24s %s\n",$1,$2,$3,$4,$5,$6,$7,$8,$9,$10}'
   echo "-- * = not surfaced before on this head; ! = over deep threshold ($DEEP lines); A = trivial-PR auto-approve eligible (mode=$AUTO_MODE); C = unattended auto-COMMENT eligible (mode=$AUTOC_MODE); ? = review state unavailable (see errors); LINES/F = added+deleted / files; HUMANS = last state per human reviewer; STATE = brief section (SKILL.md § Answer)"
 fi
-SUMMARY="summary: union=$total candidates=$cand shown=$shown new=$newc hidden_new=$hiddennew hidden_needs=$hiddenneeds auto=$autoc auto_mode=$AUTO_MODE auto_comment=$autocmt auto_comment_mode=$AUTOC_MODE pending_auto=$pendauto dropped(bots=$dropped_bot draft=$dropped_draft stale>${DAYS}d=$dropped_stale done=$dropped_done skipped=$dropped_skip approved=$dropped_approved cap=$dropped_cap failed=$dropped_fail) degraded=$degraded cache_hits=$cache_hits errors=$FAILS retries=$RETRIES out=$OUT"
+SUMMARY="summary: union=$total candidates=$cand shown=$shown new=$newc hidden_new=$hiddennew hidden_needs=$hiddenneeds auto=$autoc auto_mode=$AUTO_MODE auto_comment=$autocmt auto_comment_mode=$AUTOC_MODE pending_auto=$pendauto dead_new=$deadnew dropped(bots=$dropped_bot draft=$dropped_draft stale>${DAYS}d=$dropped_stale done=$dropped_done skipped=$dropped_skip approved=$dropped_approved cap=$dropped_cap failed=$dropped_fail) degraded=$degraded cache_hits=$cache_hits errors=$FAILS retries=$RETRIES out=$OUT"
 printf '%s\n' "$SUMMARY" > "$OUT/summary.txt"
 if [ "$BRIEF" = 1 ]; then
   # stdout carries the brief alone (or NO-OP); the summary line goes to stderr, where pr-scan-monitor.sh reads out= from it

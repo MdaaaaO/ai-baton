@@ -298,32 +298,58 @@ def prs_tsv_entries(path: Path) -> list[dict] | None:
     `sessions/archive/<stem>/` for an archived lane, whose stem may carry a `-YYYYMMDD` suffix); `None` when there is none.
     Each data row is `repo<TAB>pr<TAB>head7<TAB>state<TAB>ticket[<TAB>role]`; the header line alone means no open PR.
     A row whose `role` is `review` or `watch` (a `session-register CLAIM=` row, #784) is another author's PR this session
-    claimed, not its own: its entry carries `claim: <role>` and its text reads `<role> claim: <repo>#<n>`. A file with no row of the session's own (no role, or `author`) says nothing of its PRs: `session_open_prs` then reads the prose list."""
+    claimed, not its own: its entry carries `claim: <role>` and its text reads `<role> claim: <repo>#<n>`. A file with claim rows only says nothing of the session's own PRs: `session_open_prs` then reads the prose list; the five-column header alone says none."""
     f = path.parent / path.stem / "prs.tsv"
     try:
         lines = f.read_text(encoding="utf-8", errors="replace").split("\n")
     except OSError:
         return None
-    out = []
+    out, roles = [], []
     for ln in lines:
         c = ln.rstrip("\r").split("\t")
         if len(c) < 2 or c[0] == "repo" or not c[1].isdigit():
             continue
         repo, num = c[0], int(c[1])
         role = c[5].strip() if len(c) >= 6 else ""
+        roles.append(role)
         if role in ("review", "watch"):
             out.append({"repo": repo, "number": num, "url": pr_url(repo, num), "text": f"{role} claim: {repo}#{num}",
                         "claim": role})
             continue
         text = f"{repo}#{num}" + "".join(f" {x}" for x in c[2:] if x.strip())
         out.append({"repo": repo, "number": num, "url": pr_url(repo, num), "text": text})
-    return out
+    # a PR is listed once, whichever way its repository is spelled (`owner/repo` or the bare name, any case): a row with
+    # no role is the session's own and wins; a claim row of any role (author, review, watch) on that PR is dropped
+    def key(e):
+        return ((full_repo(e["repo"]) or e["repo"]).lower(), e["number"])
+    own = {key(e) for e, r in zip(out, roles) if not r}
+    seen, kept = set(), []
+    for e, r in zip(out, roles):
+        k = key(e)
+        if (r and k in own) or k in seen:
+            continue
+        seen.add(k)
+        kept.append(e)
+    return kept
+
+
+def render_wrote_header_only(path: Path) -> bool:
+    """True when the session's `prs.tsv` is the five-column header alone: what `swarm.py render` writes when no PR of its
+    ledger is open and no claim row is kept. `session.py` leaves the six-column header after a released claim, which
+    says nothing of the session's own PRs."""
+    try:
+        first = (path.parent / path.stem / "prs.tsv").read_text(encoding="utf-8", errors="replace").split("\n", 1)[0]
+    except OSError:
+        return False
+    return first.rstrip("\r").split("\t")[:1] == ["repo"] and first.rstrip("\r").count("\t") == 4
 
 
 def session_open_prs(path: Path, body: str) -> list[dict]:
-    """The open PRs of a session: its `prs.tsv`, else the prose `## Open PRs`. A `prs.tsv` with no authored row (claim rows only, or
-    the header alone after a release) falls back to the prose list too; the claims stay listed after it."""
+    """The open PRs of a session: its `prs.tsv`, else the prose `## Open PRs`. A `prs.tsv` with the five-column header alone (a render's) says no
+    open PR, with no fall-back; a six-column header alone (a released claim) or claim rows only fall back to the prose list, and the claims stay listed after it."""
     t = prs_tsv_entries(path)
+    if t == [] and render_wrote_header_only(path):  # `swarm.py render` found no open PR: the prose list may be stale
+        return []
     if any("claim" not in e for e in t or []):
         return t
     return open_prs(gen_sessions.section(body, OPEN_PRS_HEADING)) + (t or [])

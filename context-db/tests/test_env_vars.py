@@ -5,8 +5,10 @@ allowed to be undocumented), every documented variable is still read by somethin
 and the plugin's `userConfig`. Stdlib unittest, no model judgement. Run: make -C .claude/context-db test."""
 from __future__ import annotations
 import json
+import os
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -32,17 +34,23 @@ PY_ENV = re.compile(r"os\.(?:environ\.get|environ\[|getenv)\(\s*[\"']([A-Z][A-Z0
 SH_ENV = re.compile(r"\$\{([A-Z][A-Z0-9_]*)(?::?[-=?+])")
 
 
+def walk_files(kit: Path):
+    """Every file under `kit`, sorted, never descending into a SKIP_DIRS directory (`.git`, `.worktrees`, caches...)."""
+    out = []
+    for root, dirs, files in os.walk(kit):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        # a worktree's `.git` is a file; a dangling symlink or a FIFO is no file to read (rglob + is_file() skipped them too)
+        out.extend(Path(root, f) for f in files if f not in SKIP_DIRS and os.path.isfile(os.path.join(root, f)))
+    return sorted(out)
+
+
 def scan_env_reads(kit: Path = KIT) -> dict[str, set[str]]:
     """name -> the tracked-file paths (relative to `kit`) that read it, across every `.py`, `.sh`,
     `Makefile`/`*.mk` and `hooks.json` file the scan covers. The one helper both tests below and
     `docs/env-vars.md`'s rows are built from — never hand-read scripts to fill in a row."""
     found: dict[str, set[str]] = {}
-    for p in sorted(kit.rglob("*")):
-        if not p.is_file():
-            continue
+    for p in walk_files(kit):
         rel = p.relative_to(kit)
-        if set(rel.parts) & SKIP_DIRS:
-            continue
         if p.suffix == ".py":
             text = p.read_text(encoding="utf-8", errors="replace")
             for m in PY_ENV.finditer(text):
@@ -146,9 +154,7 @@ CONFIG_CLI_CALL = re.compile(r"kit_profile\.py\"?\s+get\s+([\w.]+)")
 
 def scan_config_keys(kit: Path = KIT) -> dict[str, set[str]]:
     found: dict[str, set[str]] = {}
-    for p in sorted(kit.rglob("*")):
-        if not p.is_file() or (set(p.relative_to(kit).parts) & SKIP_DIRS):
-            continue
+    for p in walk_files(kit):
         if p.suffix not in (".py", ".sh"):
             continue
         text = p.read_text(encoding="utf-8", errors="replace")
@@ -178,6 +184,21 @@ def discovery_config_keys(kit: Path = KIT) -> set[str]:
             if fact.get("target") == "config":
                 keys.add(fact["key"])
     return keys
+
+
+class WalkFiles(unittest.TestCase):
+    def test_a_dangling_symlink_and_the_skipped_directories_are_not_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            kit = Path(d)
+            (kit / "skills").mkdir()
+            (kit / "skills" / "ok.py").write_text('import os\nos.environ.get("A_B")\n')
+            (kit / "skills" / "dangling.py").symlink_to(kit / "nowhere.py")
+            for hidden in (".git", ".worktrees", "tests"):
+                (kit / hidden).mkdir()
+                (kit / hidden / "hidden.py").write_text('import os\nos.environ.get("HIDDEN_X")\n')
+            self.assertEqual([str(p.relative_to(kit)) for p in walk_files(kit)], ["skills/ok.py"])
+            self.assertEqual(scan_env_reads(kit), {"A_B": {"skills/ok.py"}})
+            self.assertEqual(scan_config_keys(kit), {})
 
 
 class ConfigKeyParity(unittest.TestCase):

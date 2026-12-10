@@ -190,6 +190,8 @@
       "worker_forks": 4,
       "worker_minutes": null,
       "split_turns": 10,
+      "tokens": 4000000,
+      "cache_read": 50000000,
       "hard_stop": false
     }
   },

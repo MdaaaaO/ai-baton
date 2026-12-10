@@ -2,7 +2,7 @@
 name: session-handoff
 description: "Flushes durable knowledge before a session ends or a ticket/PR/epic step lands: context doc, priorities, indexes, stats, the next-session prompt; then stops monitors, closes the registry row, ends with the close line. Invoke when finishing work, before ending a session, or on \"wrap up / hand off / update context\"."
 metadata:
-  version: "49"
+  version: "50"
   updated: "2026-12-10"
   reviewed: "2026-11-05"
 user-invocable: true
@@ -184,7 +184,7 @@ end"** rules in `$BATON/WORKSPACE.md` (the shared body of the root `CLAUDE.md`).
     volume fills) and its heartbeat keeps touching a row nobody works on. The ones already left behind:
     `bash $BATON/skills/session-register/zombie-sweep.sh` lists them, `--kill` ends them
     (`skills/session-register/reference/lifecycle.md` § Zombie sweep); `kit-health` § 4 warns while one runs. A pane left
-    open is ended by the daily sweep (SIGTERM, exit code 143) with a notice in the pane; no work is lost.
+    open is ended by a zombie sweep (the heartbeat's daily run, or one run by hand; SIGTERM, exit code 143) with a notice in the pane; no work is lost.
 
 ## Done when
 
