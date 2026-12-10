@@ -30,7 +30,7 @@ into a new event.
 
 ## No bot configured
 
-`github.review_bot` empty is the default on most machines. The watcher prints which mode it is in on the first
+The review bot is resolved per repo (`kit_profile.py review-bot <owner/repo>`: the repo's entry in `github.review_bots`, a login or `""` for off, else the machine-wide `github.review_bot`); empty is the default on most machines. The watcher prints which mode it is in on the first
 line (`pr-watch: bot mode …` / `pr-watch: no-bot mode … — gating on CI + human review only`, stderr) and never
 polls for a bot Assessment: no `BOT REVIEW` line, no wait, no paginated `reviews` fetch for it every cycle.
 `pr-merge.sh` does the same on its own first line — the merge gate becomes `mergeStateStatus CLEAN` +

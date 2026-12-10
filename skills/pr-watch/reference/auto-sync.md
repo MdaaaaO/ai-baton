@@ -8,7 +8,7 @@ round trip later (a stale base can make a bot's regenerated tree show deletions 
   `PUT pulls/N/update-branch` with `expected_head_sha` (GitHub-signed merge commit) and logs `SYNCED`
   to stderr (the Monitor output file) — bookkeeping, not a decision, so it never wakes the session; the
   SKILL.md standing rule (`git fetch` + rebase before any further worktree push) is what a session reads
-  instead of an event for this. An approval by the configured review bot (`github.review_bot`) or by a login in the configured
+  instead of an event for this. An approval by the configured review bot of the repo (`kit_profile.py review-bot <o>/<r>`) or by a login in the configured
   `github.bots` list (which covers the identity auto-merge.yml's own approval carries — a different
   login than the review bot's own account when it posts its Assessment; never hardcoded, gh-cli
   SKILL.md) does not count as that human approval: a PR approved only by one of
@@ -28,7 +28,7 @@ round trip later (a stale base can make a bot's regenerated tree show deletions 
   the sync attempt is skipped for that cycle, retried on the next one.
 - The merge commit it lands is not reported again: the next poll recognises it (a two-parent `web-flow`
   commit whose first parent is the head it synced from) and tracks it silently — no `HEAD MOVED` after
-  `SYNCED`. In bot mode the watcher then removes and re-adds `github.review_bot` as a requested reviewer
+  `SYNCED`. In bot mode the watcher then removes and re-adds that review bot as a requested reviewer
   itself (DELETE then POST, as `pr-merge.sh` does — a plain POST is a no-op on a merge-commit head), only
   once that commit is the head, since a request sent earlier would review a head about to be replaced.
   A failed re-request is a `RE-REQUEST … failed` line. Any other move — a push landing in between — is a
