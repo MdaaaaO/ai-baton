@@ -122,6 +122,45 @@ class RuleParagraphMarkupAndNearCopies(unittest.TestCase):
         self.assertFalse(kit_verify._allowed(f, "another paragraph"))
 
 
+class FooterSurfaces(unittest.TestCase):
+    """DW-3 of #807: WORKSPACE.md's footer rule and session-register name the same surfaces in the same words."""
+    RULE = "- No AI attribution anywhere; every PR body and PR comment on your own PRs ends with\n  `kit_profile.py footer` only.\n"
+    SKILL = FM + "The footer line. It is the last line of every PR body and PR\ncomment on your own PRs (`pr-open`, `pr-watch`).\n"
+
+    def run_on(self, workspace: str, skill: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            kit = Path(tmp)
+            (kit / "WORKSPACE.md").write_text(workspace, encoding="utf-8")
+            (kit / kit_verify.FOOTER_SKILL).parent.mkdir(parents=True)
+            (kit / kit_verify.FOOTER_SKILL).write_text(skill, encoding="utf-8")
+            errors: list[str] = []
+            kit_verify.check_footer_surfaces(errors, kit)
+            return errors
+
+    def test_the_kits_own_files_name_the_same_surfaces(self):
+        errors: list[str] = []
+        kit_verify.check_footer_surfaces(errors)
+        self.assertEqual(errors, [])
+        ws = kit_verify.footer_surfaces((kit_verify.KIT / "WORKSPACE.md").read_text(encoding="utf-8"),
+                                        kit_verify.FOOTER_RULE_SURFACES)
+        self.assertEqual(ws, "every PR body and PR comment on your own PRs")
+
+    def test_same_words_across_a_line_break_pass(self):
+        self.assertEqual(self.run_on(self.RULE, self.SKILL), [])
+
+    def test_a_different_scope_fails(self):
+        errors = self.run_on("- No AI attribution anywhere; own PRs/comments end with `kit_profile.py footer` only.\n", self.SKILL)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("'own PRs/comments'", errors[0])
+        self.assertIn("'every PR body and PR comment on your own PRs'", errors[0])
+
+    def test_a_missing_sentence_is_a_finding(self):
+        self.assertEqual(len(self.run_on("- No AI attribution anywhere.\n", self.SKILL)), 1)
+        errors = self.run_on(self.RULE, FM + "The footer is printed by the hook.\n")
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(kit_verify.FOOTER_SKILL, errors[0])
+
+
 
 class Kgh(unittest.TestCase):
     """bin/kgh: eval the kit's gh-env exports, then exec gh with the same arguments (#787)."""

@@ -1,18 +1,13 @@
 # Workspace — shared Claude Code context (core)
 
-The **environment-agnostic body** of the workspace `CLAUDE.md`. The root `CLAUDE.md` (personal) says
-who the user is, then imports this file and the environment's prose (`.context/reference/environment.md`).
-Everything below holds everywhere; environment differences live in the env store and `environment.md`.
-Identity is `WORKSPACE_*` (`/plugin configure ai-baton`, else `.claude/settings.local.json`), never here.
-Kit reference: `$BATON/README.md`.
-
 ## Rules (always on)
 
 **Communication**
 - Open decisions go in one `AskUserQuestion` carousel (top option `(Recommended)`), never prose — no
   question, offer ("tell me if you want X") or a "waits for you" list; no tool → a numbered
   `Decisions` block (`docs/carousel.md`).
-- No AI attribution anywhere; own PRs/comments end with `kit_profile.py footer` only.
+- No AI attribution anywhere; every PR body and PR comment on your own PRs ends with
+  `kit_profile.py footer` only.
 - Asks/status pings: 1–3 plain sentences — link + one clause + who must act, no bold
   templates; link existing detail, never restate it. Headers/bullets/tables only for messages
   bundling several items.
@@ -31,13 +26,10 @@ Kit reference: `$BATON/README.md`.
   relaying or drafting.
 - Standing go: once a step is agreed and gated, start it — stop only for signing, unplanned
   destructive prod actions or genuine scope changes.
-- Every PR we open carries labels — type + area (+ risk where it applies) from the repo's label
-  set; a PR without labels is not open (`pr-open` step 3).
 - Every commit/PR title follows the repo's **commit style** — Conventional Commits
   (`type(scope): description`, tracker key inside, ≤72 chars) unless overridden;
   `commit_style.py resolve|check|title` decides; never infer it from the log or add a marker to
   someone else's repo. Spec: `docs/commit-style.md`.
-- A kit PR never edits `metadata.version`/`updated`; the release bumps them.
 - Never resolve a PR review thread waiting on a named third party — the open thread is the merge gate —
   unless the commenter approved after our reply; then resolve their threads ourselves.
 
@@ -103,31 +95,19 @@ Specs: `docs/env-facts.md`, `docs/new-environment.md`.
   ownership in one `SendMessage` before editing — a worktree isolates branch/HEAD, not directory access.
 - **PR watches:** one multi-PR `pr-watch` Monitor per repo per session; every open PR has one watcher.
   Watches die with their session; the successor re-arms them.
-- **Kit changes are PR-only.** The kit checkout (`.claude/` or a clone) stays on `main`;
-  edit in `.worktrees/kit_<topic>` off `origin/main`, open a PR (`CONTRIBUTING.md`).
 
 ## Skills
 
 Only names/descriptions load each session; the body loads on invoke. **Never rely on a skill for an
-always-on rule** — those are § Rules above (and in `environment.md`). Triggers:
-
-- session start → `session-register` · step lands/closing → `session-handoff`, then `session-retro`
-- own PR → `pr-open`, then `pr-watch`; a watch line → `pr-event-brief`
-- someone else's PR → `pr-scan` (queue) / `pr-review` (never the user's own)
-- tracker step → `ticket-open`/`ticket-pickup`/`ticket-update`/`ticket-close`
-- any non-trivial `gh` loop or count → `gh-cli` first · a README/CONTRIBUTING → `repo-docs`
-- `NEEDS <fact>`/new machine → `env-init` · plugin install → `kit-setup` · sync/kit change → `kit-health`;
-  memory over budget → `memory-prune`
-- signed-commits repos → `sign-queue` · weekly → `self-assessment` · spend → `cost-report`
-- chat draft → `slack-draft` · docs-page comments → `notion-page-review` · `requires`-gated rest: `environment.md`
+always-on rule** — those are § Rules above (and in `environment.md`). Order: `session-handoff`, then
+`session-retro`; `pr-open`, then `pr-watch`; `gh-cli` before any non-trivial `gh` loop or count; `pr-review`
+never on the user's own PR; `requires`-gated skills: `environment.md`.
 
 ## Cost & context hygiene
 
 Caching: a stable prefix re-reads each turn at ~0.1× input; editing `CLAUDE.md`, an import, skill
 description or tool list invalidates it, re-billing open sessions next turn —
-**batch always-on edits into one PR**. Auto-compact backstop: a clone gets it from the kit's
-`settings.json`; a plugin install ships none — set `/autocompact 200k` (cloud:
-`CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000`).
+**batch always-on edits into one PR**.
 
 - **Load by task:** `INDEX.md`, then only needed leaf docs. **Read slices** (`grep`,
   `Read` with offset+limit) and pipe big output to a count or scratch file.

@@ -41,7 +41,10 @@ under a renamed kind (`kb.py migrate` moves them).
     "added/retired <year>" in body prose warns (frontmatter, fenced blocks and inline code are exempt) —
     history lives in git and `docs/decisions/`.
   - docs/loading.md's `<!-- kit-verify:<key> -->` numbers must match what this run just computed (`--loading-table`
-    prints them, then every unit's body lines and bytes largest first, without running the rest of the checks).
+    prints them, then every unit's body lines and bytes largest first, without running the rest of the checks);
+    the always-on sizes and caps are among them (a warning here; the engine suite's test_always_on_budget fails
+    on it), so a lowered cap cannot leave a hand-typed number behind.
+  - `WORKSPACE.md` names the surfaces the session footer ends in the same words as `session-register` (#807).
 With --stale N also lists units whose `reviewed` is older than N days (warning, not an error). Two more
 non-blocking notes, always on: a description that names no trigger ("Use when …", or plain "when …") or reads
 in the first person, and a `reviewed:` day the file's last commit postdates once that day has ended everywhere on
@@ -199,11 +202,13 @@ def validate_manifests_kit() -> list[str]:
 
 
 # Always-on prefix budget (bytes): these files load into every session's cached prefix, so their size is
-# re-billed on every turn. WORKSPACE.md was 25 KB before its trim; the cap sits deliberately just above the
-# trimmed size so every addition must earn its bytes. The template cap followed its own trim (2.0 KB).
+# re-billed on every turn. WORKSPACE.md was 25 KB before its first trim and 10 KB before its second (#807, the
+# kit-contributor lines, the setup advice and the skill trigger list moved to the files that load when they are
+# needed); the cap sits just above the trimmed size so every addition must earn its bytes. The template cap
+# followed its own trim (2.0 KB). docs/loading.md quotes these caps through generated spans (`budget_span_values`).
 ALWAYS_ON_BUDGET = {
     "CLAUDE.md": 600,  # the kit's own memory file: Claude Code loads .claude/CLAUDE.md into every workspace session too
-    "WORKSPACE.md": 10_000,
+    "WORKSPACE.md": 8_500,
     "environment-template/environment.md": 2_200,
 }
 
@@ -391,6 +396,37 @@ def check_workspace_kit_paths(errors: list[str]) -> None:
             errors.append(f"WORKSPACE.md:{n}: cites `{m.group(0)}` — write `$BATON/…`, the kit root on both install paths (#3)")
 
 
+FOOTER_SKILL = "skills/session-register/SKILL.md"
+# session-register's sentence: "It is the last line of <surfaces> (`pr-open`, …)"; WORKSPACE.md's rule bullet:
+# "…; <surfaces> ends with `kit_profile.py footer` only."
+FOOTER_SKILL_SURFACES = re.compile(r"\bIt is the last line of (.+?) \(")
+FOOTER_RULE_SURFACES = re.compile(r";\s*([^;]+?)\s+ends? with `kit_profile\.py footer`")
+
+
+def footer_surfaces(text: str, pattern: re.Pattern) -> str | None:
+    """The surfaces phrase `pattern` captures in `text`, its whitespace folded (a line break is a space)."""
+    m = pattern.search(" ".join(text.split()))
+    return m.group(1).strip() if m else None
+
+
+def check_footer_surfaces(errors: list[str], kit: Path = KIT) -> None:
+    """The footer's scope is stated twice, once always on (`WORKSPACE.md` § Rules) and once where the footer is
+    explained (`session-register`): both must name the same surfaces in the same words (#807), so a reader of
+    either learns one scope. Either sentence missing is a finding too: the comparison cannot run on it."""
+    ws_p, sr_p = kit / "WORKSPACE.md", kit / FOOTER_SKILL
+    if not ws_p.is_file() or not sr_p.is_file():
+        return  # a missing WORKSPACE.md is check_always_on_budget's finding; a kit without the skill has no second home
+    ws = footer_surfaces(ws_p.read_text(encoding="utf-8", errors="replace"), FOOTER_RULE_SURFACES)
+    sr = footer_surfaces(sr_p.read_text(encoding="utf-8", errors="replace"), FOOTER_SKILL_SURFACES)
+    if ws is None:
+        errors.append("WORKSPACE.md: no footer rule of the shape \"…; <surfaces> ends with `kit_profile.py footer` only\" (#807)")
+    if sr is None:
+        errors.append(f"{FOOTER_SKILL}: no sentence \"It is the last line of <surfaces> (…\" naming the footer's surfaces (#807)")
+    if ws is not None and sr is not None and ws != sr:
+        errors.append(f"WORKSPACE.md names the footer's surfaces as {ws!r}, {FOOTER_SKILL} as {sr!r} — "
+                      "use the same words in both (#807)")
+
+
 INSTALL_ONE_LINER = re.compile(r"claude plugin list --json\s*\|\s*python3 -c")
 
 
@@ -501,16 +537,64 @@ def write_loading_table(values: dict[str, str], *, force: bool = False) -> dict[
     return notes
 
 
+def _always_on_size(rel: str) -> int:
+    """An always-on file's size as the budget counts it: checkout-independent, so a core.autocrlf clone measures
+    the same bytes as the one that wrote the file."""
+    return len((KIT / rel).read_bytes().replace(b"\r\n", b"\n"))
+
+
+ROOT_SKELETON = "CLAUDE.example.md"  # the root CLAUDE.md a machine is seeded with, before the user's preamble
+
+
+def budget_span_values(desc_bytes: int | None = None) -> dict[str, str]:
+    """The exact text of each budget marker in docs/loading.md (#807): the measured size and the cap of every
+    always-on file the doc's layer-1 table lists, the first byte count each cap fails at, the description
+    total's cap, and layer 1's sum from the kit (root skeleton, both always-on files, every description; pass
+    `desc_bytes` when `loading_numbers()` was already read). Read from `ALWAYS_ON_BUDGET` and `DESC_TOTAL_BYTES` themselves, so lowering a cap here and
+    forgetting the doc fails the drift check instead of leaving a hand-typed number behind. A measured size ends
+    in `-bytes` and so takes the byte tolerance; a cap is matched exactly. A missing file is the budget check's
+    finding (`check_always_on_budget`), so its measured span is left out here rather than reported twice."""
+    out: dict[str, str] = {}
+    total = 0
+    if (KIT / ROOT_SKELETON).is_file():
+        total += _always_on_size(ROOT_SKELETON)
+        out["skeleton-bytes"] = f"{total:,} B"
+    for key, rel in (("workspace", "WORKSPACE.md"), ("env-template", "environment-template/environment.md")):
+        cap = ALWAYS_ON_BUDGET[rel]
+        if (KIT / rel).is_file():
+            size = _always_on_size(rel)
+            total += size
+            out[f"{key}-bytes"] = f"{size:,} B"
+        out[f"{key}-cap"] = f"{cap:,} B"
+        out[f"{key}-fail"] = f"{cap + 1:,} B"
+    out["desc-cap"] = f"{DESC_TOTAL_BYTES:,} B"
+    out["desc-fail"] = f"{DESC_TOTAL_BYTES + 1:,} B"
+    out["layer1-bytes"] = f"{total + (desc_bytes if desc_bytes is not None else loading_numbers()['desc_bytes']):,} B"
+    return out
+
+
+def check_budget_spans(errors: list[str]) -> None:
+    """docs/loading.md's budget numbers are generated like its unit counts (#807): every key of
+    `budget_span_values()` needs its marker, and a hand edit inside one is a finding. A kit-verify run reports
+    the findings as warnings, because engine tests lower `DESC_TOTAL_BYTES` in-process to probe the budget lines;
+    the engine suite's tests.test_always_on_budget fails the pull request on any of them."""
+    _check_marker_values(budget_span_values(), errors)
+
+
 def check_loading_table_drift(errors: list[str]) -> None:
     """docs/loading.md quotes these numbers in prose; `<!-- kit-verify:<key> --><!-- /kit-verify:<key> -->` marks
     the exact span so a later PR's description or a new skill's body cannot leave it stale — the same
     discipline `pr-open`'s diagram set uses against the diff. Missing markers are reported once, not
     silently accepted (a doc that has not adopted the markers yet still needs updating by hand)."""
+    _check_marker_values(loading_table_values(), errors)
+
+
+def _check_marker_values(values: dict[str, str], errors: list[str]) -> None:
     if not LOADING_MD.is_file():
         return
     text = LOADING_MD.read_text(encoding="utf-8")
     have = {m.group(1): m.group(2) for m in LOADING_MARKER.finditer(text)}
-    for key, want in loading_table_values().items():
+    for key, want in values.items():
         if key not in have:
             errors.append(f"docs/loading.md: no <!-- kit-verify:{key} --> marker — add one around the number and "
                           "re-run `kit_verify.py --loading-table --write`")
@@ -525,8 +609,7 @@ def check_always_on_budget(errors: list[str]) -> None:
         if not p.exists():
             errors.append(f"{rel}: missing (always-on file)")
             continue
-        # checkout-independent: a core.autocrlf clone must not fail with nothing to fix
-        size = len(p.read_bytes().replace(b"\r\n", b"\n"))
+        size = _always_on_size(rel)
         if size > cap:
             errors.append(f"{rel}: {size} bytes > {cap} always-on budget — this file loads into every session; "
                           "trim it or move detail into a skill/doc that loads on demand")
@@ -1224,7 +1307,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("units", nargs="*", type=Path, help="skill/agent files or dirs to verify (default: every unit; skips the kit-wide totals)")
     a = ap.parse_args(argv)
     if a.loading_table:
-        values = loading_table_values()
+        n = loading_numbers()
+        values = {**loading_table_values(n), **budget_span_values(n["desc_bytes"])}
         notes = write_loading_table(values, force=a.force) if a.write else {}
         for key, val in values.items():
             note = notes.get(key)
@@ -1269,6 +1353,8 @@ def main(argv: list[str] | None = None) -> int:
             check_make_targets(errors)
             check_issue_refs(errors)
             check_loading_table_drift(errors)
+            check_budget_spans(warn)
+            check_footer_surfaces(errors)
             check_rule_homes(errors, warn=warn)
         desc_total = 0
         desc_sizes: list[tuple[int, str]] = []
