@@ -24,11 +24,16 @@ moot item no longer applies). A closed row stays in the file. A session with no 
         the open rows of every live session (a registry row not `ended`), oldest first
 
 `table` is the closing table of a reply (`docs/carousel.md` § Two leaks that are breaches too): one markdown row per
-item with its action, its link, since when (with its age) and its state. `tsv` is the file's own columns (`--all`
+item with its id, its action, its link, since when (with its age) and its state. `tsv` is the file's own columns (`--all`
 adds a leading `session` column). Nothing open prints `no open user action`.
 
-Exit codes: 0 ok; 1 `close` of an id that is not in the file; 2 a usage error, a bad value (an unknown state, a tab
-or newline in a value, a `now` item without a link) or a file that cannot be read or written (one stderr line;
+`add` and `close` refuse a session with no registry row (`sessions/<name>.md`): an item stored there is never read.
+Rows are cut at `\n` only and line 1 must be the header exactly; a value holding a control character (a tab, any
+line break, U+2028) is refused.
+
+Exit codes: 0 ok; 1 `close` of an id that is not in the file; 2 a usage error, a bad value (an unknown state, a
+control character in a value, a `now` item without a link, a session with no registry row) or a file that cannot be
+read or written, or whose line 1 is not the header (one stderr line;
 `list --all` still prints the rows of the files it could read, one stderr line per file it could not).
 The content root is kit_profile.context_root() (CONTEXT_ROOT, else docs/layout.md's default). Stdlib only.
 """
@@ -37,6 +42,7 @@ import argparse
 import os
 import re
 import sys
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -58,6 +64,10 @@ class Fail(Exception):
     """A usage, value or I/O problem: main prints it as one stderr line and exits 2."""
 
 
+class BadFile(Fail):
+    """An `asks.tsv` whose line 1 is not HEADER: refused by every command, read as no item by the hook."""
+
+
 def sessions_dir() -> str:
     """`<content-root>/sessions`, resolved when asked (a hook or a test sets CONTEXT_ROOT before the first call)."""
     import kit_profile  # noqa: E402  — same dir; imported late so a caller that passes its own dir never resolves one
@@ -75,39 +85,56 @@ def check_name(name: str) -> str:
 
 
 def check_value(label: str, value: str) -> str:
-    """One cell: no tab or line break (each would break the row); leading and trailing blanks dropped."""
+    """One cell: no control character (a tab, any line break `str.splitlines` knows, U+2028, U+2029, NEL, a form feed,
+    the separators 0x1c-0x1e), each of which could cut the row on a later read; leading and trailing blanks dropped."""
     if not isinstance(value, str):
         raise Fail(f"{label} is missing")
-    if "\t" in value or "\n" in value or "\r" in value:
-        raise Fail(f"{label} holds a tab or a line break: one line, no tab")
+    bad = sorted({f"U+{ord(c):04X}" for c in value if unicodedata.category(c) in ("Cc", "Zl", "Zp")})
+    if bad:
+        raise Fail(f"{label} holds a tab, a line break or another control character ({', '.join(bad)}): one plain line")
     return value.strip()
+
+
+def check_registered(name: str, sess_dir: str | None = None) -> str:
+    """`name` with a registry row (`sessions/<name>.md`): an item stored under any other name is never read."""
+    if not os.path.isfile(os.path.join(sess_dir or sessions_dir(), f"{check_name(name)}.md")):
+        raise Fail(f"no registry row sessions/{name}.md: register the session first, or check the name")
+    return name
 
 
 def path_of(name: str, sess_dir: str | None = None) -> str:
     return os.path.join(sess_dir or sessions_dir(), check_name(name), FILE)
 
 
-def parse(text: str) -> list[dict]:
-    """The rows of an `asks.tsv` text as dicts of COLUMNS; the header, blank lines and a row without an id are skipped,
-    a row with fewer columns reads the missing ones as ''."""
+def parse(text: str, where: str = FILE) -> list[dict]:
+    """The rows of an `asks.tsv` text as dicts of COLUMNS. Rows are cut at `\n` only (never at the other breaks
+    `str.splitlines` knows, so a value that holds one reads back whole); line 1 must be HEADER exactly, else Fail (a
+    BOM or another column order would read the header as an item). An empty text has no row; blank lines and a row
+    without an id are skipped, a row with fewer columns reads the missing ones as ''."""
+    lines = [ln[:-1] if ln.endswith("\r") else ln for ln in text.split("\n")]
+    if not text:
+        return []
+    if lines[0] != HEADER:
+        raise BadFile(f"{where}: line 1 is not the header `{HEADER.replace(chr(9), ' ')}` (tab-separated): fix the file by hand")
     rows = []
-    for ln in text.splitlines():
-        if not ln.strip() or ln.startswith("id\t"):
+    for ln in lines[1:]:
+        if not ln.strip():
             continue
-        cells = ln.rstrip("\r").split("\t")
+        cells = ln.split("\t")
         cells += [""] * (len(COLUMNS) - len(cells))
-        row = dict(zip(COLUMNS, (c.strip() for c in cells[:len(COLUMNS)])))
+        row = dict(zip(COLUMNS, cells[:len(COLUMNS)]))
         if row["id"]:
             rows.append(row)
     return rows
 
 
 def read_file(path: str) -> list[dict]:
-    """The rows of the file at `path`; [] when there is none (an old session has no item). OSError and
-    UnicodeDecodeError go to the caller: an unreadable file is not an empty one."""
+    """The rows of the file at `path`; [] when there is none (an old session has no item). OSError,
+    UnicodeDecodeError and Fail (a file whose line 1 is not the header) go to the caller: an unreadable file is not
+    an empty one."""
     try:
-        with open(path, encoding="utf-8") as fh:
-            return parse(fh.read())
+        with open(path, encoding="utf-8", newline="") as fh:
+            return parse(fh.read(), path)
     except FileNotFoundError:
         return []
 
@@ -149,7 +176,7 @@ def add(name: str, action: str, link: str = "", state: str = "now", recheck: str
     if state == "now" and not link:
         raise Fail("a `now` item needs --link: the direct link, else the pane ref or the command")
     recheck = check_value("--recheck", recheck or "") or "user"
-    path = path_of(name, sess_dir)
+    path = path_of(check_registered(name, sess_dir), sess_dir)
     with locked(path):
         rows = read_file(path)
         row = {"id": _next_id(name, rows), "action": action, "link": link or NO_LINK, "since": since or now_stamp(),
@@ -162,7 +189,7 @@ def close(name: str, item: str, reason: str = "done", sess_dir: str | None = Non
     """Close the row `item`: (the row, True) when this call closed it, (the row, False) when it was closed already,
     (None, False) when the file has no such id."""
     reason = check_value("--reason", reason or "") or "done"
-    path = path_of(name, sess_dir)
+    path = path_of(check_registered(name, sess_dir), sess_dir)
     with locked(path):
         rows = read_file(path)
         for r in rows:
@@ -218,7 +245,7 @@ def all_open(sess_dir: str | None = None) -> tuple[list[dict], list[str]]:
     for name, _ in live_sessions(d):
         try:
             got = read_file(os.path.join(d, name, FILE))
-        except (OSError, UnicodeDecodeError) as e:
+        except (OSError, UnicodeDecodeError, Fail) as e:
             problems.append(f"{name}/{FILE} · {type(e).__name__}")
             continue
         rows += [dict(r, session=name) for r in got if is_open(r)]
@@ -258,21 +285,24 @@ def age(since: str, now: datetime | None = None) -> str:
     return f"{s // 86400}d"
 
 
-def _cell(v: str) -> str:
+def cell(v: str) -> str:
+    """A value as the table prints it: `|` escaped as `\\|`. The Stop hook compares a reply's cells with the link
+    escaped the same way, so a link holding `|` is found in the table as printed."""
     return (v or "").replace("|", "\\|")
 
 
 def render_table(rows: list[dict], with_session: bool = False, now: datetime | None = None) -> str:
-    """The closing table of a reply: action, link, since (with its age), state; `session` first for `--all`."""
+    """The closing table of a reply: id (what `close` takes), action, link, since (with its age), state; `--all` adds
+    `session` after the id."""
     if not rows:
         return NOTHING + "\n"
-    head = (["session"] if with_session else []) + ["action", "link", "since", "state"]
+    head = ["id"] + (["session"] if with_session else []) + ["action", "link", "since", "state"]
     out = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for r in rows:
         since = f"{r['since'][:16].replace('T', ' ')} UTC ({age(r['since'], now)})" if r["since"] else "?"
         state = r["state"] + (f", closed {r['closed'][:10]}: {r['reason']}" if r.get("closed") else "")
-        cells = ([r.get("session", "")] if with_session else []) + [r["action"], r["link"], since, state]
-        out.append("| " + " | ".join(_cell(c) for c in cells) + " |")
+        cells = [r["id"]] + ([r.get("session", "")] if with_session else []) + [r["action"], r["link"], since, state]
+        out.append("| " + " | ".join(cell(c) for c in cells) + " |")
     return "\n".join(out) + "\n"
 
 

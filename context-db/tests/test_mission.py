@@ -210,8 +210,8 @@ def write_sessions(root: Path) -> None:
     write(root, "sessions/_ledger.md", ledger_text())
     asks = "id\taction\tlink\tsince\tstate\trecheck\tclosed\treason\n"  # the open user actions per lane
     write(root, "sessions/kit-alpha/asks.tsv", asks
-          + "kit-alpha:1\taccept build 12\thttps://ci.example/b/12\t2026-10-10T08:00:00Z\tnow\tcheck status\t\t\n"
-          + "kit-alpha:2\tsend the draft\thttps://chat.example/d/7\t2026-10-08T08:00:00Z\toptional\tuser\t"
+          + "kit-alpha:1\taccept build 12\thttps://github.com/acme/widgets/actions/runs/12\t2026-10-10T08:00:00Z\tnow\tcheck status\t\t\n"
+          + "kit-alpha:2\tsend the draft\thttps://github.com/acme/widgets/pull/7\t2026-10-08T08:00:00Z\toptional\tuser\t"
             "2026-10-09T08:00:00Z\tmoot: answered in the thread\n")
     write(root, "sessions/kit-gamma/asks.tsv", asks
           + "kit-gamma:1\tanswer the carousel\tpane widgets-2\t2026-10-09T08:00:00Z\tnow\tuser\t\t\n")
@@ -750,7 +750,7 @@ class UserAsks(unittest.TestCase):
         self.assertEqual((q["path"], q["problems"]), ("sessions/<name>/asks.tsv", []))
         self.assertEqual([(r["session"], r["id"]) for r in q["rows"]], [("kit-gamma", "kit-gamma:1"), ("kit-alpha", "kit-alpha:1")])
         self.assertEqual(q["rows"][1], {"session": "kit-alpha", "id": "kit-alpha:1", "action": "accept build 12",
-                                        "link": "https://ci.example/b/12", "url": "https://ci.example/b/12",
+                                        "link": "https://github.com/acme/widgets/actions/runs/12", "url": "https://github.com/acme/widgets/actions/runs/12",
                                         "since": "2026-10-10T08:00:00Z", "state": "now", "recheck": "check status"})
         self.assertIsNone(q["rows"][0]["url"])  # a pane ref is a link with no URL
         import user_asks

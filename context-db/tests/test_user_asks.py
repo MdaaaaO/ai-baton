@@ -26,6 +26,7 @@ class Store(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name) / ".context"
         (self.root / "sessions").mkdir(parents=True)
+        self.session("kit-a")  # `add` and `close` need a registry row
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -62,8 +63,8 @@ class OneSession(Store):
                          ("accept build 12", "https://ci.example/b/12", "now", ""))
         self.assertIsNotNone(datetime.strptime(row["since"], user_asks.STAMP_FMT))  # since: a UTC stamp
         out = self.run_cli("list", "--session", "kit-a").stdout.splitlines()
-        self.assertEqual(out[0], "| action | link | since | state |")
-        self.assertTrue(out[2].startswith("| accept build 12 | https://ci.example/b/12 | "), out)
+        self.assertEqual(out[0], "| id | action | link | since | state |")  # the id first: what `close` takes
+        self.assertTrue(out[2].startswith("| kit-a:1 | accept build 12 | https://ci.example/b/12 | "), out)
         self.assertTrue(out[2].endswith(" | now |"), out)
         self.assertEqual(len(out), 4)
         r = self.run_cli("close", "--session", "kit-a", "kit-a:1")
@@ -103,6 +104,67 @@ class OneSession(Store):
         r = self.run_cli("add", "--session", "kit-a", "--action", "paste the starter", "--state", "optional")
         self.assertEqual(r.returncode, 0, r.stderr)  # an item that is not `now` may wait without a link
         self.assertEqual(self.rows("kit-a")[0]["link"], "-")
+
+
+class Integrity(Store):
+    """A value can never cut its row, an item is stored only under a registered session, and line 1 is the header."""
+
+    SEPARATORS = ("\n", "\r", "\t", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029", "\x07")
+
+    def test_every_line_separator_and_control_character_is_refused(self):
+        d = str(self.root / "sessions")
+        for sep in self.SEPARATORS:
+            for field in ("action", "link"):
+                with self.subTest(sep=hex(ord(sep)), field=field):
+                    kw = {"action": "accept build 12", "link": "https://ci.example/b/12"}
+                    kw[field] = kw[field][:6] + sep + kw[field][6:]
+                    with self.assertRaises(user_asks.Fail):
+                        user_asks.add("kit-a", sess_dir=d, **kw)
+        self.assertFalse((self.root / "sessions" / "kit-a" / "asks.tsv").exists())
+        r = self.run_cli("add", "--session", "kit-a", "--action", "accept\u2028build", "--link", "https://ci.example/b/12")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("U+2028", r.stderr)
+
+    def test_a_file_that_already_holds_a_separator_reads_as_written(self):
+        # written before the refusal (or by hand): rows are cut at \n only, so neither row splits or loses a column
+        action = "accept\u2028build\x1c12\x85now"
+        self.plant("kit-a", ("kit-a:1", action, "https://ci.example/b/12", "2026-12-01T10:00:00Z", "now", "user", "", ""),
+                   ("kit-a:2", "send\x0bthe draft", "https://chat.example/d/7", "2026-12-02T10:00:00Z", "optional", "user",
+                    "2026-12-03T10:00:00Z", "done"))
+        rows = self.rows("kit-a")
+        self.assertEqual([(r["id"], r["action"], r["state"], r["closed"]) for r in rows],
+                         [("kit-a:1", action, "now", ""), ("kit-a:2", "send\x0bthe draft", "optional", "2026-12-03T10:00:00Z")])
+        r = self.run_cli("close", "--session", "kit-a", "kit-a:1", "--reason", "done")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([(x["id"], x["action"], bool(x["closed"])) for x in self.rows("kit-a")],
+                         [("kit-a:1", action, True), ("kit-a:2", "send\x0bthe draft", True)])  # the rewrite keeps both
+
+    def test_a_session_with_no_registry_row_is_refused(self):
+        r = self.run_cli("add", "--session", "kit-typo", "--action", "accept build 12", "--link", "https://ci.example/b/12")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("no registry row sessions/kit-typo.md", r.stderr)
+        self.assertFalse((self.root / "sessions" / "kit-typo").exists())
+        r = self.run_cli("close", "--session", "kit-typo", "kit-typo:1")
+        self.assertEqual(r.returncode, 2)
+        self.assertFalse((self.root / "sessions" / "kit-typo").exists())
+
+    def test_a_file_whose_line_one_is_not_the_header_is_refused(self):
+        f = self.root / "sessions" / "kit-a" / "asks.tsv"
+        f.parent.mkdir(parents=True)
+        row = "kit-a:1\taccept build 12\thttps://ci.example/b/12\t2026-12-01T10:00:00Z\tnow\tuser\t\t\n"
+        for head in ("\ufeff" + HEADER, "action\tid\tlink\tsince\tstate\trecheck\tclosed\treason", "id\taction"):
+            with self.subTest(head=head[:10]):
+                f.write_text(head + "\n" + row, encoding="utf-8")
+                for args in (("list", "--session", "kit-a"),
+                             ("add", "--session", "kit-a", "--action", "x", "--link", "y")):
+                    r = self.run_cli(*args)
+                    self.assertEqual(r.returncode, 2, r.stdout)
+                    self.assertIn("line 1 is not the header", r.stderr)
+                self.assertEqual(f.read_text(encoding="utf-8"), head + "\n" + row)  # never rewritten
+        self.session("kit-a")
+        r = self.run_cli("list", "--all")
+        self.assertEqual((r.returncode, r.stdout), (2, "no open user action\n"))
+        self.assertIn("kit-a/asks.tsv · BadFile", r.stderr)
 
 
 class Recheck(Store):
@@ -153,8 +215,8 @@ class AllLanes(Store):
         self.assertEqual([tuple(ln.split("\t")[:2]) for ln in out[1:]],
                          [("kit-b", "kit-b:1"), ("kit-b", "kit-a:3"), ("kit-a", "kit-a:1")])
         table = self.run_cli("list", "--all").stdout.splitlines()
-        self.assertEqual(table[0], "| session | action | link | since | state |")
-        self.assertTrue(table[2].startswith("| kit-b | merge word on #4 | https://git.example/pr/4 | 2026-12-01 10:00 UTC ("))
+        self.assertEqual(table[0], "| id | session | action | link | since | state |")
+        self.assertTrue(table[2].startswith("| kit-b:1 | kit-b | merge word on #4 | https://git.example/pr/4 | 2026-12-01 10:00 UTC ("))
 
     def test_no_live_session_no_item(self):
         r = self.run_cli("list", "--all")
@@ -167,7 +229,7 @@ class Table(unittest.TestCase):
         rows = [{"id": "a:1", "action": "pick a | b", "link": "pane w2", "since": "2026-12-08T10:00:00Z", "state": "now",
                  "closed": ""}]
         self.assertEqual(user_asks.render_table(rows, now=now).splitlines()[2],
-                         "| pick a \\| b | pane w2 | 2026-12-08 10:00 UTC (2d) | now |")
+                         "| a:1 | pick a \\| b | pane w2 | 2026-12-08 10:00 UTC (2d) | now |")
         self.assertEqual([user_asks.age("2026-12-10T09:30:00Z", now), user_asks.age("2026-12-10T05:00:00Z", now),
                           user_asks.age("bad", now)], ["30m", "5h", "?"])
 

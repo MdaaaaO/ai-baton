@@ -536,7 +536,7 @@ def _predecessor_user_asks(pred: str, name: str) -> str:
         if os.path.isfile(f):
             try:
                 rows = user_asks.read_file(f)
-            except (OSError, UnicodeDecodeError) as e:
+            except (OSError, UnicodeDecodeError, user_asks.Fail) as e:
                 return f"{head}\nunreadable ({type(e).__name__}) — read sessions/{pred}/{user_asks.FILE} yourself"
             break
     pending = [r for r in rows or [] if user_asks.is_open(r)]

@@ -1841,3 +1841,22 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
 ```
+
+## `user_asks.py`
+
+```text
+usage: user_asks.py [-h] {add,close,list} ...
+
+the actions that wait for the user, one row per item in
+sessions/<name>/asks.tsv
+
+positional arguments:
+  {add,close,list}
+    add             append one open item and print its id
+    close           close one item; the row stays in the file
+    list            the open items of one session (--session) or of every live
+                    session (--all)
+
+options:
+  -h, --help        show this help message and exit
+```
