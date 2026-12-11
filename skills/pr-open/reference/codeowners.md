@@ -9,15 +9,15 @@ and not "OK".
 
 | Exit | Meaning | Do |
 |---|---|---|
-| 0 | stdout is the owners of the changed paths, one `team:<slug>` / `user:<login>` per line | request exactly those, plus a non-empty `github.review_bot`: `gh api -X POST repos/<o>/<r>/pulls/<n>/requested_reviewers` with `-f 'reviewers[]=…'` / `-f 'team_reviewers[]=…'` |
-| 3 | the repo is readable but no CODEOWNERS line owns a changed path, or there is no CODEOWNERS file | nothing to request from owners — say so (the bot is still requested when `github.review_bot` is set) |
+| 0 | stdout is the owners of the changed paths, one `team:<slug>` / `user:<login>` per line | request exactly those, plus the repo's review bot when `kit_profile.py review-bot <o>/<r>` prints a login (empty = off in this repo: request none): `gh api -X POST repos/<o>/<r>/pulls/<n>/requested_reviewers` with `-f 'reviewers[]=…'` / `-f 'team_reviewers[]=…'` |
+| 3 | the repo is readable but no CODEOWNERS line owns a changed path, or there is no CODEOWNERS file | nothing to request from owners — say so (the bot is still requested when `kit_profile.py review-bot <o>/<r>` prints a login) |
 | 2 | the read failed; stderr `FAIL …` says why (repo or PR not readable, a `gh` call failed) | never "nothing to request": retry once, then request by hand from the CODEOWNERS file you can see, or say the reviewer step is blocked |
 
 `github.owner_teams` only names the approval you cannot give yourself; it is never the list to request. The PR
 author is left out of the output (GitHub refuses a review request on it); an e-mail owner is skipped with a
 stderr note.
 
-## `check <o>/<r> --pr <n> [--ignore <github.review_bot>]` (pr-watch, head moves)
+## `check <o>/<r> --pr <n> [--ignore <login>]` (pr-watch, head moves; `<login>` is `kit_profile.py review-bot <o>/<r>`, passed only when it prints one)
 
 | Exit | Output | Do |
 |---|---|---|

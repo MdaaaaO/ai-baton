@@ -766,6 +766,9 @@ def discover_plan(key: str, name: str, cfg: dict) -> str:
                          f"to make it discoverable add an entry to context-db/discovery/<system>.json (schema: its README.md)")
     m, f = hit
     target = f.get("target", "row")
+    if target == "config" and name:
+        name = name.lower()   # a config map keyed by repo is read case-insensitively: one spelling, so one key
+        label = f"{key} {name}".strip()
     if target == "row" and " " in f["key"]:           # an exact entry names the row itself
         key, name = f["key"].split(" ", 1)
     out = [f"fact:    {label} → " + (f"row in {m['system']}.md" if target == "row" else "config.json key")]
@@ -778,6 +781,8 @@ def discover_plan(key: str, name: str, cfg: dict) -> str:
             out.append(f"current: {row['value']}  ({row['learned-from']})")
     else:
         cur = dotted_get(cfg, key)
+        if name and isinstance(cur, dict):   # a per-name config entry (`github.review_bots <owner/repo>`)
+            cur = next((v for k, v in cur.items() if str(k).lower() == name), None)
         if cur not in (None, "", [], {}):
             out.append(f"current: {cur if isinstance(cur, str) else json.dumps(cur, ensure_ascii=False)}")
     tool = f["tool"]
@@ -785,7 +790,8 @@ def discover_plan(key: str, name: str, cfg: dict) -> str:
     if tool == "cli":
         out.append(f"run:     {args.get('cmd')}")
         try:  # the same command as an argv list, for a caller that runs it without a shell
-            out.append(f"argv:    {json.dumps(shlex.split(str(args.get('cmd', ''))), ensure_ascii=False)}")
+            if "$(" not in str(f.get("args", {}).get("cmd", "")):   # a shell loop has no argv form
+                out.append(f"argv:    {json.dumps(shlex.split(str(args.get('cmd', ''))), ensure_ascii=False)}")
         except ValueError:
             pass
         prov = cli_provenance(str(f.get("args", {}).get("cmd", "")), str(args.get("cmd", "")))
@@ -812,6 +818,14 @@ def discover_plan(key: str, name: str, cfg: dict) -> str:
     if target == "row":
         purpose = f" --purpose {shlex.quote(f['purpose'])}" if f.get("purpose") else ""
         out.append(f"write:   kb.py set {key} {shlex.quote(name) if name else '<name>'} <value>{purpose} --from {prov}")
+    elif name and "." not in name and not any(str(k).lower() == name and k != name
+                                              for k in (dotted_get(cfg, key) or {})):
+        out.append(f"write:   kb.py config-set {key}.{shlex.quote(name)} <value>")
+    elif name:   # a dot in the name would split the dotted path (and a differently-cased key would stay beside it): write the whole map, this entry merged in
+        cur_map = dotted_get(cfg, key)
+        kept = {k: v for k, v in (cur_map if isinstance(cur_map, dict) else {}).items() if str(k).lower() != name}
+        merged = {**kept, name: "<value>"}
+        out.append(f"write:   kb.py config-set {key} {shlex.quote(json.dumps(merged, ensure_ascii=False))}")
     else:
         out.append(f"write:   kb.py config-set {key} <value>")
     return "\n".join(out)

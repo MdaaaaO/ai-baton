@@ -690,6 +690,38 @@ class PrWatchStub(unittest.TestCase):
         self.assertNotIn("SYNCED", r.stdout)
         self.assertNotIn("SYNCED", r.stderr)
 
+    def test_the_bot_is_off_for_this_repo_and_on_for_another(self):
+        # fails on origin/main: github.review_bot decided for every repo, so o/r started in bot mode
+        (self.env_dir / "config.json").write_text(json.dumps({"github": {
+            "review_bot": "rev-bot[bot]", "review_bots": {REPO: ""}, "sandbox_token_prefix": "", "bots": []}}))
+        r = self.run_watch(identity_env={"PR_WATCH_SELF": "tester"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("pr-watch: no-bot mode", r.stderr)
+        (self.env_dir / "config.json").write_text(json.dumps({"github": {
+            "review_bot": "rev-bot[bot]", "review_bots": {"o/other": ""}, "sandbox_token_prefix": "", "bots": []}}))
+        r = self.run_watch(identity_env={"PR_WATCH_SELF": "tester"})
+        self.assertIn("pr-watch: bot mode — polling rev-bot[bot]", r.stderr)
+
+    def test_a_bad_review_bots_entry_is_an_error_line_never_no_bot_mode(self):
+        (self.env_dir / "config.json").write_text(json.dumps({"github": {
+            "review_bot": "", "review_bots": {REPO: 5}, "sandbox_token_prefix": "", "bots": []}}))
+        r = self.run_watch(identity_env={"PR_WATCH_SELF": "tester"})
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f"ERROR {REPO} startup: kit_profile.py review-bot:", r.stdout)
+        self.assertNotIn("no-bot mode", r.stderr)
+
+    def test_a_bad_call_prints_usage_before_any_bot_lookup(self):
+        # the store holds a bad entry: a lookup that ran first would print an ERROR line instead of the usage
+        (self.env_dir / "config.json").write_text(json.dumps({"github": {
+            "review_bot": "", "review_bots": {REPO: 5}, "sandbox_token_prefix": "", "bots": []}}))
+        env = {**os.environ, "CONTEXT_ROOT": str(self.tmp / "ws" / ".context")}
+        env.pop("PR_WATCH_BOT_LOGIN", None)
+        for args in ([], ["norepo", PR, HEAD9], ["/r", PR, HEAD9], ["o/", PR, HEAD9], [REPO], [REPO, PR]):
+            r = subprocess.run(["bash", str(SCRIPT), *args], env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 2, (args, r.stdout, r.stderr))
+            self.assertIn("usage: pr-watch.sh", r.stderr)
+            self.assertNotIn("ERROR", r.stdout)
+
     def test_a_missing_bots_key_is_a_startup_error_not_a_silent_empty_list(self):
         (self.env_dir / "config.json").write_text(json.dumps({"github": {"review_bot": "", "sandbox_token_prefix": ""}}))
         r = self.run_watch(identity_env={"PR_WATCH_SELF": "tester"})
