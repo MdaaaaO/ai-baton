@@ -49,7 +49,7 @@
 # `updatedAt` is unchanged it stands in for the pull and the gate, so the row drops again with no gh call; it is never a
 # full hit (no reviews, no threads). A row waiting on the review bot, CI, threads or a person is checked live every tick.
 # The reader ignores any entry not of exactly that shape, and any entry whose pull is not the row's own (its `html_url` must end in the
-# key's `/<repo>/pull/<n>` and its `updated_at` is the row's): a forged or misfiled entry cannot hide a row, the live read runs. A fingerprint of the facts, the review-bot login, the whole
+# key's `/<repo>/pull/<n>` and its `updated_at` is the row's): a forged or misfiled entry cannot hide a row, the live read runs. A fingerprint of the facts, the review-bot login of each repo (`review-bot <repo>`), the whole
 # auto_approve block, the rule-set tag and the checksums of this script, trivial-check.py and bot-verdict.sh drops every
 # entry when one changes; a changed fingerprint, an unreadable or oversized file or `--no-cache` means a full enrichment. Atomic rename.
 # Exits: 0 clean; 1 a gh call failed after its retry (errors=); 2 usage/config; 3 another sweep holds the lock
@@ -335,7 +335,20 @@ CACHE_FILE=$ROOT/enrich-cache.json; : > "$OUT/enrich.jsonl"
 CACHE_RULES=r1
 CACHE_REFUSALS='^(state [a-z]+|draft|own PR|not in the user'"'"'s review scope \(requested: [^)]*\)|files [0-9]+ > max_files)$'
 CACHE_MAX_BYTES=33554432   # a larger file is not read: full enrichment
-REVIEW_BOT_FP=${PR_WATCH_BOT_LOGIN:-$(jq -r '.review_bot // ""' <<<"$FACTS")}   # the login trivial-check and bot-verdict.sh read
+# the review bot is per repository: resolved once per repo of the union, never once per pull request. A repo whose
+# resolver exits non-zero is a FAIL line (and a fingerprint of its own, so no cached result outlives it), never no-bot mode.
+REVIEW_BOT_FP=""
+if [ -n "${PR_WATCH_BOT_LOGIN:-}" ]; then REVIEW_BOT_FP="env=$PR_WATCH_BOT_LOGIN"
+else
+  while IFS= read -r _rb_repo; do
+    [ -n "$_rb_repo" ] || continue
+    if _rb=$(python3 "$KIT/context-db/bin/kit_profile.py" review-bot "$_rb_repo" 2>"$OUT/review-bot.err"); then REVIEW_BOT_FP="$REVIEW_BOT_FP;$_rb_repo=$_rb"
+    else
+      FAILS=$((FAILS+1)); REVIEW_BOT_FP="$REVIEW_BOT_FP;$_rb_repo=ERROR"
+      echo "FAIL review-bot $_rb_repo: $(head -c 160 "$OUT/review-bot.err" | tr '\n' ' ')" >> "$ERR"
+    fi
+  done < <(jq -r '.key | sub("#[0-9]+$"; "") | ascii_downcase' "$OUT/union.jsonl" | sort -u)
+fi
 CACHE_FP=$(printf '%s' "v3|$CACHE_RULES|$CACHE_REFUSALS|$ME|$OWNER|$BOTS|$REVIEW_BOT_FP|$(jq -c '.owner_teams // []' <<<"$FACTS")|$AUTO_MODE|$AUTO_BOTS|$AUTO_MAXF|$AUTO_MAXL|$(jq -c '.auto_approve // {}' "$CFG")|$(cksum < "$TRIVIAL")|$(cksum < "$KIT/skills/pr-watch/bot-verdict.sh" 2>/dev/null)|$(cksum < "$0")" | cksum | cut -d' ' -f1)
 cache_size=$(wc -c < "$CACHE_FILE" 2>/dev/null || echo 0); cache_size=${cache_size//[^0-9]/}
 if [ "$NO_CACHE" = 0 ] && [ "${cache_size:-0}" -le "$CACHE_MAX_BYTES" ] \

@@ -62,6 +62,27 @@ class ReviewFactsCLI(unittest.TestCase):
         self.config_set("github.review_bot", "reviewer-bot")
         self.assertEqual(json.loads(self.facts().stdout)["bots"], ["dependabot[bot]", "reviewer-bot"])
 
+    def test_the_review_bot_is_the_bundles_repos_not_the_machines(self):
+        # #963: bot off for one repo, on for a second; the machine-wide default is a third login
+        self.env["WORKSPACE_GITHUB_LOGIN"] = LOGIN
+        self.config_set("github.review_bot", "machine-bot")
+        self.config_set("github.review_bots", '{"acme/quiet": "", "acme/loud": "loud-bot"}')
+        off = json.loads(self.facts("--repo", "acme/quiet").stdout)
+        on = json.loads(self.facts("--repo", "ACME/loud").stdout)   # the resolver ignores case
+        other = json.loads(self.facts("--repo", "acme/none").stdout)
+        self.assertEqual((off["review_bot"], on["review_bot"], other["review_bot"]), ("", "loud-bot", "machine-bot"))
+        self.assertNotIn("machine-bot", off["bots"])
+        self.assertIn("loud-bot", on["bots"])
+
+    def test_a_resolver_that_fails_is_an_error_line_never_an_empty_bot(self):
+        self.env["WORKSPACE_GITHUB_LOGIN"] = LOGIN
+        self.config_set("github.review_bots", '{"acme/odd": 5}')
+        p = self.facts("--repo", "acme/odd")
+        self.assertEqual(p.returncode, 2, p.stdout)
+        self.assertEqual(p.stdout, "")
+        self.assertIn("review-facts:", p.stderr)
+        self.assertIn("acme/odd", p.stderr)
+
     def test_the_plugin_option_wins_over_the_variable(self):
         self.env.update(WORKSPACE_GITHUB_LOGIN="stale", CLAUDE_PLUGIN_OPTION_GITHUB_LOGIN=LOGIN)
         self.assertEqual(json.loads(self.facts().stdout)["login"], LOGIN)

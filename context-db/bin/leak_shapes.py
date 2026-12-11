@@ -289,6 +289,8 @@ def configured_values(cfg: dict, facts: dict, *, common: "set[str] | frozenset[s
     if cfg:
         gh = cfg.get("github") or {}
         keep(gh.get("review_bot"), "github.review_bot")
+        for bot in (gh.get("review_bots") or {}).values() if isinstance(gh.get("review_bots"), dict) else ():
+            keep(bot if isinstance(bot, str) else None, "github.review_bots")
         for login in (gh.get("display_names") or {}):
             if keep_value(str(login)):
                 logins.append((re.compile(rf"(?<![\w-]){re.escape(str(login).strip())}{login_tail}"),

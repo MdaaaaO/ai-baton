@@ -32,8 +32,9 @@ Never posts anything. A PR is eligible only if EVERY gate passes:
     in the output) — every check-run on head must have concluded success/skipped/neutral (>=1 run,
     paginated); the combined status must not be failure either way
   - docs class excludes `docs_exclude_globs` (dbt model docs, packages/constraints txt are not "docs")
-  - repos in require_bot_review: a review by the environment's review bot (`github.review_bot`, override
-    `PR_WATCH_BOT_LOGIN`) on head with a green Assessment
+  - repos in require_bot_review: a review by the repo's review bot (`kit_profile.py review-bot <repo>`, override
+    `PR_WATCH_BOT_LOGIN`) on head with a green Assessment; a repo where the bot is off needs none. A resolver that
+    fails is an error line (exit 3), never "no bot"
 """
 import json, os, re, subprocess, sys, fnmatch, tempfile
 
@@ -45,9 +46,8 @@ import kit_profile  # stdlib-only, ships with the kit
 ROOT = os.environ.get("PR_REVIEW_HOME") or str(kit_profile.context_root() / "state" / "pr-review")
 try:
     os.environ.update(kit_profile.gh_env())  # github.sandbox_token_prefix, if any
-    REVIEW_BOT = os.environ.get("PR_WATCH_BOT_LOGIN") or kit_profile.get("github.review_bot") or ""
-except Exception:  # env store missing — no bot gate
-    REVIEW_BOT = os.environ.get("PR_WATCH_BOT_LOGIN", "")
+except Exception:  # env store missing: the facts below say so
+    pass
 
 def setup_error(msg):
     """Print the error shape a failed gh call prints ({"eligible": false, "error": true, "reasons": [...]})
@@ -55,6 +55,16 @@ def setup_error(msg):
     print(f"error: {msg}", file=sys.stderr)
     print(json.dumps({"eligible": False, "error": True, "reasons": [msg]}))
     sys.exit(3)
+
+def review_bot_of(repo):
+    """The review bot's login for `repo` (`""` = off there): `PR_WATCH_BOT_LOGIN`, else the per-repo resolver through
+    `review_facts(repo=)`. A resolver that fails is setup_error — never an empty bot."""
+    if os.environ.get("PR_WATCH_BOT_LOGIN"):
+        return os.environ["PR_WATCH_BOT_LOGIN"]
+    try:
+        return kit_profile.review_facts(repo=repo)["review_bot"]
+    except (ValueError, SystemExit) as e:
+        setup_error(f"review bot of {repo} unresolved: {e if isinstance(e, ValueError) else e.code}")
 
 def load_config():
     """config.json under ROOT (tuning only: the `auto_approve` block), or setup_error."""
@@ -353,7 +363,8 @@ def main():
         cursor = rt["pageInfo"]["endCursor"]
     res["threads_open"] = open_t
     if open_t: res["reasons"].append(f"{open_t} unresolved review thread(s)")
-    if repo in AA.get("require_bot_review", []):
+    review_bot = review_bot_of(repo) if repo in AA.get("require_bot_review", []) else ""
+    if review_bot:   # a repo whose bot is off needs no verdict
         # bot verdict: one helper, shared with fetch-context/pr-scan/pr-watch/pr-merge — pass the
         # reviews we already fetched above, so this costs no extra gh call.
         bot_script = os.path.join(_KIT, "skills", "pr-watch", "bot-verdict.sh")
@@ -361,7 +372,7 @@ def main():
         try:
             json.dump(reviews, tf); tf.close()
             env = dict(os.environ)
-            if REVIEW_BOT: env["PR_WATCH_BOT_LOGIN"] = REVIEW_BOT
+            env["PR_WATCH_BOT_LOGIN"] = review_bot
             try:
                 p = subprocess.run(["bash", bot_script, repo, pr, head, tf.name], capture_output=True, text=True, env=env, timeout=60)
             except subprocess.TimeoutExpired:
@@ -377,7 +388,7 @@ def main():
             print(json.dumps({"eligible": False, "error": True, "reasons": [f"bot-verdict.sh failed: {p.stderr.strip()[:200]}"]}))
             sys.exit(1)
         res["bot"] = color
-        if color != "green": res["reasons"].append(f"{REVIEW_BOT or 'review bot'} review on head not green ({color})")
+        if color != "green": res["reasons"].append(f"{review_bot} review on head not green ({color})")
     # CI
     pages = gh(f"repos/{repo}/commits/{head}/check-runs?per_page=100", paginate=True)
     cr = [c for pg in (pages if isinstance(pages, list) else [pages]) for c in (pg.get("check_runs", []) if isinstance(pg, dict) else [])]

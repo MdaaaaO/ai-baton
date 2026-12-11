@@ -225,10 +225,11 @@ Usage from shell:       python3 kit_profile.py                # environment name
                         python3 kit_profile.py mode-hint kit_ref  # how a workspace shell names the kit in this mode (also workspace_md, makefile)
                         python3 kit_profile.py plugin         # {"repo","commit","version"} of a plugin install; exit 1 otherwise
                         python3 kit_profile.py gh-env         # `export NAME=value` for github.sandbox_token_prefix, or nothing
-                        python3 kit_profile.py review-facts [--need login,owner]  # the pr-review scripts' GitHub facts as JSON
+                        python3 kit_profile.py review-facts [--repo o/r] [--need login,owner]  # the pr-review scripts' GitHub facts as JSON
                                                                #   {login, owner, bots, owner_teams, review_bot}: the login
                                                                #   from identity, the rest from github.* in the store; exit 1
-                                                               #   + one stderr line per --need fact that is empty
+                                                               #   + one stderr line per --need fact that is empty; --repo: review_bot
+                                                               #   is that repo's (as review-bot), exit 2 where review-bot would fail
                         python3 kit_profile.py review-bot <owner/repo>  # the review bot's login for that repo: its entry in
                                                                #   github.review_bots (a login, or "" = off there), else github.review_bot;
                                                                #   prints it (empty line = no bot); exit 1 when neither key is in

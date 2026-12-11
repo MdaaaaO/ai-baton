@@ -20,7 +20,7 @@ the docs class; `.github/**`, `.claude/**` and CODEOWNERS are hard excludes. dep
    `.context/state/pr-review/config.json`). **Ownership first**: the user (`WORKSPACE_GITHUB_LOGIN`) is a requested
    reviewer, directly or via a team in the env store's `github.owner_teams`; a `src=sweep` row never runs the gate
    ("not in the user's review scope" — a sweep row is not a review request). Then class, globs, hard excludes, size
-   caps, CI green, the env config's `github.review_bot` green where required and set, no human CHANGES_REQUESTED, 0
+   caps, CI green, the PR's repo's review bot (`kit_profile.py review-bot <o/r>`; a resolver that fails is an error, never no bot) green where required and set, no human CHANGES_REQUESTED, 0
    unresolved threads. A gate that errors (`error: true`, exit 3 for a setup problem such as an unset login) counts
    as not eligible and as a sweep error.
 2. **Review — the Sonnet `auto-runner`** (`$BATON/agents/auto-runner.md`, ≤ 15 turns), never the Opus

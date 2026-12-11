@@ -94,6 +94,15 @@ class ConfiguredValues(unittest.TestCase):
         base.update(over)
         return base
 
+    def test_a_login_only_in_review_bots_is_scanned_for(self):
+        # #963: a per-repo review bot is an environment value as much as the machine-wide one; "" (off) and a non-login are skipped
+        login = "review" + "-bot-" + "one"
+        cfg = self.cfg()
+        cfg["github"]["review_bots"] = {"acme" + "corp/widgets": login, "acme" + "corp/other": "", "acme" + "corp/odd": 7}
+        pats, errors = leak_shapes.configured_values(cfg, {})
+        self.assertEqual(errors, [])
+        self.assertIn(login, {h for _n, _w, h in leak_shapes.scan("posted by " + login + " today", pats)})
+
     def test_full_slug_and_bare_repo_name_are_both_patterns(self):
         pats, errors = leak_shapes.configured_values(self.cfg(), {})
         self.assertEqual(errors, [])
