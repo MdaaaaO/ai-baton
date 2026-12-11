@@ -241,10 +241,13 @@ flush(){ # flush EVENT N-INLINE LINK -> sets kb_added; unwritten[] holds what di
   # one line per post: each hit left unmarked is named (its text cut to 40 characters) with its one reason; the first 5 are named, the rest counted
   list_jq='[.[:5][] | "\"\(.[0])\" (\(.[1]))"] | join("; ") | . + (if $n > 5 then "; +\($n - 5) more" else "" end)'
   if [ "${ev#shadow}" != "$ev" ]; then :
-  elif [ -f "$f" ] && marks=$(python3 -I -c '
+  elif marks=$(python3 -I -c '
 import json, re, sys
 kbp, tp, pr, day = sys.argv[1:5]
-text = open(kbp, encoding="utf-8").read()
+try:
+    text, kb_ok = open(kbp, encoding="utf-8").read(), True
+except Exception:  # a missing or unreadable KB file: every hit is named with that one reason, by the same code below
+    text, kb_ok = "", False
 try:
     traps = json.load(open(tp, encoding="utf-8"))
     hits = [t.get("trap") for t in traps if isinstance(t, dict) and t.get("result") == "hit"] if isinstance(traps, list) else []
@@ -266,7 +269,7 @@ for ln in text.split("\n"):
         bullets.append((b.group(1).strip(), ln))
 targets, notes, h_of = [], [], {}
 def short(h):
-    t = " ".join(str(h if h not in (None, "") else "?").split()).replace(chr(34), chr(39))  # no double quote: the hit text cannot close its own entry
+    t = " ".join(h.split()).replace(chr(34), chr(39)) if isinstance(h, str) and h.strip() else "?"  # no double quote: the hit text cannot close its own entry
     t = "".join(c for c in t if c.isprintable())  # nor can a control character
     return t if len(t) <= 40 else t[:39] + "\u2026"
 for h in hits:
@@ -276,7 +279,7 @@ for h in hits:
         if ln not in targets:
             targets.append(ln); h_of[ln] = h
     else:
-        notes.append([short(h), "several bullets match" if len(named) > 1 else "no bullet named"])
+        notes.append([short(h), "KB not readable" if not kb_ok else "several bullets match" if len(named) > 1 else "no bullet named"])
 edits, mark = [], "[last hit: #%s, %s]" % (pr, day)
 for ln in targets:
     marks = MARK.findall(ln)
@@ -301,7 +304,7 @@ print(json.dumps({"edits": edits, "unmarked": len(notes), "notes": notes}))
     done < <(jq -c '.edits[]' <<<"$marks")
   else
     unmarked=$(jq '[.[]? | select(.result == "hit")] | length' "$ctx/traps.json" 2>/dev/null) || unmarked=0
-    [ "$unmarked" = 0 ] || unmarked_list=$(jq -r --argjson n "$unmarked" '[.[] | select(.result == "hit") | [(.trap // "?" | tostring | gsub("[\\s\\p{Z}\\x1c-\\x1f\\x85]+"; " ") | gsub("^ | $"; "") | if . == "" then "?" else . end | gsub("\""; "\u0027") | gsub("\\p{C}"; "") | if length > 40 then .[:39] + "\u2026" else . end), "KB not readable"]] | '"$list_jq" "$ctx/traps.json" 2>/dev/null) || unmarked_list=""
+    [ "$unmarked" = 0 ] || unmarked_list="no detail (the mark step failed)"
   fi
   # the review's own record goes to the ledger, never into the KB file (#788): one `kb_flush` row with the two counts. A traps.json
   # that cannot be read leaves traps_hit out (unknown), never 0. The row is written only after this run's posted or shadow row on
