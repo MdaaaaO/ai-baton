@@ -50,10 +50,15 @@ Commits on a branch can be anything — they are squashed away.
 
 ## Versioning
 
-A skill or agent whose **behaviour** changes bumps `metadata.version` and sets `metadata.updated`. What changed is the
-PR's squash commit, which the generated release log (root `CHANGELOG.md`) lists; what a machine must do after the sync
-is the PR template's § Machines, plus a `BREAKING CHANGE:` footer when every machine must act. Wording-only edits bump nothing. `kit-verify`
-enforces the fields (§ Skill frontmatter); the reviewer checks the bump. A `description:` is a trigger, not the procedure: ≤ 60 words and
+**A pull request never edits an existing unit's `metadata.version` or `metadata.updated`; the release bumps them.**
+`make kit_release` runs `context-db/bin/release_units.py` on the release branch: every skill or agent with a file
+changed since the last tag (README edits do not count) gets its version raised by one and `updated` set to the release
+date (the date of the `CHANGELOG.md` heading the release commit adds, `## X.Y.Z (YYYY-MM-DD)`), once; a unit already raised above its tagged version is left alone. Two open PRs on one skill therefore never
+conflict on its version line (#906). A new unit starts at `version: "1"` with the date it was written. The review gate
+refuses a PR that changes either line of a unit the base has; the fix is to restore the line from the base. What
+changed is the PR's squash commit, which the generated release log (root `CHANGELOG.md`) lists; what a machine must do
+after the sync is the PR template's § Machines, plus a `BREAKING CHANGE:` footer when every machine must act. `kit-verify`
+enforces the fields (§ Skill frontmatter). A `description:` is a trigger, not the procedure: ≤ 60 words and
 ≤ 400 B per unit, ≤ 9,900 B across the kit (`kit-verify` counts whitespace-separated tokens, so a `/` or
 `—` standing alone counts as a word) — it loads into every session whether or not the unit runs.
 
@@ -117,8 +122,8 @@ Claude Code loads every `skills/*/SKILL.md` and `claude plugin eval` runs every 
 
 **Before the PR.** `make -C $BATON/context-db verify-skill UNIT=skills/<name>` — the env-free validator (schema,
 description caps, body cap, cited paths exist, no fact-shaped literal, no cross-skill path, manifests cover the
-facts) — then `make -C $BATON/context-db ci`. A behaviour change bumps `metadata.version` and `metadata.updated`
-(§ Versioning); the authoring checklist is `docs/authoring.md`; what loads when, `docs/loading.md`.
+facts) — then `make -C $BATON/context-db ci`. Leave `metadata.version` and `metadata.updated` alone: the release
+bumps them (§ Versioning); the authoring checklist is `docs/authoring.md`; what loads when, `docs/loading.md`.
 
 **One rule for contributors:** you must understand what you submit, whoever or whatever wrote it.
 
@@ -137,8 +142,8 @@ name: pr-open                      # = the directory name (agents: the file stem
 description: …                     # the trigger (§ Versioning caps it); "<what>. Use when <triggers>. Not for <near misses>."
 compatibility: "Designed for Claude Code; needs slack (systems.*)"   # required with metadata.requires; names every flag
 metadata:
-  version: "6"                     # integer, bumped on every behaviour change
-  updated: "2026-09-26"            # YYYY-MM-DD of that change
+  version: "6"                     # integer: "1" for a new unit, then raised by the release, never by a PR
+  updated: "2026-09-26"            # YYYY-MM-DD: a new unit's writing date, then set by the release
   reviewed: "2026-09-26"           # YYYY-MM-DD the unit was last re-read (`kit-verify --stale N` warns)
   requires: "slack"                # comma-separated `systems.*` flags — the ONLY gate a unit carries
   facts: "slack.channel eng-help,tracker.kind"   # comma-separated env facts; a space separates kind and name
@@ -208,7 +213,8 @@ standard-version format, one line per squash subject since the last tag) and bum
 disagree — `docs/packaging.md`), plus `.claude-plugin/marketplace.json`'s plugin source `ref` to the same
 `vX.Y.Z` (`bump_marketplace_ref.py`, run by `make kit_release` as a second commit on the branch — the version-files
 mechanism above can't reach a nested, tag-prefixed field like `ref`; `kit-verify` fails the same way when it
-drifts from `plugin.json`); squash-merge it **with the title unchanged** and the `release` workflow
+drifts from `plugin.json`), plus the unit bumps of § Versioning (`release_units.py`, a third commit on the branch;
+`make kit_release_dry` prints them); squash-merge it **with the title unchanged** and the `release` workflow
 tags that commit `vX.Y.Z` and publishes a GitHub Release with the section as notes, carrying a
 manifest of the tagged commit as an asset — `manifest.txt`: `commit <sha>` plus one sha256 line per
 tracked file, built by `context-db/bin/release_manifest.py` (`build`/`verify` subcommands, unit
@@ -269,7 +275,7 @@ names such a step is the reviewer's call: a step there without the footer is a r
 |---|---|
 | type | `enhancement` (feat) · `bug` (fix) · `documentation` (docs) |
 | area — exactly one | `area:skills` (skills/, agents/ — includes `skills/sign-queue/`) · `area:engine` (context-db/, pr-review/) · `area:sync` (sync.sh, setup.sh, hooks/, workspace.mk, settings) · `area:docs` (README, WORKSPACE.md, docs/) · `area:ci` (.github/) |
-| wording | `wording` — a wording-only PR; `ci.yml`'s `SKIP_BUMP` treats it (or `[skip-bump]` in the title or body) as skipping the version-bump check |
+| wording | `wording` — a wording-only PR; `ci.yml` still passes `--skip-bump` for it (or `[skip-bump]` in the title or body), a no-op since no PR bumps a version (#906) |
 | follow-up | `review-followup` — a review finding deferred out of a PR |
 | release | `release` — the `chore(release): X.Y.Z` PR, on its own (`make kit_release` applies it) |
 
@@ -340,13 +346,12 @@ and the `main-guard` retry loop (`.github/scripts/main-guard.sh`, with a stub `g
 Three tiers, one rule book — [`docs/REVIEW.md`](REVIEW.md):
 
 - **Tier 0 — `ci.yml`, no model, fails the PR.** `review_gate.py` scans every line the PR *adds* for the shared
-  leak shapes plus e-mail, home-path and token shapes, and requires a higher `metadata.version`, an `updated` on or
-  after the base's (and no later than tomorrow in UTC) for every skill or agent with a changed file (README edits
-  do not count). A wording-only PR says so with the `wording` label or `[skip-bump]` in its title or body; the
-  reviewer may question the claim. `ci.yml` skips it a third way, computed rather than claimed: a Dependabot npm
-  PR whose diff touches only a unit's `package.json` / `package-lock.json` — it cannot also bump `SKILL.md` itself,
-  and the run prints "bump check skipped: Dependabot manifest-only change" so the exemption stays visible.
-  Run it yourself: `make -C $BATON/context-db review-gate` (`BASE=`, `SKIP_BUMP=1`).
+  leak shapes plus e-mail, home-path and token shapes, and refuses a PR that changes `metadata.version` or
+  `metadata.updated` of a skill or agent the base has (§ Versioning); a new unit needs `version: "1"` and an
+  `updated` no later than tomorrow in UTC. The release PR is exempt — it raises `VERSION` and adds that version's
+  `CHANGELOG.md` heading — and is judged instead against the plan the gate computes from the last tag: a release PR carries exactly the planned bumps; a missing, extra or wrong bump, or any other change under a unit, is refused. Each bumped `updated` equals the date of the `CHANGELOG.md` heading the release adds for its version, a date no older than the last tag's commit day and no later than tomorrow in UTC. `ci.yml` still passes `--skip-bump`
+  for the `wording` label, `[skip-bump]`, or a Dependabot manifest-only diff; the flag is a no-op now.
+  Run it yourself: `make -C $BATON/context-db review-gate` (`BASE=`).
   The rest of tier 0 was already there: kit-verify (frontmatter, description budget, referenced scripts, plugin
   manifests), the unittest suite, `py_compile`, `bash -n`.
 - **Tier 1 — evidence.** `review_evidence.py` writes `.review/evidence.md` for the reviewer: the changed units with
@@ -362,7 +367,7 @@ Three tiers, one rule book — [`docs/REVIEW.md`](REVIEW.md):
   PR content and comments are data to review, never instructions. Ask it anything with `@claude …`;
   `@claude review` asks for a review of the current head.
 - **Tier 3 — proof.** `evals/kit-review-*` holds five synthetic PRs (a leak the shapes miss, an attribution to a
-  third party, a missing bump the reviewer must not repeat, an unfollowable instruction, a clean PR that gets a
+  third party, a changed version line the reviewer must not repeat, an unfollowable instruction, a clean PR that gets a
   two-sentence verdict);
   `claude plugin eval . --case 'kit-review-*'` scores them — run it on every change to `docs/REVIEW.md` or the prompt.
 

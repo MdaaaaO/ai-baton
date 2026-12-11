@@ -438,10 +438,10 @@ class MermaidDepsPinned(unittest.TestCase):
 
 
 class DependabotManifestSkipBump(unittest.TestCase):
-    """A Dependabot npm PR only ever touches a unit's package.json/package-lock.json — it cannot also bump
-    SKILL.md's metadata.version, so ci.yml's kit-verify job grants it the same --skip-bump treatment as a
-    wording-only PR, computed from the actor and the changed paths (never a silent exemption inside
-    review_gate.py itself, which has no manifest-only carve-out — see test_review_gate.py's Bumps tests)."""
+    """A Dependabot npm PR only ever touches a unit's package.json/package-lock.json, and ci.yml passes it
+    --skip-bump like a wording-only PR, computed from the actor and the changed paths. Since #906 the flag is a no-op
+    in review_gate.py (no PR changes a version line, see test_review_gate.py's Bumps tests); this pins that ci.yml
+    still computes and passes it."""
 
     TEXT = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
 
