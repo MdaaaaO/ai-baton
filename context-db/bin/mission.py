@@ -59,13 +59,13 @@ import kit_profile as profile  # noqa: E402  — same dir: the one content-root 
 import leak_shapes  # noqa: E402  — same dir: the secret shapes and their redaction
 import swarm  # noqa: E402  — same dir: the swarm ledger's spend and shipped definitions
 import user_asks  # noqa: E402  — same dir: the open user actions of every live session
+from user_asks import STAMP_FMT  # noqa: E402  — one home for the UTC stamp format
 from fsutil import atomic_write  # noqa: E402  — same dir
 from session import OPEN_PRS_HEADING  # noqa: E402  — the writer owns the session doc's section headings
 from session_stats import SPEND_BASIS  # noqa: E402  — one spend-basis wording
 
 SCHEMA = 1
 OUT_SUBDIR = "state/mission-control"  # under the content root; its own .gitignore keeps it out of the store's git
-STAMP_FMT = "%Y-%m-%dT%H:%M:%SZ"
 DATE_FMT = "%Y-%m-%d"
 LOCAL_NO_ZONE = profile.LOCAL_TIME_FMT.rpartition(" ")[0]  # LOCAL_TIME_FMT without its trailing zone name
 LARGE_BYTES = 30 * 1024
