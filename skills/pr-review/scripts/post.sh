@@ -269,8 +269,8 @@ for ln in text.split("\n"):
         bullets.append((b.group(1).strip(), ln))
 targets, notes, h_of = [], [], {}
 def short(h):
-    t = " ".join(h.split()).replace(chr(34), chr(39)) if isinstance(h, str) and h.strip() else "?"  # no double quote: the hit text cannot close its own entry
-    t = "".join(c for c in t if c.isprintable())  # nor can a control character
+    t = " ".join(h.split()).replace(chr(34), chr(39)) if isinstance(h, str) else ""  # no double quote: the hit text cannot close its own entry
+    t = " ".join("".join(c for c in t if c.isprintable() or c == " ").split()) or "?"  # nor a control or format character; "?" is decided last
     return t if len(t) <= 40 else t[:39] + "\u2026"
 for h in hits:
     named = {ln for rule, ln in bullets if isinstance(h, str) and rule in h}

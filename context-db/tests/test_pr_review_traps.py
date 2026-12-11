@@ -447,7 +447,7 @@ class LastHitMarks(P.PostBase):
 
     # one table of hit texts (the line names five hits at most, so five per post); every row goes through both paths
     SHAPES = [("abc", "abc"), ("y" * 40, "y" * 40), ("z" * 45, "z" * 39 + "\u2026"), ('  a"b  ', "a'b"), (None, "?"),
-              ("<missing>", "?"), (False, "?"), (7, "?"), ("", "?"), (" \t\n ", "?"), ("q\x07r", "qr")]
+              ("<missing>", "?"), (False, "?"), (7, "?"), ("", "?"), (" \t\n ", "?"), ("q\x07r", "qr"), ("\x07", "?"), (" \x07 \x1b ", "?"), ("\u200b", "?")]
 
     def entries(self, r):
         return re.findall(r'"([^"]*)" \([a-zA-Z ]+\)', self.one_line(r).split("not marked: ", 1)[1])
