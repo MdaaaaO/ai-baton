@@ -10,14 +10,18 @@ locally):
          keys). Pre-existing lines are not findings (the reviewer's rule), `skills/kit-health/allow.txt` AS THE BASE HAS IT is honoured (a PR never widens the list that judges it, #129), and
          the scanners' own files are skipped. A login or a person's name has no shape — that stays with kit-health's
          identity scan (this machine's values) and the reviewer's leak-by-meaning lens.
-  bump   a skill or agent with a changed file (anything under `skills/<x>/` except README.md, or `agents/<x>.md`) bumps
-         `metadata.version` (a higher integer than base) and sets `metadata.updated` to a later date; a new unit needs an
-         integer version. What changed is the PR's squash commit, which the generated release log lists. Wording-only
-         edits are exempt with `--skip-bump` (ci.yml passes it for the `wording` label or `[skip-bump]` in the PR
-         title/body — the exemption is the author's explicit claim, visible on the PR). A Dependabot npm PR that only
-         touches a unit's `package.json` / `package-lock.json` gets the same `--skip-bump` treatment from ci.yml
-         itself (by actor and changed paths) rather than a silent exemption here — every exemption from this check
-         stays a visible, ci.yml-level claim, never an unlabeled shape a diff happens to match.
+  bump   a pull request leaves `metadata.version` and `metadata.updated` of an existing skill or agent alone: the
+         release bumps both, once, for every unit with a file changed since the last tag (`release_units.py`, run by
+         `kit_release`, #906), so two open PRs on one skill never conflict on its version line. A PR that changes
+         either line of a unit the base has is refused (restore the line from the base); a unit new in the PR starts
+         at `version: "1"` with an `updated` date that is not in the future. A release PR (it raises `VERSION`
+         above the base and adds a CHANGELOG.md heading for that version, what `kit_release` cuts) is judged by the
+         plan instead: the gate runs `release_units.plan` against the last `v*` tag reachable from the base and
+         refuses a missing, an extra or a wrong bump, any other unit change, and a base with no reachable tag.
+         Each bumped `updated` must equal the date of that CHANGELOG.md heading (`## X.Y.Z (YYYY-MM-DD)`), a date
+         no older than the last tag's commit day and no later than tomorrow in UTC. `--skip-bump` is still accepted, for a caller on an
+         older copy, and is a no-op: no workflow passes it, no PR has a bump to skip, and the refusal above holds for
+         every PR.
 
 Every finding is one line in the review's fixed shape: `[STOP] path:line — claim (rule)` (docs/REVIEW.md § Findings).
 Exit 1 on any finding, 0 with a one-line summary otherwise; `--json` prints the findings as a list for
@@ -188,6 +192,12 @@ def show(ref: str, path: str, cwd: Path = KIT) -> str | None:
     return r.stdout if r.returncode == 0 else None
 
 
+def show_raw(ref: str, path: str, cwd: Path = KIT) -> bytes | None:
+    """The blob's exact bytes: no newline translation, no decoding (a release PR is compared byte for byte)."""
+    r = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=cwd, capture_output=True)
+    return r.stdout if r.returncode == 0 else None
+
+
 def meta(text: str | None) -> tuple[int | None, str]:
     """(metadata.version as int, metadata.updated) from a unit's text; (None, "") when absent or unparsable."""
     fm = fmt.parse(text) if text else None
@@ -223,29 +233,214 @@ def tree_findings(head: str = "HEAD", cwd: Path = KIT) -> tuple[list[str], int]:
     return out, len(files)
 
 
+SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+
+
+def semver(text: str | None) -> tuple[int, int, int] | None:
+    m = SEMVER.match((text or "").strip())
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
+
+
+def release_version(base: str, head: str, cwd: Path = KIT) -> str | None:
+    """The version a release PR cuts, None for any other PR: `VERSION` at the head is a higher X.Y.Z than at the
+    merge base AND the PR adds a CHANGELOG.md heading naming it — the two files `kit_release`'s
+    `chore(release): X.Y.Z` commit writes (conventional-release). Read from the diff alone: ci.yml passes the gate
+    no title, label or branch name."""
+    mb = merge_base(base, head, cwd)
+    old, new = semver(show(mb, "VERSION", cwd)), semver(show(head, "VERSION", cwd))
+    if old is None or new is None or new <= old:
+        return None
+    v = ".".join(map(str, new))
+    heading = re.compile(r"^#{1,3}\s*\[?v?" + re.escape(v) + r"\b")
+    return v if any(heading.match(t) for _n, t in added_lines(base, head, "CHANGELOG.md", cwd)) else None
+
+
+def renamed_from(base: str, head: str, cwd: Path = KIT) -> dict[str, str]:
+    """{new path: old path} for the PR's renames and copies: a unit moved to a new name keeps its version line."""
+    mb = merge_base(base, head, cwd)
+    out: dict[str, str] = {}
+    rec = git("diff", "--name-status", "-z", "-M", mb, head, cwd=cwd).split("\0")
+    i = 0
+    while i < len(rec) and rec[i]:
+        if rec[i][0] in "RC":
+            out[rec[i + 2]] = rec[i + 1]
+            i += 3
+        else:
+            i += 2
+    return out
+
+
+def meta_line(text: str, key: str) -> int:
+    """The 1-based line of `metadata.<key>` in a unit's text (1 when it is not found)."""
+    lines = text.splitlines()
+    inside = False
+    for n, line in enumerate(lines[1:], start=2):
+        if line.strip() == "---":
+            break
+        if re.match(r"^metadata:\s*$", line):
+            inside = True
+            continue
+        if inside and line[:1] not in (" ", "\t"):
+            inside = False
+        if inside and re.match(rf"^\s+{re.escape(key)}:", line):
+            return n
+    return 1
+
+
+def tag_day(tag: str, cwd: Path = KIT) -> str:
+    """The UTC date of the tag's commit: a release's heading date may not be older (the tag does not move)."""
+    ts = int(git("show", "-s", "--format=%ct", f"{tag}^{{commit}}", cwd=cwd).strip())
+    return datetime.fromtimestamp(ts, timezone.utc).date().isoformat()
+
+
+def is_unit_file(path: str) -> bool:
+    """`skills/<x>/SKILL.md` or `agents/<x>.md`: the file that carries a unit's frontmatter."""
+    parts = path.split("/")
+    return (len(parts) == 3 and parts[0] == "skills" and parts[2] == "SKILL.md") or (len(parts) == 2 and parts[0] == "agents")
+
+
+def unit_tree(ref: str, cwd: Path = KIT) -> dict[str, str]:
+    """{path: "<mode> <object id>"} for every file under a unit at `ref`: anything under `skills/<x>/` (README.md
+    included) and `agents/<x>.md`."""
+    out: dict[str, str] = {}
+    for line in git("ls-tree", "-r", "-z", ref, "--", "skills", "agents", cwd=cwd).split("\0"):
+        if not line:
+            continue
+        info, path = line.split("\t", 1)
+        mode, _kind, sha = info.split()
+        parts = path.split("/")
+        if (parts[0] == "skills" and len(parts) >= 3) or (parts[0] == "agents" and len(parts) == 2 and path.endswith(".md")):
+            out[path] = f"{mode} {sha}"
+    return out
+
+
+def release_findings(base: str, head: str, release: str, cwd: Path, files: dict[str, str] | None = None) -> list[str]:
+    """A release PR carries the planned unit bumps and nothing else under a unit (#906, DW-9). The gate computes the
+    plan itself — `release_units.plan` against the last `v*` tag reachable from the BASE, over every unit changed on
+    the base since that tag — and then holds ONE rule: every file under a unit at the head equals the base's file,
+    except that a unit on a bump row has, in its frontmatter only, `metadata.version` at the planned number and
+    `metadata.updated` equal to the date of the CHANGELOG.md heading the PR adds for its version (that date: not
+    before the last tag's commit day, not after tomorrow in UTC). The
+    expected text is built with the release script's own `set_meta` on the base text, so writer and judge cannot
+    drift. Any other difference — a line, an added, deleted or renamed file, a keep row's unit — is refused. No
+    reachable tag, or a plan that cannot be computed: refused. `files` is unused (the rule reads both trees whole)."""
+    import release_units as ru  # lazy: release_units imports this module
+    try:
+        tag = ru.last_tag(cwd, base)
+    except ru.Fail:
+        return [f"[STOP] VERSION:1 — release {release}: no `v*` tag is reachable from {base}, so the gate cannot plan "
+                f"the unit bumps and refuses; fetch the tags (`git fetch --tags origin`; ci.yml's checkout fetches "
+                f"them with `fetch-depth: 0`) ({RULE_BUMP})"]
+    try:
+        planned = ru.plan(cwd, tag, base)
+    except ru.Fail as e:
+        return [f"[STOP] VERSION:1 — release {release}: the gate cannot plan the unit bumps — {e} ({RULE_BUMP})"]
+    again = ("re-run `python3 context-db/bin/release_units.py` on the release branch and push; if the base changed "
+             "the unit after the cut, merge the base in first or cut the release again")
+    other = ("a release PR carries the planned bumps and nothing else under a unit: restore it from the base (merge "
+             "the base in, or cut the release again, if the base changed it after the cut)")
+    t_base, t_head = unit_tree(base, cwd), unit_tree(head, cwd)
+    out: list[str] = []
+    # the release date: the CHANGELOG.md heading this PR adds for its version, the one date release_units writes
+    day = ru.heading_date(show(head, "CHANGELOG.md", cwd), release)
+    floor = tag_day(tag, cwd)
+    if day is None:
+        out.append(f"[STOP] CHANGELOG.md:1 — release {release}: the heading for {release} carries no date; the release "
+                   f"date is `## {release} (YYYY-MM-DD)`, the form kit_release writes ({RULE_BUMP})")
+    elif day < floor or day > latest_date():
+        out.append(f"[STOP] CHANGELOG.md:1 — release {release}: the heading's date {day} is "
+                   + (f"before the last tag {tag} ({floor}); the heading is stale: check the clock of the machine that cut "
+                      "the release and cut the release again"
+                      if day < floor else
+                      f"after tomorrow in UTC ({latest_date()}); check the clock of the machine that cut the release")
+                   + f" ({RULE_BUMP})")
+    done: set[str] = set()  # paths already refused with a more specific message
+    judged = {row[0] for row in planned}
+    expected: dict[str, bytes] = {}  # bump rows: the head bytes the plan allows
+    for unit, v_tag, v_base, action in planned:
+        after = show(head, unit, cwd) if unit in t_head else None
+        if after is None:
+            out.append(f"[STOP] {unit}:1 — release {release}: the base has this unit but the release branch does not; "
+                       f"cut the release again from the current base ({RULE_BUMP})")
+            done.add(unit)
+            continue
+        if action != "bump":
+            continue  # a keep row: its files must equal the base's, checked below with every other path
+        want = v_tag + 1
+        v_head, u_head = meta(after)
+        if v_head != want:
+            what = "misses its bump" if v_head == v_base else "has the wrong version"
+            out.append(f"[STOP] {unit}:{meta_line(after, 'version')} — release {release}: `{unit_name(unit)}` changed "
+                       f"since {tag} and {what}: `metadata.version` is {v_head!r}, the plan says {want}; {again} ({RULE_BUMP})")
+            done.add(unit)
+            continue
+        if day is not None and u_head != day:
+            out.append(f"[STOP] {unit}:{meta_line(after, 'updated')} — release {release}: `metadata.updated` is "
+                       f"{u_head!r}; a bump sets the release date, {day} (the CHANGELOG.md heading for {release}); "
+                       f"{again} ({RULE_BUMP})")
+            done.add(unit)
+            continue
+        try:
+            raw = (show_raw(base, unit, cwd) or b"").decode("utf-8")  # line endings kept, as release_units reads it
+            expected[unit] = ru.set_meta(raw, unit, want, u_head).encode("utf-8")
+        except (ru.Fail, UnicodeDecodeError) as e:
+            out.append(f"[STOP] {unit}:1 — release {release}: the base text cannot take the bump — {e} ({RULE_BUMP})")
+            done.add(unit)
+    for path in sorted(set(t_base) | set(t_head)):
+        if path in done:
+            continue
+        if path in expected:
+            same = show_raw(head, path, cwd) == expected[path] and t_base.get(path, "").split()[0] == t_head[path].split()[0]
+        else:
+            same = t_base.get(path) == t_head.get(path)
+        if not same and path not in judged and path in t_base and path in t_head and is_unit_file(path):
+            v_was, v_now = meta(show(base, path, cwd))[0], meta(show(head, path, cwd))[0]
+            if v_was != v_now:
+                out.append(f"[STOP] {path}:{meta_line(show(head, path, cwd), 'version')} — release {release}: "
+                           f"`{unit_name(path)}` has no change since {tag}, so the plan has no bump for it; {other} ({RULE_BUMP})")
+                continue
+        if not same:
+            how = "is not on the base" if path not in t_base else "is gone" if path not in t_head else "differs from the base's"
+            beyond = " beyond its planned bump" if path in expected else ""
+            out.append(f"[STOP] {path}:1 — release {release}: this file {how}{beyond}; {other} ({RULE_BUMP})")
+    return out
+
+
 def bump_findings(base: str, head: str, cwd: Path = KIT, files: dict[str, str] | None = None) -> list[str]:
+    """The version rule (#906): a PR never changes an existing unit's `metadata.version` / `metadata.updated`; a new
+    unit starts at version 1; a release PR (release_version) is judged by release_findings instead."""
     files = changed_files(base, head, cwd) if files is None else files
     mb = merge_base(base, head, cwd)
+    release = release_version(base, head, cwd)
+    if release:
+        return release_findings(base, head, release, cwd, files)
+    moved = renamed_from(base, head, cwd)
     units = sorted({u for u in (unit_of(p) for p in files) if u})
     out: list[str] = []
     for unit in units:
-        name = unit_name(unit)
-        before, after = show(mb, unit, cwd), show(head, unit, cwd)
+        after = show(head, unit, cwd)
         if after is None:  # a removed unit needs nothing: the squash commit and the release log record it
             continue
+        before = show(mb, moved.get(unit, unit), cwd)
         v_new, u_new = meta(after)
         if before is None:  # new unit
-            if v_new is None:
-                out.append(f"[STOP] {unit}:1 — new unit without an integer `metadata.version` ({RULE_BUMP})")
+            if v_new != 1:
+                out.append(f"[STOP] {unit}:{meta_line(after, 'version')} — a new unit starts at `version: \"1\"`, not "
+                           f"{v_new!r}; the release raises it from there ({RULE_BUMP})")
+            if not u_new:
+                out.append(f"[STOP] {unit}:{meta_line(after, 'updated')} — a new unit needs `metadata.updated`: the date it was "
+                           f"written ({RULE_BUMP})")
+            elif u_new > latest_date():
+                out.append(f"[STOP] {unit}:{meta_line(after, 'updated')} — `metadata.updated` {u_new!r} is in the future ({RULE_BUMP})")
             continue
         v_old, u_old = meta(before)
-        if v_new is None or v_old is None or v_new <= v_old:
-            out.append(f"[STOP] {unit}:1 — files of `{name}` changed but `metadata.version` is {v_new!r} (base {v_old!r}); bump it, or mark the PR "
-                       f"wording-only (`wording` label / `[skip-bump]`) ({RULE_BUMP})")
-        if not u_new or (u_old and u_new < u_old):  # same day as the base's last bump is fine (two PRs in one day)
-            out.append(f"[STOP] {unit}:1 — `metadata.updated` is {u_new!r} (base {u_old!r}); set it to the change's date ({RULE_BUMP})")
-        elif u_new > latest_date():
-            out.append(f"[STOP] {unit}:1 — `metadata.updated` {u_new!r} is in the future ({RULE_BUMP})")
+        md_old, md_new = fmt.meta(fmt.parse(before)), fmt.meta(fmt.parse(after))
+        raw = {k: (fmt.unquote(md_old.get(k, "")), fmt.unquote(md_new.get(k, ""))) for k in ("version", "updated")}
+        for key in ("version", "updated"):
+            old, new = raw[key]
+            if old != new:
+                out.append(f"[STOP] {unit}:{meta_line(after, key)} — the PR changes `metadata.{key}` {old!r} → {new!r}; the "
+                           f"release sets it, never a PR: restore the base's line `{key}: \"{old}\"` ({RULE_BUMP})")
     return out
 
 
@@ -257,17 +452,17 @@ def run(base: str, head: str = "HEAD", skip_bump: bool = False, cwd: Path = KIT,
     findings: list[str] = []
     if check in ("all", "leak"):
         findings += leak_findings(base, head, cwd, files)
-    if check in ("all", "bump") and not skip_bump:
+    if check in ("all", "bump"):  # `skip_bump` is a no-op since #906: no PR bumps, so none has a bump to skip
         findings += bump_findings(base, head, cwd, files)
     return findings, files
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="tier-0 review gate: leak shapes on added lines, version/updated bumps")
+    ap = argparse.ArgumentParser(description="tier-0 review gate: leak shapes on added lines, the unit version rule")
     ap.add_argument("check", nargs="?", choices=("all", "leak", "bump"), default="all")
     ap.add_argument("--base", default="origin/main", help="the base ref (default origin/main)")
     ap.add_argument("--head", default="HEAD")
-    ap.add_argument("--skip-bump", action="store_true", help="wording-only PR: no version/updated check")
+    ap.add_argument("--skip-bump", action="store_true", help="accepted, a no-op since #906 (kept so an older caller never breaks)")
     ap.add_argument("--json", action="store_true", help="print the findings as a JSON list")
     ap.add_argument("--repo", type=Path, default=None, help="the repository (default: the working directory's git top level)")
     ap.add_argument("--tree", action="store_true", help="leak-scan every file at --head, not the diff (no base, no bump check)")
@@ -290,7 +485,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f)
         units = sorted({unit_name(u) for u in (unit_of(p) for p in files) if u})
         print(f"review-gate: {'FAIL' if findings else 'OK'} — {len(files)} changed file(s), {len(units)} unit(s){' [' + ', '.join(units) + ']' if units else ''}"
-              f"{', bump check skipped (wording-only)' if a.skip_bump else ''}, {len(findings)} finding(s)")
+              f", {len(findings)} finding(s)")
     return 1 if findings else 0
 
 

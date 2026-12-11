@@ -63,10 +63,10 @@ Kit / config (env fact store .context/reference/env/):
   make -C $BATON/context-db install-smoke             # README's clone + plugin install blocks on a scratch HOME (plugin needs `claude`)
   make -C $BATON/context-db shellcheck                # shellcheck -S warning over the shell scripts and hooks
   make -C $BATON/context-db plugin-validate            # plugin + marketplace manifests and every skill/agent, through `claude plugin validate` — strict but for the accepted root-CLAUDE.md warning (needs the `claude` CLI)
-  make -C $BATON/context-db review-gate [BASE=origin/main] [SKIP_BUMP=1]  # tier 0 of the review: leak shapes on added lines, bumps
+  make -C $BATON/context-db review-gate [BASE=origin/main]  # tier 0 of the review: leak shapes on added lines, no version bump in a PR (the release bumps)
   make -C $BATON/context-db review-gate-tree                                # leak shapes over EVERY tracked file (#95), not the diff
   make -C $BATON/context-db review-evidence [BASE=origin/main]           # the evidence file the reviewer reads (.review/evidence.md)
-  make -C $BATON/context-db test [T=test_kb] [JOBS=N] # the engine's stdlib unittest suite (context-db/tests/) on a throw-away store; T= runs one file, JOBS= caps the parallel modules
+  make -C $BATON/context-db test [T=test_kb] [JOBS=N] [TEST_SHARD=1/3] # the engine's stdlib unittest suite (context-db/tests/) on a throw-away store; T= runs one file, JOBS= caps the parallel modules, TEST_SHARD=I/N one balanced part of the modules
   make -C $BATON/context-db eval-check                # static check of evals/ (no tokens): case format, trigger suites
   make -C $BATON/context-db eval [SKILL=pr-open] [MODEL=sonnet] [RUNS=3] [JOBS=4] [JSON_DIR=<dir>]  # run the eval suite (SPENDS TOKENS)
   make -C $BATON/context-db sync-check                # warn when the kit checkout is ahead of origin or the last sync errored
@@ -276,7 +276,7 @@ usage: review_gate.py [-h] [--base BASE] [--head HEAD] [--skip-bump] [--json]
                       [--repo REPO] [--tree]
                       [{all,leak,bump}]
 
-tier-0 review gate: leak shapes on added lines, version/updated bumps
+tier-0 review gate: leak shapes on added lines, the unit version rule
 
 positional arguments:
   {all,leak,bump}
@@ -285,7 +285,8 @@ options:
   -h, --help       show this help message and exit
   --base BASE      the base ref (default origin/main)
   --head HEAD
-  --skip-bump      wording-only PR: no version/updated check
+  --skip-bump      accepted, a no-op since #906 (kept so an older caller never
+                   breaks)
   --json           print the findings as a JSON list
   --repo REPO      the repository (default: the working directory's git top
                    level)

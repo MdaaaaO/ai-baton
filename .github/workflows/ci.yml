@@ -4,8 +4,11 @@ name: ci
 # the env-free validator passes on the bare checkout, every skill/agent carries its versioning frontmatter
 # against a blank env store (kit_verify.py), the engine's unittest suite
 # passes (context-db/tests/), every Python file
-# compiles, every shell script parses. The kit runtime is stdlib only; the two jobs that run the unittest
-# suite install one pinned test-only dependency (PyYAML, for the frontmatter cross-check — .github/versions.env).
+# compiles, every shell script parses. The kit runtime is stdlib only; every job that runs the unittest
+# suite installs one pinned test-only dependency (PyYAML, for the frontmatter cross-check — .github/versions.env).
+# The full suite runs in two parallel jobs: `kit-verify` (the gates and one run) and `test-isolation` (a second run
+# on a throw-away store beside decoy values). The portability legs run the full suite too: macos in three parallel
+# shards, forced-signing in one job; python-floor runs it under 3.9.
 # `make -C .claude/context-db ci` reproduces it locally.
 #
 # Runs on GitHub-hosted runners like every workflow (docs/contributing.md § Where CI runs): a job triggered by a pull
@@ -20,18 +23,20 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels the run it supersedes; a push to main never cancels the run of the merge
+# before it, so every merged commit keeps a hosted run of its own.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   kit-verify:
     name: kit-verify
     runs-on: ubuntu-latest
-    # The suite runs twice in this job (Engine tests, then Test isolation). `make test` runs its modules in
-    # parallel (#615; serially it outgrew the 10-minute legs), so both runs plus the steps after them fit
-    # inside the limit. 30 minutes: by 2026-12 the job took 19 to 20 of its former 20 and was cancelled at the limit on
-    # most heads; the forced-signing and python-floor legs (one suite run each, 9 to 10 minutes) moved from 10 to 15.
+    # The suite runs once in this job (Engine tests); its second run, Test isolation, is the `test-isolation` job
+    # below, so the two run side by side. `make test` runs its modules in parallel (#615; serially it outgrew the
+    # 10-minute legs). 30 minutes: by 2026-12 the job, then running the suite twice, took 19 to 20 of its former 20
+    # and was cancelled at the limit on most heads; the forced-signing leg moved from 10 to 15 and python-floor from 10 to 22.
     timeout-minutes: 30
     steps:
       # The kit lives at <workspace>/.claude and finds the env store at <workspace>/.context, so
@@ -41,49 +46,22 @@ jobs:
           path: .claude
           fetch-depth: 0  # the review gate diffs against the base branch
 
-      # A Dependabot npm PR only ever touches a unit's package.json/package-lock.json — it cannot also bump
-      # SKILL.md's metadata.version to satisfy the check below, so its manifest-only diff gets the same
-      # --skip-bump treatment as the wording-only path (the third way docs/REVIEW.md § 1 lists), computed here
-      # from the actor and the changed paths rather than as a silent exemption inside review_gate.py itself —
-      # the reason stays visible in this run's log, not implicit in the diff's shape.
-      - name: Dependabot manifest-only diff (bump exemption)
-        if: github.event_name == 'pull_request'
-        id: dependabot-manifest
-        working-directory: .claude
-        env:
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}  # the PR author, not the run actor (whoever triggered this run, e.g. a re-run)
-        run: |
-          git fetch -q --no-tags origin "$BASE_REF"
-          skip=false
-          if [ "$PR_AUTHOR" = "dependabot[bot]" ]; then
-            files=$(git diff --name-only "origin/$BASE_REF...HEAD")
-            if [ -n "$files" ] && [ -z "$(printf '%s\n' "$files" | grep -vE '^skills/[^/]+/package(-lock)?\.json$')" ]; then
-              skip=true
-              echo "bump check skipped: Dependabot manifest-only change"
-            fi
-          fi
-          echo "skip=$skip" >> "$GITHUB_OUTPUT"
-
       # Tier 0 of the review (docs/REVIEW.md § 1): what a diff against the base decides without a model — leak
-      # shapes on every added line, a version + `updated` bump for every changed skill/agent. The
-      # bump check is skipped for a PR the author marks wording-only (`wording` label, or `[skip-bump]` in the title or
-      # body), or for a Dependabot npm PR the step above found manifest-only — both claims stay visible on the run
-      # for the reviewer to question.
+      # shapes on every added line, and the version rule (#906: a PR bumps no unit's `metadata.version` or `updated`,
+      # the release does; a release PR is judged against the plan). No PR is exempt from it: the gate is run the same
+      # way for every PR, with no label or title marker that changes its verdict.
       # The gate, its leak shapes and the allow-list come from the BASE branch (#129): the PR's head is the thing being
       # judged, so its copy of review_gate.py / leak_shapes.py / allow.txt must not decide. The base copy runs against
       # this checkout (`--repo .`); a PR that changes the gate is tested by `make test` on its own head.
-      - name: Review gate (tier 0 — leak shapes, bumps)
+      - name: Review gate (tier 0 — leak shapes, version rule)
         if: github.event_name == 'pull_request'
         working-directory: .claude
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
-          SKIP_BUMP: ${{ steps.dependabot-manifest.outputs.skip == 'true' || contains(github.event.pull_request.labels.*.name, 'wording') || contains(github.event.pull_request.title, '[skip-bump]') || contains(github.event.pull_request.body, '[skip-bump]') }}
         run: |
           git fetch -q --no-tags origin "$BASE_REF"
           git worktree add -q --detach "$RUNNER_TEMP/base-kit" "origin/$BASE_REF"
           set -- --repo . --base "origin/$BASE_REF" --head HEAD
-          [ "$SKIP_BUMP" = "true" ] && set -- "$@" --skip-bump
           python3 "$RUNNER_TEMP/base-kit/context-db/bin/review_gate.py" "$@"
 
       # The same leak shapes over EVERY tracked file, not the diff (#95): a release commit pushed to main, a squash of
@@ -122,31 +100,19 @@ jobs:
 
       # The pinned ctx-store (ctx_adapter.py's CTX_VERSION, its wheel sha256-checked) for the end-to-end adapter
       # tests: `@unittest.skipUnless(REAL_CTX, …)` in test_ctx_adapter.py, test_log_rotate.py and test_miss_check.py
-      # skip wherever the pin is absent, so until #670 CI ran only their scaffold asserts. The macos and forced-signing
-      # jobs install it the same way; python-floor does not (the pinned release needs a newer Python than 3.9) and
-      # keeps skipping them. A fetch from PyPI on every run; nothing is cached between runs.
+      # skip wherever the pin is absent, so until #670 CI ran only their scaffold asserts. The test-isolation, macos and
+      # forced-signing jobs install it the same way; python-floor does not (the pinned release needs a newer Python than 3.9) and
+      # keeps skipping them. A fetch from PyPI on every run (retried up to three times: a transient SSL failure is not a red run); nothing is cached between runs.
       - name: Install the pinned ctx-store (end-to-end adapter tests)
-        run: python3 .claude/context-db/bin/ctx_adapter.py install
+        run: |
+          for attempt in 1 2 3; do
+            python3 .claude/context-db/bin/ctx_adapter.py install && exit 0
+            echo "ctx-store install failed (attempt $attempt of 3)"; sleep 15
+          done
+          exit 1
 
       - name: Engine tests
         run: make -C .claude/context-db test
-
-      # Test isolation (#95, after #91): the suite must never read the workspace it sits in. Seed the sibling
-      # .context/ with decoy values, run the suite on a throw-away store (ISOLATED=1) and fail if a decoy reaches
-      # the output. The store is set back to the blank "ci" one afterwards.
-      - name: Test isolation (decoy workspace)
-        shell: bash
-        run: |
-          kb="python3 .claude/context-db/bin/kb.py"
-          $kb config-set environment decoy-env-7q3x
-          $kb set github.login decoy decoy-login-7q3x --from user
-          $kb config-set leaks.markers '["decoy-marker-7q3x"]'
-          rc=0; make -C .claude/context-db test ISOLATED=1 > "$RUNNER_TEMP/isolation.log" 2>&1 || rc=$?
-          [ "$rc" -eq 0 ] || { tail -50 "$RUNNER_TEMP/isolation.log"; echo "::error::the suite failed on a throw-away store"; exit 1; }
-          if grep -n 7q3x "$RUNNER_TEMP/isolation.log"; then
-            echo "::error::a test read the sibling workspace's .context/ (#91) — resolve it lazily from CONTEXT_ROOT"; exit 1
-          fi
-          rm -rf .context && $kb init --blank && $kb config-set environment ci
 
       # The eval suite's static gate (#54): every case loads, every skill's trigger suite has >= 10 cases with positives
       # and near misses. No model and no tokens — the token-spending run is the manual `evals` workflow. REQUIRE_ALL
@@ -246,8 +212,15 @@ jobs:
   # The BSD/macOS fallbacks in skills/_lib/portable.sh (no flock, no setsid, BSD date) are exercised by
   # PATH-manipulation tests on a Linux runner only — this is the real interpreter those fallbacks are for.
   # Gated by changed-paths above so an unrelated PR never pays for a macOS minute.
+  # The full suite runs as three parallel jobs, `macos` (shard 1/3) and `macos-2`, `macos-3` (`run_parallel.py --shard n/3`:
+  # balanced by measured seconds, disjoint, together every module once; one job took 17 minutes). Each shard is a check-run of
+  # its own, named below, and auto-merge.yml's GATED lists the three names. The shell-parse steps run once, in `macos`.
+  # Three jobs and not a matrix, on purpose: a matrix job skipped by a job-level `if:` is skipped before the matrix
+  # expands, so GitHub reports ONE check under the unexpanded name and the per-shard names never report; auto-merge.yml
+  # would then wait for the owner on every PR that touches no shell or test path. A plain job skipped by its `if:`
+  # reports `skipped` under its own name, which the GATED loop accepts beside a successful changed-paths.
   macos:
-    name: macos (portable.sh, bash/sh/dash parse)
+    name: macos 1/3 (portable.sh, bash/sh/dash parse)
     needs: changed-paths
     if: needs.changed-paths.outputs.portability == 'true'
     # x64, not `macos-latest` (arm64): GitHub's hosted macOS arm64 pool is capacity-constrained (every job gets a
@@ -271,9 +244,15 @@ jobs:
       # The pinned ctx-store for the end-to-end adapter tests (the comment on kit-verify's step); the venv above is
       # on PATH, so `python3` here and inside the ctx shim is the same interpreter.
       - name: Install the pinned ctx-store (end-to-end adapter tests)
-        run: python3 context-db/bin/ctx_adapter.py install
-      - name: Engine tests on macOS
-        run: make -C context-db test
+        run: |
+          for attempt in 1 2 3; do
+            python3 context-db/bin/ctx_adapter.py install && exit 0
+            echo "ctx-store install failed (attempt $attempt of 3)"; sleep 15
+          done
+          exit 1
+      # The full suite, one third of it (the modules dealt out longest first, balanced by measured seconds).
+      - name: Engine tests on macOS (shard 1 of 3)
+        run: make -C context-db test TEST_SHARD=1/3
       # Picked by shebang, like the Linux "Shell scripts parse" + "POSIX scripts parse under dash" steps
       # together: a `#!/usr/bin/env bash` / `#!/bin/bash` script uses bash syntax (`< <(...)`, arrays) that
       # `sh -n`/`dash -n` reject outright — it gets `bash -n` under the macOS SYSTEM bash (3.2, GPLv2-frozen;
@@ -304,6 +283,78 @@ jobs:
           done < <(git ls-files -z '*.sh' hooks/ ':!hooks/*.json')
           exit $rc
 
+  # Shards 2/3 and 3/3 of the macOS leg: the same job shape and gate as `macos` (shard 1/3, above: it carries the
+  # shell-parse steps and the explanation).
+  macos-2:
+    name: macos 2/3 (portable.sh, bash/sh/dash parse)
+    needs: changed-paths
+    if: needs.changed-paths.outputs.portability == 'true'
+    # x64, not `macos-latest` (arm64): GitHub's hosted macOS arm64 pool is capacity-constrained (every job gets a
+    # "longer queue times" notice) and twice cancelled this leg unrun on main after the 15-minute timeout, which
+    # counts the queue wait (#673). The BSD tools and the 3.2 system bash the leg exists for are the same on both
+    # architectures. 45 minutes (30 until 2026-12, when a run took 29): queued minutes are not billed, so the budget only outlasts a slow pool.
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # macOS's system python3 is externally managed (PEP 668) — `pip install` straight into it errors
+      # unless you pass --break-system-packages, which this kit doesn't do anywhere else. A venv sidesteps
+      # that without a second pinned Python (no PYTHON_VERSION in versions.env — every other job just uses
+      # the runner's preinstalled python3 too); its bin/ goes on PATH so `make … test` below picks it up.
+      - name: Install PyYAML (frontmatter cross-check)
+        run: |
+          . .github/versions.env
+          python3 -m venv "$RUNNER_TEMP/pyyaml-venv"
+          "$RUNNER_TEMP/pyyaml-venv/bin/pip" install --quiet "PyYAML==$PYYAML_VERSION"
+          echo "$RUNNER_TEMP/pyyaml-venv/bin" >> "$GITHUB_PATH"
+      # The pinned ctx-store for the end-to-end adapter tests (the comment on kit-verify's step); the venv above is
+      # on PATH, so `python3` here and inside the ctx shim is the same interpreter.
+      - name: Install the pinned ctx-store (end-to-end adapter tests)
+        run: |
+          for attempt in 1 2 3; do
+            python3 context-db/bin/ctx_adapter.py install && exit 0
+            echo "ctx-store install failed (attempt $attempt of 3)"; sleep 15
+          done
+          exit 1
+      # The full suite, one third of it (the modules dealt out longest first, balanced by measured seconds).
+      - name: Engine tests on macOS (shard 2 of 3)
+        run: make -C context-db test TEST_SHARD=2/3
+
+  macos-3:
+    name: macos 3/3 (portable.sh, bash/sh/dash parse)
+    needs: changed-paths
+    if: needs.changed-paths.outputs.portability == 'true'
+    # x64, not `macos-latest` (arm64): GitHub's hosted macOS arm64 pool is capacity-constrained (every job gets a
+    # "longer queue times" notice) and twice cancelled this leg unrun on main after the 15-minute timeout, which
+    # counts the queue wait (#673). The BSD tools and the 3.2 system bash the leg exists for are the same on both
+    # architectures. 45 minutes (30 until 2026-12, when a run took 29): queued minutes are not billed, so the budget only outlasts a slow pool.
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # macOS's system python3 is externally managed (PEP 668) — `pip install` straight into it errors
+      # unless you pass --break-system-packages, which this kit doesn't do anywhere else. A venv sidesteps
+      # that without a second pinned Python (no PYTHON_VERSION in versions.env — every other job just uses
+      # the runner's preinstalled python3 too); its bin/ goes on PATH so `make … test` below picks it up.
+      - name: Install PyYAML (frontmatter cross-check)
+        run: |
+          . .github/versions.env
+          python3 -m venv "$RUNNER_TEMP/pyyaml-venv"
+          "$RUNNER_TEMP/pyyaml-venv/bin/pip" install --quiet "PyYAML==$PYYAML_VERSION"
+          echo "$RUNNER_TEMP/pyyaml-venv/bin" >> "$GITHUB_PATH"
+      # The pinned ctx-store for the end-to-end adapter tests (the comment on kit-verify's step); the venv above is
+      # on PATH, so `python3` here and inside the ctx shim is the same interpreter.
+      - name: Install the pinned ctx-store (end-to-end adapter tests)
+        run: |
+          for attempt in 1 2 3; do
+            python3 context-db/bin/ctx_adapter.py install && exit 0
+            echo "ctx-store install failed (attempt $attempt of 3)"; sleep 15
+          done
+          exit 1
+      # The full suite, one third of it (the modules dealt out longest first, balanced by measured seconds).
+      - name: Engine tests on macOS (shard 3 of 3)
+        run: make -C context-db test TEST_SHARD=3/3
+
   # The hermetic-fixture work (test_hermetic_fixtures.py) checks the tests against a hostile ~/.gitconfig built
   # inside one test, never across a whole suite run whose runner itself has commit.gpgsign=true — a config a
   # contributor with SSH-signed commits on by default really has. Force it on the runner before the suite (a
@@ -328,7 +379,13 @@ jobs:
           python3 -m pip install --quiet "PyYAML==$PYYAML_VERSION"
       # The pinned ctx-store for the end-to-end adapter tests (the comment on kit-verify's step)
       - name: Install the pinned ctx-store (end-to-end adapter tests)
-        run: python3 context-db/bin/ctx_adapter.py install
+        run: |
+          for attempt in 1 2 3; do
+            python3 context-db/bin/ctx_adapter.py install && exit 0
+            echo "ctx-store install failed (attempt $attempt of 3)"; sleep 15
+          done
+          exit 1
+      # The full suite, as on main: every module whose fixture commits, tags or pushes must stay green here.
       - name: Engine tests under forced signing
         run: make -C context-db test
 
@@ -340,7 +397,8 @@ jobs:
   python-floor:
     name: python-floor (3.9)
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # 22 minutes: the full suite plus the byte-compile took 8m02s and 11m10s in two hosted runs; the slower one is near half.
+    timeout-minutes: 22
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -352,6 +410,13 @@ jobs:
         run: |
           . .github/versions.env
           python3 -m pip install --quiet "PyYAML==$PYYAML_VERSION"
+      # Every script and test module under the floor interpreter first (compileall only compiles, it never imports):
+      # a syntax the floor does not know (a `match`, a parenthesised `with`, `X | Y` in a runtime annotation) fails
+      # here even in a script no test imports. `-q` prints only errors; the exit status is non-zero on any syntax error.
+      - name: Byte-compile every script and test module on the floor
+        run: python -m compileall -q context-db skills
+      # The FULL suite, as on main: a runtime-only break of the floor (a 3.10+ call) in code only a test off the other legs
+      # reaches must still fail here. Every leg runs the full suite.
       - name: Engine tests on the floor
         run: make -C context-db test
 
@@ -377,3 +442,48 @@ jobs:
           npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION" >/dev/null && claude --version
       - name: Replay the README install block
         run: python3 context-db/tests/install_smoke.py ${{ matrix.path }} --require-cli
+
+  # The second suite run, beside kit-verify's (they were two steps of one job until the job outgrew its limit):
+  # the suite must never read the workspace it sits in (#95, after #91). Same layout as kit-verify: the kit one
+  # level down at <workspace>/.claude, a blank "ci" store beside it. Its own job so the two runs overlap; auto-merge's
+  # REQUIRED list names it, so a red isolation run still blocks an automatic merge.
+  test-isolation:
+    name: test-isolation
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .claude
+      - name: Blank env store (environment "ci")
+        run: |
+          python3 .claude/context-db/bin/kb.py init --blank
+          python3 .claude/context-db/bin/kb.py config-set environment ci
+      - name: Install PyYAML (frontmatter cross-check)
+        run: |
+          . .claude/.github/versions.env
+          python3 -m pip install --quiet "PyYAML==$PYYAML_VERSION"
+      # The pinned ctx-store, as in kit-verify, so the end-to-end adapter tests run on the throw-away store too.
+      - name: Install the pinned ctx-store (end-to-end adapter tests)
+        run: |
+          for attempt in 1 2 3; do
+            python3 .claude/context-db/bin/ctx_adapter.py install && exit 0
+            echo "ctx-store install failed (attempt $attempt of 3)"; sleep 15
+          done
+          exit 1
+      # Test isolation (#95, after #91): the suite must never read the workspace it sits in. Seed the sibling
+      # .context/ with decoy values, run the suite on a throw-away store (ISOLATED=1) and fail if a decoy reaches
+      # the output. The store is set back to the blank "ci" one afterwards.
+      - name: Test isolation (decoy workspace)
+        shell: bash
+        run: |
+          kb="python3 .claude/context-db/bin/kb.py"
+          $kb config-set environment decoy-env-7q3x
+          $kb set github.login decoy decoy-login-7q3x --from user
+          $kb config-set leaks.markers '["decoy-marker-7q3x"]'
+          rc=0; make -C .claude/context-db test ISOLATED=1 > "$RUNNER_TEMP/isolation.log" 2>&1 || rc=$?
+          [ "$rc" -eq 0 ] || { tail -50 "$RUNNER_TEMP/isolation.log"; echo "::error::the suite failed on a throw-away store"; exit 1; }
+          if grep -n 7q3x "$RUNNER_TEMP/isolation.log"; then
+            echo "::error::a test read the sibling workspace's .context/ (#91) — resolve it lazily from CONTEXT_ROOT"; exit 1
+          fi
+          rm -rf .context && $kb init --blank && $kb config-set environment ci

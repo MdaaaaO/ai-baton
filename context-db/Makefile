@@ -50,10 +50,10 @@
 #   make -C $BATON/context-db install-smoke             # README's clone + plugin install blocks on a scratch HOME (plugin needs `claude`)
 #   make -C $BATON/context-db shellcheck                # shellcheck -S warning over the shell scripts and hooks
 #   make -C $BATON/context-db plugin-validate            # plugin + marketplace manifests and every skill/agent, through `claude plugin validate` — strict but for the accepted root-CLAUDE.md warning (needs the `claude` CLI)
-#   make -C $BATON/context-db review-gate [BASE=origin/main] [SKIP_BUMP=1]  # tier 0 of the review: leak shapes on added lines, bumps
+#   make -C $BATON/context-db review-gate [BASE=origin/main]  # tier 0 of the review: leak shapes on added lines, no version bump in a PR (the release bumps)
 #   make -C $BATON/context-db review-gate-tree                                # leak shapes over EVERY tracked file (#95), not the diff
 #   make -C $BATON/context-db review-evidence [BASE=origin/main]           # the evidence file the reviewer reads (.review/evidence.md)
-#   make -C $BATON/context-db test [T=test_kb] [JOBS=N] # the engine's stdlib unittest suite (context-db/tests/) on a throw-away store; T= runs one file, JOBS= caps the parallel modules
+#   make -C $BATON/context-db test [T=test_kb] [JOBS=N] [TEST_SHARD=1/3] # the engine's stdlib unittest suite (context-db/tests/) on a throw-away store; T= runs one file, JOBS= caps the parallel modules, TEST_SHARD=I/N one balanced part of the modules
 #   make -C $BATON/context-db eval-check                # static check of evals/ (no tokens): case format, trigger suites
 #   make -C $BATON/context-db eval [SKILL=pr-open] [MODEL=sonnet] [RUNS=3] [JOBS=4] [JSON_DIR=<dir>]  # run the eval suite (SPENDS TOKENS)
 #   make -C $BATON/context-db sync-check                # warn when the kit checkout is ahead of origin or the last sync errored
@@ -182,13 +182,18 @@ verify:
 # file (tests/test_kb.py) instead of the full discovery. ISOLATED=1, the old opt-in, is accepted and changes nothing.
 # The full suite runs one module per process, JOBS at a time (default: the CPU count; tests/run_parallel.py, #615),
 # each on its own blank store that the test package builds; JOBS=1 runs it serially, as a busy host may want.
+# TEST_SHARD=I/N runs part I of N of the modules (the macos jobs' three parallel parts; tests/run_parallel.py --shard);
+# with none it is the full suite, which `make ci` and the kit-verify job run. TEST_SHARD counts only when it is given on
+# the make command line at the top level (MAKELEVEL 0): make exports a command-line variable to its recipes, so a make
+# that a test starts would otherwise see it in its environment (or through MAKEFLAGS) and run a part of the outer run;
+# a TEST_SHARD exported in a shell is ignored too. T= runs one file and wins over it.
 test:
 ifdef T
 	@tmp="$$(mktemp -d)"; trap 'rm -rf "$$tmp"' EXIT; ctx="$$tmp/.context"; \
 	  CONTEXT_ROOT="$$ctx" $(PY) $(BIN)/kb.py init --blank >/dev/null && CONTEXT_ROOT="$$ctx" $(PY) $(BIN)/kb.py config-set environment ci >/dev/null && \
 	  cd $(BIN)/.. && CONTEXT_ROOT="$$ctx" env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_JOB_DIR -u KIT_SCRATCH $(PY) -m unittest tests.$(T) -v
 else
-	@cd $(BIN)/.. && env -u CONTEXT_ROOT -u CLAUDE_CODE_SESSION_ID -u CLAUDE_JOB_DIR -u KIT_SCRATCH $(PY) tests/run_parallel.py $(if $(JOBS),--jobs $(JOBS),)
+	@cd $(BIN)/.. && env -u CONTEXT_ROOT -u CLAUDE_CODE_SESSION_ID -u CLAUDE_JOB_DIR -u KIT_SCRATCH $(PY) tests/run_parallel.py $(if $(JOBS),--jobs $(JOBS),) $(if $(and $(filter 0,$(MAKELEVEL)),$(filter command line,$(origin TEST_SHARD))),--shard $(TEST_SHARD),)
 endif
 
 # make kit-verify [STALE=90]  — every skill/agent carries the versioning frontmatter
@@ -297,16 +302,16 @@ plugin-validate:
 	  else echo "plugin validate: FAILED — no \`claude\` CLI on this machine (npm i -g @anthropic-ai/claude-code, or ALLOW_SKIP=1)"; exit 1; fi
 
 # Tier 0 and tier 1 of the review (docs/REVIEW.md): the gate fails on a leak shape in an added line or a changed
-# unit without a version/updated bump (SKIP_BUMP=1 for a wording-only change); the evidence file is what the CI
-# reviewer reads (.review/ is git-ignored).
+# unit's `metadata.version` or `updated` (the release bumps a unit, not a PR: docs/contributing.md § Versioning); the
+# evidence file is what the CI reviewer reads (.review/ is git-ignored).
 BASE ?= origin/main
 review-gate:
 	@cd $(ENGINE).. && git rev-parse -q --verify "$(BASE)^{commit}" >/dev/null || { echo "review-gate: base $(BASE) not found — git fetch origin main (or BASE=<ref>)"; exit 1; }; \
-	  $(PY) $(BIN)/review_gate.py --base $(BASE) --head HEAD $(if $(SKIP_BUMP),--skip-bump,)
+	  $(PY) $(BIN)/review_gate.py --base $(BASE) --head HEAD
 review-gate-tree:
 	@cd $(ENGINE).. && $(PY) $(BIN)/review_gate.py --tree --head HEAD
 review-evidence:
-	@cd $(ENGINE).. && $(PY) $(BIN)/review_evidence.py --base $(BASE) --head HEAD $(if $(SKIP_BUMP),--skip-bump,) --out .review/evidence.md
+	@cd $(ENGINE).. && $(PY) $(BIN)/review_evidence.py --base $(BASE) --head HEAD --out .review/evidence.md
 # make find TAG=foo   |   make find DOMAIN=bar   — STATUS=<status> keeps only the docs in that status
 find:
 ifdef TAG

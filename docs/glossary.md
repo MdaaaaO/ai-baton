@@ -92,7 +92,7 @@ One or two sentences each, alphabetical. Where a term is enforced by code, the f
   `user`, `import:<env>` or `derived:<key>` (`kb.py set --from`). `kb.py stale` measures the date against the
   manifest's `ttl_days`; a `user` row is never stale.
 - **Review gate (tier 0)** — `review_gate.py`, run by `ci.yml` and `make -C $BATON/context-db review-gate`: leak
-  and PII shapes on every added line, and a version / `updated` bump for every changed unit. Tiers 1–3
+  and PII shapes on every added line, and the version rule (no PR changes a unit's version lines). Tiers 1–3
   are the evidence file, the Claude review and the `evals/kit-review-*` cases (`docs/REVIEW.md`).
 - **Session registry** — `.context/sessions/<name>.md`, one file per live session (what it owns, a ≤ 12 h heartbeat,
   a `stats:` line), aggregated into `SESSION_INDEX.md` by `gen_sessions.py`; managed by `session.py` and the
@@ -109,7 +109,7 @@ One or two sentences each, alphabetical. Where a term is enforced by code, the f
 - **Understanding** — the fourth layer and the kit's keystone: the person knows what changed and why. A person cannot
   delegate it. The operator brief, the walkthrough and the diagrams exist for it (`docs/vision.md` § The four layers).
 - **Unit** — one skill (`skills/<name>/SKILL.md`) or one agent (`agents/<name>.md`): the thing `kit-verify`
-  validates and `review_gate.py` bumps by version.
+  validates and `release_units.py` raises by version at each release.
 - **Verifier** — the second layer: the checks that say whether the result is right, set before the work and read
   after it. The kit's mechanisms are the `## Done when` criteria with their `DW-n` ids, `evidence_check.py`,
   `## Verified` and the review gates (`docs/vision.md` § The four layers). In swarm mode it is also a role: the one
@@ -117,10 +117,8 @@ One or two sentences each, alphabetical. Where a term is enforced by code, the f
 - **Walkthrough** — the `walkthrough` skill: it leads the operator through a PR, a repo area or an epic in three
   steps (purpose, how it runs, where it breaks), then asks three questions in one carousel. A wrong answer
   re-opens the step. Only what the operator confirms is kept, as `## In plain words` in the context doc.
-- **Wording-only** — a PR that changes text but no behaviour: no version bump, declared with the `wording` label or
-  `[skip-bump]` in the title or body (`review_gate.py --skip-bump`); the reviewer may question the claim. `ci.yml`
-  grants the same `--skip-bump` a third way, computed rather than declared: a Dependabot npm PR whose diff touches
-  only a unit's `package.json` / `package-lock.json`.
+- **Wording-only** — a PR that changes text but no behaviour, marked with the `wording` label. The label is only a
+  note: no PR edits a version line (the release bumps, #906), so no PR is exempt from the gate and no workflow reads it.
 - **Worker** — in swarm mode, the role that builds one assignment: by default a background subagent in its own worktree;
   a peer session or a headless `claude -p` only under `docs/decisions/0005-orchestrator-is-a-session.md`. It pushes a
   branch and returns status lines; it never opens or merges a PR, posts to the tracker or records a pass.
