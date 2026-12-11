@@ -59,6 +59,22 @@ class ReviewHome(unittest.TestCase):
             self.assertEqual(self.home, ctx / "state" / "pr-review")
             self.assertTrue(any("missing" in l for l in r.lines), r.lines)
 
+    def test_empty_and_whitespace_values_follow_the_shell_default_rule(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = Path(tmp).resolve() / "ctx"
+            ctx.mkdir()
+            self.run_check({"PR_REVIEW_HOME": ""}, ctx)
+            self.assertEqual(self.home, ctx / "state" / "pr-review")  # empty: the default, as ${VAR:-default}
+            self.run_check({"PR_REVIEW_HOME": " "}, ctx)
+            self.assertEqual(self.home, Path(" "))  # whitespace-only: taken literally, as the shell does
+
+    def test_missing_config_under_a_set_home_says_to_copy_the_example(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve() / "elsewhere"
+            home.mkdir()
+            _kh, r = self.run_check({"PR_REVIEW_HOME": str(home)}, Path(tmp).resolve() / "ctx")
+            self.assertTrue(any("config.example.json" in l and "setup.sh seeds it" not in l for l in r.lines), r.lines)
+
     def test_lint_config_reads_the_set_home(self):
         import subprocess
         import sys

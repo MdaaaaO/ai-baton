@@ -1,6 +1,6 @@
 ---
 name: session-register
-description: "Register this session in the live registry, narrate back when paste-started as a successor, re-arm PR-watch, rename, keep heartbeat/stats fresh. Use when starting a session on an epic/feature, when responsibilities change, on every flush, and before ending."
+description: "Register this session in the live SESSION_INDEX.md registry, narrate back when paste-started as a successor, re-arm PR-watch, rename, keep heartbeat/stats fresh. Use when starting a session on an epic/feature, when responsibilities change, on every flush, and before ending."
 metadata:
   version: "51"
   updated: "2026-12-10"

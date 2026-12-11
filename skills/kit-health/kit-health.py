@@ -86,7 +86,7 @@ def ctx() -> Path:
 
 def pr_review_home() -> Path:
     """The pr-review state directory the scripts use: `PR_REVIEW_HOME` where it is set, else `<context>/state/pr-review`."""
-    env = os.environ.get("PR_REVIEW_HOME", "").strip()
+    env = os.environ.get("PR_REVIEW_HOME", "")  # as the shell's ${PR_REVIEW_HOME:-…}: unset or empty is the default, anything else literal
     return Path(env) if env else ctx() / "state" / "pr-review"
 
 
@@ -1824,7 +1824,7 @@ def pr_review_config_check(r: Report) -> None:
         except json.JSONDecodeError:
             r.add(ERR, "machine", f"`{rel(prc)}` is not valid JSON")
     else:
-        r.add(WARN, "machine", f"`{rel(prc)}` missing — `sh $BATON/setup.sh` seeds it")
+        r.add(WARN, "machine", f"`{rel(prc)}` missing — " + ("copy `pr-review/config.example.json` into that directory (`PR_REVIEW_HOME` is set; setup.sh seeds only the default one)" if os.environ.get("PR_REVIEW_HOME") else "`sh $BATON/setup.sh` seeds it"))
 
 
 def sec_machine(r: Report) -> str:
@@ -1904,7 +1904,7 @@ def sec_machine(r: Report) -> str:
     if edited:
         r.add(WARN, "machine", f"`pr-review/config.example.json` {', '.join(edited)} no longer look(s) like the "
               "kit's placeholder shape — editing the example changes nothing on this machine; edit "
-              "`.context/state/pr-review/config.json` instead (`docs/conventions.md`)")
+              f"`{rel(pr_review_home() / 'config.json')}` instead (`docs/conventions.md`)")
     for tool in ("git", "make", "python3", "gh", "jq"):
         if shutil.which(tool):
             r.add(OK, "machine", f"CLI `{tool}` present")

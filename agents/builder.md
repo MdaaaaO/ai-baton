@@ -1,6 +1,6 @@
 ---
 name: builder
-description: "Swarm worker: builds one assigned ticket in its own worktree, pushes, returns grammar lines. Use when swarm-run hands over an assignment file. Never opens or merges a PR."
+description: "Swarm worker: builds one assigned ticket in its worktree, pushes, returns grammar lines. Use when swarm-run hands over an assignment file. Never opens or merges a PR."
 metadata:
   version: "6"
   updated: "2026-12-05"
