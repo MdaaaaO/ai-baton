@@ -1,6 +1,6 @@
 ---
 name: session-handoff
-description: "Flushes durable knowledge before a session ends or a ticket/PR/epic step lands: context doc, priorities, indexes, stats, the next-session prompt; then stops monitors, closes the registry row, ends with the close line. Invoke when finishing work, before ending a session, or on \"wrap up / hand off / update context\"."
+description: "Flushes durable knowledge before a session ends or a ticket/PR/epic step lands: context doc, priorities, indexes, stats, next-session prompt; then stops monitors, closes the registry row, ends with the close line. Invoke when finishing work, before ending a session, or on \"wrap up / hand off / update context\"."
 metadata:
   version: "50"
   updated: "2026-12-10"
@@ -70,7 +70,7 @@ end"** rules in `$BATON/WORKSPACE.md` (the shared body of the root `CLAUDE.md`).
    message names a doc a person must resolve: do it (or hand it over in the prompt below), then
    `make -C $BATON/context-db context-sync` must say `pushed` or `clean`; `session-end` in step 9 prints the
    same line — a session must not end with `push pending` unmentioned. If you added a
-   skill, add its trigger to `WORKSPACE.md` § Skills. If you added a memory note, confirm it has a
+   skill, its trigger goes in its description (an ordering hint in `WORKSPACE.md` § Skills only when one applies). If you added a memory note, confirm it has a
    `MEMORY.md` line (no orphans). Every `[[wikilink]]` should resolve.
 6. **Signing** — only where the env config has `systems.signed_commits: true`: pending commits go through
    the `sign-queue` skill (enqueue; the user drains). Don't leave a session with unpushed signed work

@@ -1,6 +1,6 @@
 ---
 name: ticket-carousel
-description: "Turns candidates (a list, free text, or a repo/URL to mine) into tickets one at a time: draft, dedup, then ticket-open. Invoke when asked to turn a landscape read, retro or idea list into tickets."
+description: "Turns candidates (list, free text, or a repo/URL to mine) into tickets one at a time: draft, dedup, then ticket-open. Invoke when asked to turn a landscape read, retro or idea list into tickets."
 metadata:
   version: "8"
   updated: "2026-12-06"

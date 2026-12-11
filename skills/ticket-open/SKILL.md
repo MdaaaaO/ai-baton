@@ -1,6 +1,6 @@
 ---
 name: ticket-open
-description: "Checklist for CREATING a ticket (Jira or GitHub issues): goal interview gate, placement, labels, epic/parent link, a lean opening block plus the required `## Done when` ids, cold-reader and length gates, the .context/ doc. Use when creating a ticket, right before/after posting it."
+description: "Checklist for CREATING a ticket (Jira or GitHub issues): goal interview gate, placement, labels, epic/parent link, the required `## Done when` ids, cold-reader and length gates, the .context/ doc. Use when creating a ticket, right before/after posting it."
 metadata:
   version: "26"
   updated: "2026-12-06"

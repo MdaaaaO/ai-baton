@@ -1,6 +1,6 @@
 ---
 name: ticket-pickup
-description: "Verifies a ticket's Sizing line against the default branch, probes its Done-when ids and Sketch, decides main session vs sub-agent, sizes a missing line, claims the ticket. Use when picking up, starting or resuming a ticket. Not for creating (`ticket-open`) or updating (`ticket-update`)."
+description: "Verifies a ticket's Sizing line against the default branch, probes its Done-when ids and Sketch, decides main session vs sub-agent, sizes a missing line, claims it. Use when picking up, starting or resuming a ticket. Not for creating (`ticket-open`) or updating (`ticket-update`)."
 metadata:
   version: "15"
   updated: "2026-12-06"

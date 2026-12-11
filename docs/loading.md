@@ -19,10 +19,10 @@ Loaded by Claude Code at session start, before the first prompt:
 | the root `CLAUDE.md` preamble | the user's file, seeded from `CLAUDE.example.md` | <!-- kit-verify:skeleton-size -->499 B<!-- /kit-verify:skeleton-size --> skeleton (the user's preamble adds to it) | none — keep it about the user |
 | `@.claude/WORKSPACE.md` | the kit, imported by the root `CLAUDE.md` | <!-- kit-verify:workspace-size -->8,419 B<!-- /kit-verify:workspace-size --> | `ALWAYS_ON_BUDGET["WORKSPACE.md"]` = <!-- kit-verify:workspace-cap -->8,500 B<!-- /kit-verify:workspace-cap --> |
 | `@.context/reference/environment.md` | the machine's prose, seeded from `environment-template/environment.md` | <!-- kit-verify:env-template-size -->2,169 B<!-- /kit-verify:env-template-size --> template | `ALWAYS_ON_BUDGET["environment-template/environment.md"]` = <!-- kit-verify:env-template-cap -->2,200 B<!-- /kit-verify:env-template-cap --> (the seeded copy grows on the machine and is not capped) |
-| every skill's and agent's `name` + `description` | `skills/*/SKILL.md`, `agents/*.md` (<!-- kit-verify:units -->41<!-- /kit-verify:units --> units) | <!-- kit-verify:desc-bytes -->9,871 B<!-- /kit-verify:desc-bytes --> | `DESC_MAX_WORDS` 60 and `DESC_MAX_BYTES` 400 per unit, `DESC_TOTAL_BYTES` <!-- kit-verify:desc-cap -->9,900 B<!-- /kit-verify:desc-cap --> across the kit (warns past 90%; raised from 9,500 once, after the descriptions were trimmed by about 1,350 B, to leave room for the swarm skills and agents) |
+| every skill's and agent's `name` + `description` | `skills/*/SKILL.md`, `agents/*.md` (<!-- kit-verify:units -->41<!-- /kit-verify:units --> units) | <!-- kit-verify:desc-bytes -->9,497 B<!-- /kit-verify:desc-bytes --> | `DESC_MAX_WORDS` 60 and `DESC_MAX_BYTES` 400 per unit, `DESC_TOTAL_BYTES` <!-- kit-verify:desc-cap -->9,900 B<!-- /kit-verify:desc-cap --> across the kit (warns past 90%; raised from 9,500 once, after the descriptions were trimmed by about 1,350 B, to leave room for the swarm skills and agents) |
 | the auto-memory index `MEMORY.md` | `.context/memory/` (the harness memory dir, symlinked there by `setup.sh`) | per machine | none in the kit |
 
-≈ <!-- kit-verify:layer1-bytes -->20,958 B<!-- /kit-verify:layer1-bytes --> from the kit and templates before the user's preamble and memory index. What belongs here: rules that
+≈ <!-- kit-verify:layer1-bytes -->20,584 B<!-- /kit-verify:layer1-bytes --> from the kit and templates before the user's preamble and memory index. What belongs here: rules that
 must hold in every session (`WORKSPACE.md` § Rules), the skill ordering hints, the environment's always-on rules
 (`environment.md`), and each unit's trigger (`<what>. Use when <situations>. Not for <near misses>.`). What never
 does: a procedure, an example exchange, a rationale, an environment value.
@@ -30,7 +30,7 @@ does: a procedure, an example exchange, a rationale, an environment value.
 ## Layer 2 — on invoke (when a skill or agent runs)
 
 - **`SKILL.md` bodies** load when the skill is invoked (by trigger or `/name`): <!-- kit-verify:bodies -->34<!-- /kit-verify:bodies --> bodies,
-  <!-- kit-verify:body-bytes -->286,788 B<!-- /kit-verify:body-bytes --> together, so the
+  <!-- kit-verify:body-bytes -->289,473 B<!-- /kit-verify:body-bytes --> together, so the
   layer is roughly ten times the always-on one and is paid only by the session that uses it. Cap `BODY_MAX_LINES` = 300
   lines per body (a warn past `BODY_WARN_LINES` = 130); target 70–130 (`docs/contributing.md` § Skills). A unit that
   genuinely needs more is named in `BODY_LINES_ALLOW` (kit_verify.py) with a reason. `kit_verify.py --loading-table`

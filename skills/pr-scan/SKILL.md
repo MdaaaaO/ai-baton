@@ -1,6 +1,6 @@
 ---
 name: pr-scan
-description: "Review-queue sweep: direct and team requests, then open PRs minus bots, drafts and seen heads. A script renders the <=8-row brief or NO-OP in one call, no fork; hand a row to `pr-review`. Use when sweeping the queue, often armed with `/loop 2h /pr-scan` (`--monitor`, `--fork` options)."
+description: "Review-queue sweep: direct and team requests, then open PRs minus bots, drafts and seen heads. One script call renders the <=8-row brief or NO-OP; hand a row to `pr-review`. Use when sweeping the queue, often armed with `/loop 2h /pr-scan` (`--monitor`, `--fork`)."
 metadata:
   version: "46"
   updated: "2026-12-06"

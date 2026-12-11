@@ -1,6 +1,6 @@
 ---
 name: dbt-sqlfluff-fixes
-description: "Fix the sqlfluff violations recurring in dbt models: WHERE/ON line breaks, indent fights, short aliases, AS alignment, nested CASE. Use when writing or editing a dbt .sql model, or when a PR's lint-models check fails."
+description: "Fix recurring sqlfluff violations in dbt models: WHERE/ON line breaks, indent fights, short aliases, AS alignment, nested CASE. Use when writing or editing a dbt .sql model, or when a PR's lint-models check fails."
 compatibility: "Designed for Claude Code; needs dbt (systems.*)"
 metadata:
   version: "9"

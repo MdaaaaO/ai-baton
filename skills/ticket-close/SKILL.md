@@ -1,6 +1,6 @@
 ---
 name: ticket-close
-description: "Checklist for closing a ticket (Jira or GitHub issues): outcome comment with one pointer line per DW id (evidence_check), close reason, delivering PRs linked, context-doc flush. Invoke when a ticket's work is finished, decided against, or abandoned."
+description: "Checklist for closing a ticket (Jira or GitHub issues): outcome comment with one pointer line per DW id, close reason, delivering PRs linked, context-doc flush. Invoke when a ticket's work is finished, decided against, or abandoned."
 metadata:
   version: "27"
   updated: "2026-12-06"

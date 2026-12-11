@@ -84,6 +84,12 @@ def ctx() -> Path:
     return KIT.parent / ".context"
 
 
+def pr_review_home() -> Path:
+    """The pr-review state directory the scripts use: `PR_REVIEW_HOME` where it is set, else `<context>/state/pr-review`."""
+    env = os.environ.get("PR_REVIEW_HOME", "").strip()
+    return Path(env) if env else ctx() / "state" / "pr-review"
+
+
 def root() -> Path:
     """The workspace root: the `ROOT` override, else the directory that holds `.context/`."""
     return ROOT if ROOT is not None else ctx().parent
@@ -1785,14 +1791,14 @@ def agent_tools_wiring(r: Report, ws: Path | None = None) -> None:
 
 def pr_review_config_check(r: Report) -> None:
     """Section 4: the workspace pr-review config — fact keys left in it, unresolved facts, sweep_repos, enum values (ERR)."""
-    prc = ctx() / "state" / "pr-review" / "config.json"
+    prc = pr_review_home() / "config.json"
     org = kit_profile.get("github.org") or ""
     if prc.is_file():
         try:
             c = json.loads(prc.read_text(encoding="utf-8"))
             stale = [k for k in PR_REVIEW_FACT_KEYS if pr_review_key(c, k) is not None]
             if stale:
-                r.add(WARN, "machine", f"`.context/state/pr-review/config.json` still carries {', '.join(f'`{k}`' for k in stale)} — "
+                r.add(WARN, "machine", f"`{rel(prc)}` still carries {', '.join(f'`{k}`' for k in stale)} — "
                       "ignored: the scripts read the login, `github.org`, `github.bots` and `github.owner_teams` through "
                       "`kit_profile.py review-facts`; move a value the store lacks there, then delete the key")
             enum_bad = config_enum_errors(c) if isinstance(c, dict) else []
@@ -1816,9 +1822,9 @@ def pr_review_config_check(r: Report) -> None:
             if not stale and not missing and not bad and not enum_bad and not ph_warn:
                 r.add(OK, "machine", f"pr-review config holds tuning only; its facts resolve (`owner` = `{org}`)")
         except json.JSONDecodeError:
-            r.add(ERR, "machine", "`.context/state/pr-review/config.json` is not valid JSON")
+            r.add(ERR, "machine", f"`{rel(prc)}` is not valid JSON")
     else:
-        r.add(WARN, "machine", "`.context/state/pr-review/config.json` missing — `sh $BATON/setup.sh` seeds it")
+        r.add(WARN, "machine", f"`{rel(prc)}` missing — `sh $BATON/setup.sh` seeds it")
 
 
 def sec_machine(r: Report) -> str:
@@ -2354,7 +2360,7 @@ def main() -> int:
                          "(no config at all: a 'no config' line, exit 0)")
     a = ap.parse_args()
     if a.lint_config:
-        prc = ctx() / "state" / "pr-review" / "config.json"
+        prc = pr_review_home() / "config.json"
         if not prc.is_file():
             print(f"no pr-review config at {rel(prc)} — nothing to lint")
             return 0

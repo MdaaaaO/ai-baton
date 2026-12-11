@@ -1,6 +1,6 @@
 ---
 name: kit-setup
-description: "Scaffold this workspace for the kit from inside a session: runs setup.sh --personal, reports, hands over to /kit-health. Use once, when setting up this workspace right after plugin install."
+description: "Scaffold this workspace for the kit: runs setup.sh --personal, reports, hands over to /kit-health. Use once, when setting up this workspace right after plugin install."
 metadata:
   version: "4"
   updated: "2026-11-04"

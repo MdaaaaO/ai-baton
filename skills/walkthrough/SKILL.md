@@ -1,6 +1,6 @@
 ---
 name: walkthrough
-description: "Leads a linear walkthrough of a PR, repo area or epic, then three questions in one carousel; confirmed answers land in the context doc's `## In plain words`. Use when asked to walk through, explain or teach back a change. Not for reviewing."
+description: "Leads a linear walkthrough of a PR, repo area or epic, then three questions in a carousel; confirmed answers land in `## In plain words`. Use when asked to walk through, explain or teach back a change. Not for reviewing."
 metadata:
   version: "3"
   updated: "2026-11-10"
