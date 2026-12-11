@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# submit-review.sh preview|submit|post --repo O/R --pr N --head SHA --request FILE [--confirm DIGEST] [--auto] [--auto-comment [--triage FILE]] [--list-waits "S1 S2 S3"] · anchors (below)
+# submit-review.sh preview|submit|post --repo O/R --pr N --head SHA --request FILE [--confirm DIGEST] [--auto] [--auto-comment [--triage FILE]] [--list-waits "S1 S2 S3"] · anchors (below) · body --request FILE --event COMMENT|APPROVE
 # request FILE: {"event":"COMMENT|APPROVE|REQUEST_CHANGES","body":"…","comments":[{"path":"…","line":N,"side":"RIGHT","body":"…"}]}
 # preview: validates and writes nothing (not even the ledger), injects the snapshot marker (no footer — owner decision 2026-09-19: attribution text only costs the reader), prints the exact payload and its digest:
 #          every inline comment in full (path:line [side], then each body line indented 6 spaces), and a warning for one over 350 characters.
@@ -50,6 +50,8 @@
 #          preview, then submits that digest. Every check and gh read runs once (one clean gate per unattended post, #783),
 #          but the head, read again right before the POST;
 #          a refusal exits where preview would, and a clean_pending refusal is ledgered as submit's is. Caller: scripts/post.sh.
+# body: the body rules of the --auto-comment path ("Checked and fine", the body limits, an APPROVE's scope line and attribution wording) for EVENT, offline: no gh call,
+#       no config or ledger read, no write. Exit 0, or 2 with the post's own error line. post.sh --check calls it; the post path calls the same functions.
 # anchors: the anchor check against the bundle, no gh call, no workspace read: every comment path must have a
 #          DIR/<path>.patch (DIR is the bundle's diffs/; a path bundle.json lists with a null diff is noted, not checked) and each
 #          anchor must sit in a hunk of it, by the same rule as the live check below. Exit 0, or 2 with one error line.
@@ -142,6 +144,42 @@ anchor_errors(){ jq -r --argjson pm "$1" '
           elif $e != null and $b != $e then "\($at) range \($c.start_line)-\($c.line) crosses hunks"
           else empty end)
        else empty end)] | join("; ")' "$2"; }
+# The body rules (review-writing.md § Body), the one copy: the post path below and `body` (post.sh --check) call these.
+# body_checked_fine REQ: "Checked and fine" is never posted, on any path (exit code 2 and the error line, or 0)
+body_checked_fine(){
+  if [ "$(jq -r '(.body | test("checked and fine"; "i"))' "$1")" = true ]; then
+    echo "error: the body says \"Checked and fine\" — review-writing.md § Body (rule 6): never post it; the trail stays in the ledger and the KB" >&2; return 2; fi; }
+# body_warn REQ: prints the body limits of #777 item 11 one `; `-joined line (empty = none): preview warns, --auto-comment refuses
+body_warn(){ jq -r '"\\b(ci|tests?|pipelines?|lint(ing)?|e2e|workflows?|required checks?|ci build|(the )?build (is |was )?(red|pending|failing|broken))\\b" as $ci
+  | [ (if (.comments|length) > 0 and (.body|length) > 300 then "a body of \(.body|length) characters beside \(.comments|length) inline comment(s) (limit about 300)" else empty end),
+  (if (.body | (any(match("not\\s+checked[^\n]{0,80}(\n[^\n]{0,80})?"; "gi").string; test($ci; "i")) or test($ci + "[^\n]{0,80}not\\s+checked"; "i"))) then "\"Not checked\" next to a CI phrase (ci, tests, pipeline, lint, e2e, workflow, required checks, the build is red/pending/failing) — pending or red CI is never a \"Not checked\" item" else empty end) ] | join("; ")' "$1"; }
+# body_approve_rules REQ AUTO: an unattended APPROVE is a scope line only (review-writing.md § Body; agents/auto-runner.md): a body of
+# at most 3 lines and 300 characters, no attribution wording, and under --auto (AUTO=1) no inline comment. Return 2 and the error line, or 0.
+body_approve_rules(){
+  local autobad
+  autobad=$(jq -r --arg auto "$2" '[ (if $auto == "1" and (.comments|length) > 0 then "an inline comment" else empty end),
+    (if (.body | rtrimstr("\n") | split("\n") | length) > 3 then "a body over 3 lines" else empty end),
+    (if (.body|length) > 300 then "a body over 300 characters" else empty end),
+    (if (.body | test("\\bauto[- ]?approv|\\b(auto|ai)[- ]generated|\\bby (a |the )?([a-z-]+ )?bot\\b|\\bbot[- ](approv|review)"; "i")) then "attribution wording (auto-approved, AI-generated, by a bot)" else empty end) ] | join(", ")' "$1")
+  [ -z "$autobad" ] || { echo "error: $( [ "$2" = 1 ] && echo --auto || echo --auto-comment) refuses the APPROVE: $autobad — an unattended approve is a scope line of at most 3 lines and 300 characters$( [ "$2" = 1 ] && echo ', no inline comment') (review-writing.md § Body)" >&2; return 2; }
+  return 0; }
+# body: post.sh's local check of the draft body, the rules the --auto-comment path applies for EVENT (COMMENT or APPROVE), in the
+# post's order; no gh call, no ledger or config read, no write. Exit 0, or 2 with the post's own error line.
+if [ "${1:-}" = body ]; then
+  shift; req=""; ev=""
+  while [ $# -gt 0 ]; do case $1 in
+    --request) [ $# -ge 2 ] || { echo "usage: submit-review.sh body --request FILE --event COMMENT|APPROVE" >&2; exit 2; }; req=$2; shift 2;;
+    --event) [ $# -ge 2 ] || { echo "usage: submit-review.sh body --request FILE --event COMMENT|APPROVE" >&2; exit 2; }; ev=$2; shift 2;;
+    *) echo "usage: submit-review.sh body --request FILE --event COMMENT|APPROVE" >&2; exit 2;; esac; done
+  [ -f "$req" ] && { [ "$ev" = COMMENT ] || [ "$ev" = APPROVE ]; } || { echo "usage: submit-review.sh body --request FILE --event COMMENT|APPROVE" >&2; exit 2; }
+  jq -e 'type=="object" and (.body|type=="string") and (.comments|type=="array")' "$req" >/dev/null 2>&1 \
+    || { echo "error: request shape invalid (body, comments)" >&2; exit 2; }
+  body_checked_fine "$req" || exit 2
+  bw=$(body_warn "$req")
+  [ -z "$bw" ] || { echo "error: --auto-comment refuses the request: $bw — review-writing.md § Body" >&2; exit 2; }
+  [ "$ev" != APPROVE ] || body_approve_rules "$req" 0 || exit 2
+  exit 0
+fi
 # anchors: post.sh's local check against the bundle, no gh call and no workspace read (the header, `anchors`)
 if [ "${1:-}" = anchors ]; then
   shift; req=""; dd=""
@@ -234,14 +272,11 @@ shape_err=$(printf '%s' "$shape_err" | tr -d '\000-\037\177')
 [ -z "$shape_err" ] || { echo "error: request shape invalid: $shape_err" >&2; exit 2; }
 if [ "$(jq -r '.event' "$req")" = "COMMENT" ] && [ "$(jq -r '(.body|length)==0 and (.comments|length)==0' "$req")" = "true" ]; then echo "error: empty COMMENT review" >&2; exit 2; fi
 # 1a. body rule (review-writing.md § Body): "Checked and fine" is never posted, on any path
-if [ "$(jq -r '(.body | test("checked and fine"; "i"))' "$req")" = true ]; then
-  echo "error: the body says \"Checked and fine\" — review-writing.md § Body (rule 6): never post it; the trail stays in the ledger and the KB" >&2; exit 2; fi
+body_checked_fine "$req" || exit 2
 # 1a'. body limits (review-writing.md § Body, #777 item 11): a body over 300 characters beside inline comments, or a
 # "Not checked" next to a CI phrase (ci, tests, pipeline, lint, e2e, workflow, required checks, ci build, the build is red/pending/failing; the same
 # line or the next one). preview warns; --auto-comment refuses.
-bodywarn=$(jq -r '"\\b(ci|tests?|pipelines?|lint(ing)?|e2e|workflows?|required checks?|ci build|(the )?build (is |was )?(red|pending|failing|broken))\\b" as $ci
-  | [ (if (.comments|length) > 0 and (.body|length) > 300 then "a body of \(.body|length) characters beside \(.comments|length) inline comment(s) (limit about 300)" else empty end),
-  (if (.body | (any(match("not\\s+checked[^\n]{0,80}(\n[^\n]{0,80})?"; "gi").string; test($ci; "i")) or test($ci + "[^\n]{0,80}not\\s+checked"; "i"))) then "\"Not checked\" next to a CI phrase (ci, tests, pipeline, lint, e2e, workflow, required checks, the build is red/pending/failing) — pending or red CI is never a \"Not checked\" item" else empty end) ] | join("; ")' "$req")
+bodywarn=$(body_warn "$req")
 if [ -n "$bodywarn" ] && [ "$autoc" = 1 ]; then echo "error: --auto-comment refuses the request: $bodywarn — review-writing.md § Body" >&2; exit 2; fi
 # 1b. outbound lint (context-db/bin/outbound_lint.py, the one lint every posting path calls) — before any gh read:
 # local paths, secret shapes, attribution lines and bare tracker keys (tracker.kind / key_regex / url_template; a
@@ -321,11 +356,7 @@ coverage_why(){
 # --auto no inline comment (the approve_on_clean gate refuses those itself, exit 8). One check for --auto and for an
 # --auto-comment APPROVE (the body rule of #777).
 if [ "$auto" = 1 ] || { [ "$autoc" = 1 ] && [ "$(jq -r .event "$req")" = "APPROVE" ]; }; then
-  autobad=$(jq -r --arg auto "$auto" '[ (if $auto == "1" and (.comments|length) > 0 then "an inline comment" else empty end),
-    (if (.body | rtrimstr("\n") | split("\n") | length) > 3 then "a body over 3 lines" else empty end),
-    (if (.body|length) > 300 then "a body over 300 characters" else empty end),
-    (if (.body | test("\\bauto[- ]?approv|\\b(auto|ai)[- ]generated|\\bby (a |the )?([a-z-]+ )?bot\\b|\\bbot[- ](approv|review)"; "i")) then "attribution wording (auto-approved, AI-generated, by a bot)" else empty end) ] | join(", ")' "$req")
-  [ -z "$autobad" ] || { echo "error: $( [ "$auto" = 1 ] && echo --auto || echo --auto-comment) refuses the APPROVE: $autobad — an unattended approve is a scope line of at most 3 lines and 300 characters$( [ "$auto" = 1 ] && echo ', no inline comment') (review-writing.md § Body)" >&2; exit 2; }
+  body_approve_rules "$req" "$auto" || exit 2
 fi
 if [ "$auto" = 1 ]; then
   [ "$AUTO_MODE" = live ] || { echo "error: auto_approve.mode is '$AUTO_MODE', not 'live' — refusing to auto-approve (shadow mode reports only)" >&2; exit 8; }

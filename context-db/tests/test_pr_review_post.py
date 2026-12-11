@@ -180,7 +180,7 @@ class Unattended(PostBase):
         r = self.post(waits=False)  # as production calls it: no --list-waits (an empty array under set -u, bash < 4.4)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.one_line(r), "posted COMMENT 1 inline - https://example.test/review/501 - KB +1 - last hit +0, "
-                         "1 hit(s) not marked (no single bullet named, or its line left alone)")  # the stub ctx wrote no bullet to mark
+                         '1 hit(s) not marked: "tz" (no bullet named)')  # the stub ctx wrote no bullet to mark
         self.assertEqual(self.posted()["event"], "COMMENT")
         self.assertEqual(self.posted()["comments"][0]["line"], 2)
         self.assertEqual([(x["status"], x["head"]) for x in self.ledger()], [("auto_commented", HEAD), ("kb_flush", HEAD)])
@@ -439,6 +439,103 @@ class Unattended(PostBase):
         self.assertEqual([x["status"] for x in rows], ["post_failed"])
         self.assertNotIn("transient", rows[0])
         self.assertTrue(self.ctx.exists())
+
+
+class CheckMode(PostBase):
+    """#954: `post.sh CTX --check` runs the file checks of a post and nothing else."""
+
+    def check(self):
+        r = self.post("--check", waits=False)
+        self.assertEqual(self.gh_calls(), [], "--check makes no gh call")
+        self.assertEqual(self.ledger(), [], "--check writes no ledger row")
+        self.assertIsNone(self.posted(), "--check posts nothing")
+        self.assertTrue(self.ctx.exists() and (self.ctx / "kb.json").exists(), "--check keeps the bundle")
+        return r
+
+    def test_a_bundle_the_post_accepts_passes_with_one_line(self):
+        self.config(approve_on_clean="live")
+        self.bundle(body="Checked: a.py, correctness.")
+        r = self.check()
+        self.assertEqual((r.returncode, self.one_line(r).split(" - ")[0]), (0, "check ok"), r.stdout + r.stderr)
+
+    def test_a_kb_bullet_above_500_characters_exits_2_and_names_it(self):
+        self.config(approve_on_clean="live")
+        self.bundle(kb={"bullets": ["- **ok** — short.", "- **long** — " + "x" * 500]})
+        r = self.check()
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("at most 500 characters (bullet #2 has 513 characters", self.one_line(r))
+
+    def test_an_approve_body_above_300_characters_or_3_lines_exits_2_and_names_it(self):
+        self.config(approve_on_clean="live")
+        for body, cause in (("Checked: " + "x" * 300, "a body over 300 characters"),
+                            ("a\nb\nc\nd", "a body over 3 lines")):
+            with self.subTest(cause=cause):
+                self.bundle(body=body)
+                r = self.check()
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(cause, self.one_line(r))
+
+    def test_the_body_limit_applies_only_where_the_post_sends_an_approve(self):
+        long = "Checked: " + "x" * 300
+        unanchored = [{"n": 1, "sev": "WARN", "class": "correctness", "finding": "f", "evidence": "e", "comment": "c", "decision": None}]
+        for aoc, findings in (("off", None), ("shadow", None), ("live", unanchored)):
+            with self.subTest(approve_on_clean=aoc, findings=bool(findings)):
+                self.config(approve_on_clean=aoc)
+                self.bundle(body=long, findings=findings)
+                r = self.check()
+                self.assertEqual((r.returncode, self.one_line(r).split(" - ")[0]), (0, "check ok"), r.stdout + r.stderr)
+
+    WARN = [{"n": 1, "sev": "WARN", "class": "correctness", "path": "a.py", "line": 2, "side": "RIGHT", "finding": "f",
+             "evidence": "e", "comment": "Why `y` here?", "decision": None}]
+    INLINE = [{"path": "a.py", "line": 2, "side": "RIGHT", "body": "Why `y` here?"}]
+    # (name, approve_on_clean, findings, comments, body, a phrase of the one cause line): one case per wording rule (#969)
+    WORDING = (("approve_attribution", "live", None, None, "auto-approved by a bot", "attribution wording"),
+               ("checked_and_fine_approve", "live", None, None, "Checked and fine", "Checked and fine"),
+               ("checked_and_fine_comment", "off", None, None, "Checked and fine", "Checked and fine"),
+               ("not_checked_ci", "off", None, None, "Not checked: CI is still pending", "Not checked"),
+               ("long_body_beside_inline", "off", WARN, INLINE, "Checked: " + "x" * 300, "beside 1 inline comment"))
+
+    def test_a_body_the_post_refuses_for_its_wording_exits_2_and_names_the_cause(self):
+        for name, aoc, findings, comments, body, cause in self.WORDING:
+            with self.subTest(rule=name):
+                self.config(approve_on_clean=aoc)
+                self.bundle(findings=findings, comments=comments, body=body)
+                r = self.check()
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(cause, self.one_line(r))
+
+    def test_the_check_and_the_post_agree_on_each_wording_rule(self):
+        for name, aoc, findings, comments, body, cause in self.WORDING:
+            with self.subTest(rule=name):
+                self.config(approve_on_clean=aoc)
+                self.bundle(findings=findings, comments=comments, body=body)
+                (self.tmp / "gh.log").unlink(missing_ok=True)  # the previous case's post made reads; the check makes none
+                c = self.check()
+                p = self.post(waits=False)
+                self.assertEqual((c.returncode, p.returncode), (2, 2), c.stdout + c.stderr + p.stdout + p.stderr)
+                self.assertIn(cause, p.stdout + p.stderr)
+                self.assertIn(cause, c.stdout)
+
+    def test_the_wording_rules_that_bind_only_an_approve_do_not_bind_a_comment(self):
+        self.config(approve_on_clean="off")
+        self.bundle(body="auto-approved by a bot, a\nb\nc\nd")
+        r = self.check()
+        self.assertEqual((r.returncode, self.one_line(r).split(" - ")[0]), (0, "check ok"), r.stdout + r.stderr)
+
+    def test_a_config_value_the_post_refuses_is_refused_by_the_check(self):
+        self.config(approve_on_clean="sometimes")
+        self.bundle(body="Checked: a.py.")
+        r = self.check()
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("auto_comment.approve_on_clean is 'sometimes'", self.one_line(r))
+
+    def test_the_old_checks_still_refuse_in_check_mode(self):
+        self.bundle(draft_head="0" * 40)
+        self.assertEqual(self.check().returncode, 2)
+
+    def test_check_takes_no_other_mode(self):
+        r = self.post("--check", "--interactive", waits=False)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
 
 
 class Interactive(PostBase):

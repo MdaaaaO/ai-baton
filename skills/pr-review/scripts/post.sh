@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # post.sh CTX [--interactive [--confirm DIGEST]] [--list-waits "S1 S2 S3"]
+# post.sh CTX --check
 # Turns one runner bundle (CTX, the dir fetch-context.sh printed) into one posted review, then writes the KB bullets, the last-hit
 # marks of the traps traps.json names as hit, the ledger's kb_flush row (traps_hit, kb_added: the bullets that landed) and the
 # self-assessment line, and removes the bundle. It never moves or deletes a KB line. The policy of the unattended path lives here, not in prose:
@@ -64,6 +65,13 @@
 #     stays, `pending: <names>`, exit 16. A finding keeps its COMMENT whatever runs.
 #   * otherwise -> the draft as a COMMENT through `submit-review.sh post --auto-comment`. sheet.json `needs` gates only
 #     the APPROVE (the clean gate); a COMMENT posts whatever it says.
+# Check (--check, the runner's last step before it returns): reads the bundle, kb.json and request.draft.json with the checks the post
+#   makes (the files above, the anchors), and the config values the unattended path reads (a bad one exits 2 as it does there). Where the
+#   post would build an APPROVE (triage.json has no finding and auto_comment.approve_on_clean is live) it applies the body limit
+#   submit-review.sh enforces: at most 3 lines and 300 characters;
+#   and the wording rules of the body, which it asks of `submit-review.sh body` (the one home the post path shares): "Checked and fine", a "Not checked" beside a CI phrase,
+#   a body over 300 characters beside inline comments, and on an APPROVE attribution wording; any other draft posts as a COMMENT and has no such limit. It reads no
+#   ledger or GitHub, writes nothing and removes nothing: exit 0 with `check ok`, or exit 2 with the one line that names the cause.
 # Interactive (--interactive): the walk of reference/walk.md is unchanged; this builds $CTX/request.json from it: event
 #   and body from walk.json, one inline comment per finding whose decision is `post` (its `comment`, path, line, side, and
 #   start_line/start_side when the finding has a range). A finding with decision null exits 2. Without --confirm it runs
@@ -99,15 +107,17 @@ refuse(){ # refuse CODE TEXT: the one result line, then leave
   known "$rc" || { msg="submit-review.sh ended with exit $rc, which its table does not list: unknown whether it posted; read post.log in the bundle and check GitHub - $msg"; rc=15; }
   say "refused (exit $rc) - $(printf '%s' "$msg" | tr -d '\000-\037\177' | cut -c1-400)"; leave "$rc"
 }
-usage(){ echo "usage: post.sh CTX [--interactive [--confirm DIGEST]] [--list-waits \"S1 S2 S3\"]" >&2; exit 2; }
+usage(){ echo "usage: post.sh CTX [--interactive [--confirm DIGEST]] [--list-waits \"S1 S2 S3\"] | post.sh CTX --check" >&2; exit 2; }
 
 ctx=${1:-}; [ -n "$ctx" ] || usage; shift
-inter=0; confirm=""; waits=()
+inter=0; confirm=""; waits=(); check=0
 while [ $# -gt 0 ]; do case $1 in
   --interactive) inter=1; shift;;
+  --check) check=1; shift;;
   --confirm) [ $# -ge 2 ] && [ -n "$2" ] || usage; confirm=$2; shift 2;;
   --list-waits) [ $# -ge 2 ] || usage; waits=(--list-waits "$2"); shift 2;;
   *) usage;; esac; done
+[ "$check" = 0 ] || { [ "$inter" = 0 ] && [ -z "$confirm" ] && [ ${#waits[@]} -eq 0 ]; } || refuse 2 "--check stands alone: it takes no --interactive, --confirm or --list-waits"
 [ -z "$confirm" ] || [ "$inter" = 1 ] || refuse 2 "--confirm belongs to --interactive (the unattended path previews and submits in one run)"
 # the one scratch file of a submit run (the rest of the output goes to $CTX/post.log); removed on every exit
 out=$(mktemp) || refuse 2 "cannot create a temp file"; trap 'rm -f "$out"' EXIT
@@ -127,15 +137,36 @@ jq -se --arg r "$repo" --argjson p "$pr" --arg h "$head" 'length == 1 and (.[0] 
 jq -e 'type == "array" and all(.[]; type == "object" and (.n|type=="number") and (.sev|type=="string"))' "$ctx/triage.json" >/dev/null 2>&1 \
   || refuse 2 "triage.json is not a findings array ([{n, sev, …}])"
 kb_bullets='[]'
-if [ -e "$ctx/kb.json" ] || [ -L "$ctx/kb.json" ]; then
+check_kb(){ # the kb.json rules, for the post and for --check
+  if [ -e "$ctx/kb.json" ] || [ -L "$ctx/kb.json" ]; then
   [ ! -L "$ctx/kb.json" ] && kb_bullets=$(jq -ce '(if type == "array" and length == 0 then {bullets: []} else . end) as $k
       | if ($k|type) == "object" and ($k.bullets|type) == "array" and all($k.bullets[]; type == "string" and startswith("- **") and (test("[\\n\\r]")|not) and length <= 500) then $k.bullets else error("bad") end' "$ctx/kb.json" 2>/dev/null) \
-    || refuse 2 "kb.json must be {\"bullets\": [\"- **<rule>** — …\"]} (or [] for none), one line each, at most 500 characters"
-fi
+    || { long=$(jq -r '[(if type == "array" and length == 0 then {bullets: []} else . end) | .bullets? | arrays | to_entries[] | select((.value|type) == "string" and (.value|length) > 500) | "#\(.key + 1) has \(.value|length)"] | join(", ")' "$ctx/kb.json" 2>/dev/null)
+      refuse 2 "kb.json must be {\"bullets\": [\"- **<rule>** — …\"]} (or [] for none), one line each, at most 500 characters${long:+ (bullet $long characters: shorten it)}"; }
+  fi
+}
+check_kb
 
 # --- the request ---
 req="$ctx/request.json"
-if [ "$inter" = 1 ]; then
+check_draft(){ # the unattended draft rules, for the post and for --check
+  draft="$ctx/request.draft.json"
+  [ -f "$draft" ] && [ ! -L "$draft" ] || refuse 2 "no request.draft.json in the bundle (an older runner): fetch again and run the review-runner, or review it in the walk"
+  jq -e 'type == "object" and (.body|type=="string") and (.comments|type=="array") and all(.comments[]; type == "object")' "$draft" >/dev/null 2>&1 \
+    || refuse 2 "request.draft.json must be {\"head\": \"<sha>\", \"body\": \"…\", \"comments\": [{…}]}"
+  dh=$(jq -r '.head // "" | if type == "string" then . else "" end' "$draft")
+  [ "$dh" = "$head" ] || refuse 2 "request.draft.json is for head ${dh:-none}, not ${head:0:9} (a stale or older draft): fetch again and run the review-runner"
+  mis=$(jq -rn --slurpfile t "$ctx/triage.json" --slurpfile d "$draft" '
+    [$t[0][] | select((.path|type) == "string" and (.line|type) == "number")] as $f | $d[0].comments as $c
+    | if ($c|length) != ($f|length) then "request.draft.json has \($c|length) inline comment(s) and triage.json \($f|length) anchored finding(s)"
+      else [$c[] | . as $x | select(any($f[]; .path == $x.path and .line == $x.line and (.side // "RIGHT") == ($x.side // "RIGHT")) | not) | "\(.path):\(.line)"]
+        | if length > 0 then "request.draft.json comment(s) at \(join(", ")) match no anchored finding of triage.json" else "" end end' 2>/dev/null) \
+    || mis="request.draft.json and triage.json cannot be compared"
+  [ -z "$mis" ] || refuse 2 "$mis: the draft disagrees with its triage, so it is not posted unattended; rerun the review-runner or review it in the walk"
+}
+if [ "$check" = 1 ]; then
+  draft="$ctx/request.draft.json"; check_draft
+elif [ "$inter" = 1 ]; then
   [ -f "$ctx/walk.json" ] && [ ! -L "$ctx/walk.json" ] || refuse 2 "no walk.json in the bundle: close the walk first (reference/walk.md § 5c)"
   jq -e 'type == "object" and (.event|IN("COMMENT","APPROVE","REQUEST_CHANGES")) and (.body_draft|type=="string") and (.ff_redirects|type=="array")' "$ctx/walk.json" >/dev/null 2>&1 \
     || refuse 2 "walk.json must be {\"event\": COMMENT|APPROVE|REQUEST_CHANGES, \"body_draft\": \"…\", \"ff_redirects\": […]}"
@@ -151,25 +182,30 @@ if [ "$inter" = 1 ]; then
     || refuse 2 "cannot write $req"
   draft=$req
 else
-  draft="$ctx/request.draft.json"
-  [ -f "$draft" ] && [ ! -L "$draft" ] || refuse 2 "no request.draft.json in the bundle (an older runner): fetch again and run the review-runner, or review it in the walk"
-  jq -e 'type == "object" and (.body|type=="string") and (.comments|type=="array") and all(.comments[]; type == "object")' "$draft" >/dev/null 2>&1 \
-    || refuse 2 "request.draft.json must be {\"head\": \"<sha>\", \"body\": \"…\", \"comments\": [{…}]}"
-  dh=$(jq -r '.head // "" | if type == "string" then . else "" end' "$draft")
-  [ "$dh" = "$head" ] || refuse 2 "request.draft.json is for head ${dh:-none}, not ${head:0:9} (a stale or older draft): fetch again and run the review-runner"
-  mis=$(jq -rn --slurpfile t "$ctx/triage.json" --slurpfile d "$draft" '
-    [$t[0][] | select((.path|type) == "string" and (.line|type) == "number")] as $f | $d[0].comments as $c
-    | if ($c|length) != ($f|length) then "request.draft.json has \($c|length) inline comment(s) and triage.json \($f|length) anchored finding(s)"
-      else [$c[] | . as $x | select(any($f[]; .path == $x.path and .line == $x.line and (.side // "RIGHT") == ($x.side // "RIGHT")) | not) | "\(.path):\(.line)"]
-        | if length > 0 then "request.draft.json comment(s) at \(join(", ")) match no anchored finding of triage.json" else "" end end' 2>/dev/null) \
-    || mis="request.draft.json and triage.json cannot be compared"
-  [ -z "$mis" ] || refuse 2 "$mis: the draft disagrees with its triage, so it is not posted unattended; rerun the review-runner or review it in the walk"
+  check_draft
 fi
+CONTEXT=$(python3 "$KIT/context-db/bin/kit_profile.py" context)
+read_config(){ # the unattended config, for the post and for --check: sets ROOT, LEDGER, mode, on_stop, aoc; a value it cannot use exits 2
+  ROOT=${PR_REVIEW_HOME:-$CONTEXT/state/pr-review}; LEDGER=$ROOT/ledger.jsonl
+  jq -e 'type == "object"' "$ROOT/config.json" >/dev/null 2>&1 || refuse 2 "no readable config.json at $ROOT"
+  mode=$(jq -r '.auto_comment.mode // "off" | if type == "string" then . else tojson end' "$ROOT/config.json")
+  on_stop=$(jq -r '.auto_comment.on_stop // "hold" | if type == "string" then . else tojson end' "$ROOT/config.json")
+  aoc=$(jq -r '.auto_comment.approve_on_clean // "off" | if type == "object" then (.mode // "off") else . end | if type == "string" then . else tojson end' "$ROOT/config.json")
+  case $mode in off|shadow|live) ;; *) refuse 2 "auto_comment.mode is '$mode': it must be off, shadow or live";; esac
+  case $on_stop in hold|comment|request_changes) ;; *) refuse 2 "auto_comment.on_stop is '$on_stop': it must be hold, comment or request_changes";; esac
+  case $aoc in off|shadow|live) ;; *) refuse 2 "auto_comment.approve_on_clean is '$aoc': it must be off, shadow or live";; esac
+}
 aout=$(bash "$SUBMIT" anchors --request "$draft" --diffs "$ctx/diffs" 2>&1); arc=$?
 [ $arc -eq 0 ] || refuse 2 "$(grep -m1 '^error:' <<<"$aout" || printf '%s' "$aout" | head -1)"
+if [ "$check" = 1 ]; then # the body rules the post applies: the wording rules for the event it would build, the APPROVE limits only where it builds one
+  read_config
+  ev=COMMENT; { [ "$(jq 'length' "$ctx/triage.json")" = 0 ] && [ "$aoc" = live ]; } && ev=APPROVE
+  berr=$(bash "$SUBMIT" body --request "$draft" --event "$ev" 2>&1) \
+    || refuse 2 "request.draft.json would be refused as an unattended $ev: $(grep -m1 '^error:' <<<"$berr" | sed 's/^error: //' || true) - fix the body: the wording rules and, for an APPROVE (no finding, approve_on_clean live), at most 3 lines and 300 characters"
+  say "check ok - $at - nothing posted"; leave 0
+fi
 
 # --- the flush: KB bullets, the ledger's kb_flush row, the self-assessment line (SKILL.md step 8), through the ctx tools ---
-CONTEXT=$(python3 "$KIT/context-db/bin/kit_profile.py" context)
 ctxw(){ python3 "$KIT/context-db/bin/ctx_adapter.py" ctx "$@" >>"$ctx/post.log" 2>&1; }
 ins_under(){ # ins_under FILE HEADING-LINE TEXT: TEXT goes under the heading, a blank line between them and before a next heading
   local f=$1 ln=$2 t=$3 n nxt
@@ -201,7 +237,9 @@ flush(){ # flush EVENT N-INLINE LINK -> sets kb_added; unwritten[] holds what di
   # A mark already naming this PR and date is not written again (a second flush changes nothing). Nothing is moved or
   # deleted here: the archive rule is a step a person runs (reference/kb-writeback.md).
   # Shadow mode sends nothing, so it writes no mark either: a shadow hit must not keep a trap out of the archive (the kb_flush row still counts it).
-  marked=0; unmarked=0
+  marked=0; unmarked=0; unmarked_list=""
+  # one line per post: each hit left unmarked is named (its text cut to 40 characters) with its one reason; the first 5 are named, the rest counted
+  list_jq='[.[:5][] | "\"\(.[0])\" (\(.[1]))"] | join("; ") | . + (if $n > 5 then "; +\($n - 5) more" else "" end)'
   if [ "${ev#shadow}" != "$ev" ]; then :
   elif [ -f "$f" ] && marks=$(python3 -I -c '
 import json, re, sys
@@ -226,37 +264,44 @@ for ln in text.split("\n"):
     b = re.match(r"- \*\*([^*]+)\*\*", ln)
     if b and b.group(1).strip():
         bullets.append((b.group(1).strip(), ln))
-targets, unmarked = [], 0
+targets, notes, h_of = [], [], {}
+def short(h):
+    t = " ".join(str(h).split())
+    return t if len(t) <= 40 else t[:39] + "\u2026"
 for h in hits:
     named = {ln for rule, ln in bullets if isinstance(h, str) and rule in h}
     if len(named) == 1:
         ln = named.pop()
         if ln not in targets:
-            targets.append(ln)
+            targets.append(ln); h_of[ln] = h
     else:
-        unmarked += 1
+        notes.append([short(h), "several bullets match" if len(named) > 1 else "no bullet named"])
 edits, mark = [], "[last hit: #%s, %s]" % (pr, day)
 for ln in targets:
     marks = MARK.findall(ln)
     if (ln.count("`") % 2 or "```" in ln or "~~~" in ln or ln.count("|") >= 2 or ln.rstrip().endswith("\\")
             or len(marks) > 1 or text.count(ln) != 1):
-        unmarked += 1; continue
+        notes.append([short(h_of[ln]), "line left alone"]); continue
     if marks:
         new = ln.replace(marks[0], mark)
     else:
         body = ln.rstrip()
         new = body + " " + mark + ln[len(body):]
     edits.append([ln, new])
-print(json.dumps({"edits": edits, "unmarked": unmarked}))
+print(json.dumps({"edits": edits, "unmarked": len(notes), "notes": notes}))
 ' "$f" "$ctx/traps.json" "$pr" "$(date -u +%F)" 2>>"$ctx/post.log"); then
     unmarked=$(jq '.unmarked' <<<"$marks")
+    unmarked_list=$(jq -r --argjson n "$unmarked" "[.notes[]] | $list_jq" <<<"$marks")
     while IFS= read -r e; do
       old=$(jq -r '.[0]' <<<"$e"); new=$(jq -r '.[1]' <<<"$e")
       if [ "$old" = "$new" ]; then marked=$((marked + 1))
       elif ctxw str_replace "$f" --old "$old" --new "$new"; then marked=$((marked + 1))
       else unwritten+=("last-hit mark in $doc.md: the line '$old' becomes '$new'"); fi
     done < <(jq -c '.edits[]' <<<"$marks")
-  else unmarked=$(jq '[.[]? | select(.result == "hit")] | length' "$ctx/traps.json" 2>/dev/null) || unmarked=0; fi
+  else
+    unmarked=$(jq '[.[]? | select(.result == "hit")] | length' "$ctx/traps.json" 2>/dev/null) || unmarked=0
+    [ "$unmarked" = 0 ] || unmarked_list=$(jq -r --argjson n "$unmarked" '[.[] | select(.result == "hit") | [(.trap // "?" | tostring | gsub("\\s+"; " ") | .[:40]), "KB not readable"]] | '"$list_jq" "$ctx/traps.json" 2>/dev/null) || unmarked_list=""
+  fi
   # the review's own record goes to the ledger, never into the KB file (#788): one `kb_flush` row with the two counts. A traps.json
   # that cannot be read leaves traps_hit out (unknown), never 0. The row is written only after this run's posted or shadow row on
   # the same head; submit-review.sh's ledger_clean_pending asks whether the head has a clean_pending row at all, so no row
@@ -269,7 +314,7 @@ print(json.dumps({"edits": edits, "unmarked": unmarked}))
   marks_note=""
   if [ "${hits:-0}" != 0 ] || [ "$unmarked" != 0 ]; then
     marks_note=" - last hit +$marked"; [ "${ev#shadow}" = "$ev" ] || marks_note+=" (shadow: no mark written)"
-    [ "$unmarked" = 0 ] || marks_note+=", $unmarked hit(s) not marked (no single bullet named, or its line left alone)"
+    [ "$unmarked" = 0 ] || marks_note+=", $unmarked hit(s) not marked: $unmarked_list"
   fi
   week=$(date -u +%G-W%V); sdoc="self-assessment/inbox/$week--pr-reviews"; sf="$CONTEXT/$sdoc.md"
   line="- $(date -u +%F) — [$repo#$pr]($link) by $author: $ev, $n inline, $(jq -r '[group_by(.sev)[] | "\(length) \(.[0].sev)"] | join(", ") | if . == "" then "no findings" else . end' "$ctx/triage.json")"
@@ -329,14 +374,7 @@ if [ "$inter" = 1 ]; then
 fi
 
 # --- unattended: config, ledger, then the decision ---
-ROOT=${PR_REVIEW_HOME:-$CONTEXT/state/pr-review}; LEDGER=$ROOT/ledger.jsonl
-jq -e 'type == "object"' "$ROOT/config.json" >/dev/null 2>&1 || refuse 2 "no readable config.json at $ROOT"
-mode=$(jq -r '.auto_comment.mode // "off" | if type == "string" then . else tojson end' "$ROOT/config.json")
-on_stop=$(jq -r '.auto_comment.on_stop // "hold" | if type == "string" then . else tojson end' "$ROOT/config.json")
-aoc=$(jq -r '.auto_comment.approve_on_clean // "off" | if type == "object" then (.mode // "off") else . end | if type == "string" then . else tojson end' "$ROOT/config.json")
-case $mode in off|shadow|live) ;; *) refuse 2 "auto_comment.mode is '$mode': it must be off, shadow or live";; esac
-case $on_stop in hold|comment|request_changes) ;; *) refuse 2 "auto_comment.on_stop is '$on_stop': it must be hold, comment or request_changes";; esac
-case $aoc in off|shadow|live) ;; *) refuse 2 "auto_comment.approve_on_clean is '$aoc': it must be off, shadow or live";; esac
+read_config
 [ "$mode" != off ] || refuse 14 "auto_comment.mode is off: the unattended path posts nothing"
 if [ -e "$LEDGER" ]; then
   rows=$(jq -c --arg r "$repo" --argjson p "$pr" --arg h "$head" 'if type == "object" and (.repo|type) == "string" and .repo != "" and (.pr|type) == "number" and (.head|type) == "string" and .head != ""

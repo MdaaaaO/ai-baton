@@ -2,8 +2,8 @@
 name: review-runner
 description: "Opus worker for pr-review steps 1-4 plus the modelling-PR checks: writes $CTX/triage.json, returns only the overview block. Use when pr-review spawns a per-PR runner; never posts. Trivial-PR --auto goes to auto-runner."
 metadata:
-  version: "41"
-  updated: "2026-12-10"
+  version: "44"
+  updated: "2026-12-11"
   reviewed: "2026-12-04"
   facts: "tracker.mcp_tools.search,tracker.kind,tracker.key_regex,tracker.url_template,github.sandbox_token_prefix,datalake.mcp_tools.probe"
 model: opus
@@ -193,6 +193,10 @@ lookup (step 2) is tracker enrichment, not a repo read.
    Write `$CTX/request.draft.json` `{"head": "<manifest.json head>", "body": "…", "comments": [{path, line, side, body}]}`: one comment per
    finding with a `path` and `line`, at that anchor, its `comment` verbatim, and the body by the card (`post.sh` refuses a draft of
    another head, or one whose comments are not the triage's anchored findings). `$BATON/skills/pr-review/scripts/post.sh` posts it unattended as written (its header).
+   **Check before you return:** `post.sh` refuses a `kb.json` bullet above 500 characters and, where it sends an `APPROVE` (no finding and
+   `approve_on_clean` live), a body above 3 lines or 300 characters, exit 2. It refuses a body for its wording on any draft: "Checked and fine", a "Not checked" beside a CI phrase, a body over 300 characters beside inline comments, and on an `APPROVE` attribution wording ("auto-approved", "by a bot"). Run `bash $BATON/skills/pr-review/scripts/post.sh $CTX --check` once all
+   the files are written (it posts nothing and reads no `gh` or ledger); on exit 2 shorten the file it names and run it again, until
+   `check ok`. Return only then.
    In `follow_up` and `replies_only` mode also write `$CTX/replies.draft.json`:
    `{"threads":[{"thread_id","location","role","last_said","proposed_reply","can_resolve"}]}`, from `threads.json`
    and `review-writing.md` § Replies, one per unresolved thread whose last comment is not ours (an `again` case excepted).
@@ -201,7 +205,7 @@ lookup (step 2) is tracker enrichment, not a repo read.
    and our own login excluded) and not the author; any other login is `bot`. A thread whose last comment is ours gets no
    row (already replied; an `again` case is the exception, its `role` that of the last comment not ours);
    `last_said` is that comment, at most 3 lines; `can_resolve` is true only for a thread we opened.
-   Also `$CTX/traps.json` (`[{trap, result: hit|n/a|unverified}]`), `$CTX/ff.json` if any, `$CTX/kb.json`
+   Also `$CTX/traps.json` (`[{trap, result: hit|n/a|unverified}]`; a `hit` carries the exact bold rule of the one KB bullet it matched, copied unchanged, since `post.sh` marks a bullet only then), `$CTX/ff.json` if any, `$CTX/kb.json`
    (`{"bullets": [...]}`, the KB lines this review verified, format `$BATON/skills/pr-review/reference/kb-writeback.md`; `{"bullets": []}` or no file when none), and `$CTX/sheet.json`
    `{repo, pr, head, recommend, needs, unverified_traps, demoted, settled_unreadable, note, wbd, lenses}` — repo/pr/head copied from `manifest.json`,
    `unverified_traps` = the list of trap names with result `unverified`; `demoted` = the list of lens claims you made body questions (the gate counts each list, a bare number also reads; both must be empty);
