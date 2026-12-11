@@ -467,8 +467,8 @@ class CheckMode(PostBase):
 
     def test_an_approve_body_above_300_characters_or_3_lines_exits_2_and_names_it(self):
         self.config(approve_on_clean="live")
-        for body, cause in (("Checked: " + "x" * 300, "a body of 309 characters (limit 300)"),
-                            ("a\nb\nc\nd", "a body of 4 lines (limit 3)")):
+        for body, cause in (("Checked: " + "x" * 300, "a body over 300 characters"),
+                            ("a\nb\nc\nd", "a body over 3 lines")):
             with self.subTest(cause=cause):
                 self.bundle(body=body)
                 r = self.check()
@@ -484,6 +484,43 @@ class CheckMode(PostBase):
                 self.bundle(body=long, findings=findings)
                 r = self.check()
                 self.assertEqual((r.returncode, self.one_line(r).split(" - ")[0]), (0, "check ok"), r.stdout + r.stderr)
+
+    WARN = [{"n": 1, "sev": "WARN", "class": "correctness", "path": "a.py", "line": 2, "side": "RIGHT", "finding": "f",
+             "evidence": "e", "comment": "Why `y` here?", "decision": None}]
+    INLINE = [{"path": "a.py", "line": 2, "side": "RIGHT", "body": "Why `y` here?"}]
+    # (name, approve_on_clean, findings, comments, body, a phrase of the one cause line): one case per wording rule (#969)
+    WORDING = (("approve_attribution", "live", None, None, "auto-approved by a bot", "attribution wording"),
+               ("checked_and_fine_approve", "live", None, None, "Checked and fine", "Checked and fine"),
+               ("checked_and_fine_comment", "off", None, None, "Checked and fine", "Checked and fine"),
+               ("not_checked_ci", "off", None, None, "Not checked: CI is still pending", "Not checked"),
+               ("long_body_beside_inline", "off", WARN, INLINE, "Checked: " + "x" * 300, "beside 1 inline comment"))
+
+    def test_a_body_the_post_refuses_for_its_wording_exits_2_and_names_the_cause(self):
+        for name, aoc, findings, comments, body, cause in self.WORDING:
+            with self.subTest(rule=name):
+                self.config(approve_on_clean=aoc)
+                self.bundle(findings=findings, comments=comments, body=body)
+                r = self.check()
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(cause, self.one_line(r))
+
+    def test_the_check_and_the_post_agree_on_each_wording_rule(self):
+        for name, aoc, findings, comments, body, cause in self.WORDING:
+            with self.subTest(rule=name):
+                self.config(approve_on_clean=aoc)
+                self.bundle(findings=findings, comments=comments, body=body)
+                (self.tmp / "gh.log").unlink(missing_ok=True)  # the previous case's post made reads; the check makes none
+                c = self.check()
+                p = self.post(waits=False)
+                self.assertEqual((c.returncode, p.returncode), (2, 2), c.stdout + c.stderr + p.stdout + p.stderr)
+                self.assertIn(cause, p.stdout + p.stderr)
+                self.assertIn(cause, c.stdout)
+
+    def test_the_wording_rules_that_bind_only_an_approve_do_not_bind_a_comment(self):
+        self.config(approve_on_clean="off")
+        self.bundle(body="auto-approved by a bot, a\nb\nc\nd")
+        r = self.check()
+        self.assertEqual((r.returncode, self.one_line(r).split(" - ")[0]), (0, "check ok"), r.stdout + r.stderr)
 
     def test_a_config_value_the_post_refuses_is_refused_by_the_check(self):
         self.config(approve_on_clean="sometimes")

@@ -68,7 +68,9 @@
 # Check (--check, the runner's last step before it returns): reads the bundle, kb.json and request.draft.json with the checks the post
 #   makes (the files above, the anchors), and the config values the unattended path reads (a bad one exits 2 as it does there). Where the
 #   post would build an APPROVE (triage.json has no finding and auto_comment.approve_on_clean is live) it applies the body limit
-#   submit-review.sh enforces: at most 3 lines and 300 characters; any other draft posts as a COMMENT and has no such limit. It reads no
+#   submit-review.sh enforces: at most 3 lines and 300 characters;
+#   and the wording rules of the body, which it asks of `submit-review.sh body` (the one home the post path shares): "Checked and fine", a "Not checked" beside a CI phrase,
+#   a body over 300 characters beside inline comments, and on an APPROVE attribution wording; any other draft posts as a COMMENT and has no such limit. It reads no
 #   ledger or GitHub, writes nothing and removes nothing: exit 0 with `check ok`, or exit 2 with the one line that names the cause.
 # Interactive (--interactive): the walk of reference/walk.md is unchanged; this builds $CTX/request.json from it: event
 #   and body from walk.json, one inline comment per finding whose decision is `post` (its `comment`, path, line, side, and
@@ -195,13 +197,11 @@ read_config(){ # the unattended config, for the post and for --check: sets ROOT,
 }
 aout=$(bash "$SUBMIT" anchors --request "$draft" --diffs "$ctx/diffs" 2>&1); arc=$?
 [ $arc -eq 0 ] || refuse 2 "$(grep -m1 '^error:' <<<"$aout" || printf '%s' "$aout" | head -1)"
-if [ "$check" = 1 ]; then # the body limit applies only where the post builds an APPROVE: no finding in triage.json and approve_on_clean live
+if [ "$check" = 1 ]; then # the body rules the post applies: the wording rules for the event it would build, the APPROVE limits only where it builds one
   read_config
-  if [ "$(jq 'length' "$ctx/triage.json")" = 0 ] && [ "$aoc" = live ]; then
-    bad=$(jq -r '[ (if (.body | rtrimstr("\n") | split("\n") | length) > 3 then "a body of \(.body | rtrimstr("\n") | split("\n") | length) lines (limit 3)" else empty end),
-      (if (.body|length) > 300 then "a body of \(.body|length) characters (limit 300)" else empty end)] | join(", ")' "$draft")
-    [ -z "$bad" ] || refuse 2 "request.draft.json would be refused as an unattended APPROVE (no finding, approve_on_clean live): $bad - shorten the body to a scope line of at most 3 lines and 300 characters"
-  fi
+  ev=COMMENT; { [ "$(jq 'length' "$ctx/triage.json")" = 0 ] && [ "$aoc" = live ]; } && ev=APPROVE
+  berr=$(bash "$SUBMIT" body --request "$draft" --event "$ev" 2>&1) \
+    || refuse 2 "request.draft.json would be refused as an unattended $ev: $(grep -m1 '^error:' <<<"$berr" | sed 's/^error: //' || true) - fix the body: the wording rules and, for an APPROVE (no finding, approve_on_clean live), at most 3 lines and 300 characters"
   say "check ok - $at - nothing posted"; leave 0
 fi
 
