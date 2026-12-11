@@ -40,8 +40,9 @@ AUDIT = (
     ("skills/pr-scan/SKILL.md", "bash $BATON/skills/pr-scan/pr-scan.sh --brief", "triage", "Bash"),
     ("skills/kit-health/SKILL.md", "For each of these SKILL.md/agent files", "triage", "Read"),
     ("skills/ticket-carousel/SKILL.md", "Given a URL or repo", "triage", "WebFetch"),
-    ("skills/pr-event-brief/SKILL.md", "skill `gh-cli`", "triage", "Skill"),
-    ("skills/swarm-inbox/SKILL.md", "skill `slack-draft`", "triage", "Skill"),
+    ("skills/pr-event-brief/SKILL.md", "skill `gh-cli`, read as a file: no Skill tool here", "triage", "Read"),
+    ("skills/swarm-inbox/SKILL.md", "skill `gh-cli`, read as a file: no Skill tool here", "triage", "Read"),
+    ("skills/swarm-inbox/SKILL.md", "skill `slack-draft`", "triage", "inherit when slack is on"),
     ("skills/alerts-sweep/SKILL.md", "slack_read_channel", "triage", "inherit when slack is on"),
     ("skills/pr-review/reference/stakeholder-impact.md", "the BI tool's MCP search", "review-runner",
      "inherit when datalake is on"),
@@ -229,10 +230,94 @@ class SessionStart(Patched):
             msgs = kit_profile.refresh_agents(self.env)
         self.assertEqual(msgs, ["agents: the session-start re-render failed: disk full"])
 
+    def test_a_changed_base_list_alone_re_renders(self):
+        spec = dict(kit_profile.AGENT_TOOLS["triage"], base=("Bash", "Read"))
+        with mock.patch.dict(kit_profile.AGENT_TOOLS, {"triage": spec}):
+            msgs = kit_profile.refresh_agents(self.env)
+        self.assertEqual(len(msgs), 1, msgs)
+        self.assertIn("\ntools: Bash, Read\n", (self.ws / ".claude" / "agents" / "triage.md").read_text(encoding="utf-8"))
+
+    def test_a_hand_edit_with_unchanged_inputs_is_kept_and_replaced(self):
+        edited = self.f.read_text(encoding="utf-8") + "\nmine\n"
+        self.f.write_text(edited, encoding="utf-8")
+        msgs = kit_profile.refresh_agents(self.env)
+        bak = self.f.with_name("review-runner.md.bak")
+        self.assertIn(f"agents: replaced a changed file, the old text is {bak}", msgs)
+        self.assertEqual(bak.read_text(encoding="utf-8"), edited)
+        self.assertNotIn("\nmine\n", self.f.read_text(encoding="utf-8"))
+        self.assertEqual(kit_profile.refresh_agents(self.env), [])  # a second session start: nothing to do
+
+    def test_a_second_hand_edit_never_replaces_the_first_bak(self):
+        first = self.f.read_text(encoding="utf-8") + "\nfirst\n"
+        self.f.write_text(first, encoding="utf-8")
+        kit_profile.refresh_agents(self.env)
+        second = self.f.read_text(encoding="utf-8") + "\nsecond\n"
+        self.f.write_text(second, encoding="utf-8")
+        msgs = kit_profile.refresh_agents(self.env)
+        bak = self.f.with_name("review-runner.md.bak")
+        self.assertEqual(bak.read_text(encoding="utf-8"), first)
+        stamped = [p for p in self.f.parent.glob("review-runner.md.*.bak")]
+        self.assertEqual(len(stamped), 1, msgs)
+        self.assertEqual(stamped[0].read_text(encoding="utf-8"), second)
+        self.assertTrue(any(str(stamped[0]) in m for m in msgs), msgs)
+
+    def test_two_session_starts_at_once_keep_the_users_text(self):
+        # both judged the same edited text; the second finds the .bak holding it and adds no copy; a .bak with
+        # other text is never replaced
+        edited = self.f.read_text(encoding="utf-8") + "\nmine\n"
+        self.assertEqual(kit_profile._keep_bak(self.f, edited), self.f.with_name("review-runner.md.bak"))
+        self.assertIsNone(kit_profile._keep_bak(self.f, edited))
+        self.assertNotEqual(kit_profile._keep_bak(self.f, "a fresh render"), self.f.with_name("review-runner.md.bak"))
+        self.assertEqual(self.f.with_name("review-runner.md.bak").read_text(encoding="utf-8"), edited)
+
+    def test_a_failed_write_leaves_the_old_file_whole(self):
+        before = self.f.read_text(encoding="utf-8")
+        self.use(**JIRA)
+        with mock.patch.object(os, "replace", side_effect=OSError("rename failed")):
+            with self.assertRaises(OSError):
+                kit_profile.render_agents(self.ws)
+        self.assertEqual(self.f.read_text(encoding="utf-8"), before)
+        self.assertEqual(sorted(p.name for p in self.f.parent.iterdir()), ["review-runner.md", "triage.md"])
+
+    def test_a_recorded_plugin_mode_wins_over_an_old_workspace_md(self):
+        (self.ws / ".claude" / "WORKSPACE.md").write_text("an old copy\n", encoding="utf-8")
+        self.use(systems={"jira": True}, config={"kit": {"install_mode": "plugin"},
+                                                 "tracker": {"mcp_tools": {"search": SEARCH}}})
+        self.assertEqual(len(kit_profile.refresh_agents(self.env)), 2)
+        self.assertIn(SEARCH, self.f.read_text(encoding="utf-8"))
+        self.use(config={"kit": {"install_mode": "clone"}})
+        self.assertEqual(kit_profile.refresh_agents(self.env), [])
+
     def test_the_hook_command_calls_it(self):
         src = (BIN / "kit_profile.py").read_text(encoding="utf-8")
         branch = src.split('elif cmd == "session-env":', 1)[1].split("elif cmd ==", 1)[0]
         self.assertIn("refresh_agents()", branch)
+
+
+class SessionEnvCli(unittest.TestCase):
+    """The hook's own command on a real store: a replaced hand-edit is one line on stdout (the session sees it) and
+    one in the hook log (stderr); the exit stays 0."""
+
+    def test_the_old_text_line_reaches_the_session(self):
+        with tempfile.TemporaryDirectory() as t:
+            ws = Path(t).resolve()
+            env_dir = ws / ".context" / "reference" / "env"
+            env_dir.mkdir(parents=True)
+            (env_dir / "config.json").write_text(json.dumps({"systems": SYSTEMS_OFF, "kit": {"install_mode": "plugin"}}),
+                                                 encoding="utf-8")
+            e = {k: v for k, v in os.environ.items() if k not in ("WORKSPACE_TZ", "CLAUDE_CODE_SESSION_ID")}
+            e.update({"CONTEXT_ROOT": str(ws / ".context"), "CLAUDE_PROJECT_DIR": str(ws)})
+            subprocess.run([sys.executable, str(BIN / "kit_profile.py"), "render-agents", "--root", str(ws)],
+                           env=e, capture_output=True, text=True, check=True)
+            f = ws / ".claude" / "agents" / "triage.md"
+            f.write_text(f.read_text(encoding="utf-8") + "\nmine\n", encoding="utf-8")
+            envfile = ws / "env.sh"
+            p = subprocess.run([sys.executable, str(BIN / "kit_profile.py"), "session-env", "--update", str(envfile)],
+                               env=e, capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            line = f"agents: replaced a changed file, the old text is {f.with_name('triage.md.bak')}"
+            self.assertIn(f"ai-baton: {line}", p.stdout)
+            self.assertIn(f"kit_profile: {line}", p.stderr)
 
 
 class Cli(unittest.TestCase):
@@ -378,7 +463,7 @@ class Health(Patched):
         self.assertIn("nothing is rendered", text)
 
 
-SPAWN = re.compile(r'subagent_type: "(review-runner|triage)"|fork `(triage)`')
+SPAWN = re.compile(r'subagent_type: "(review-runner|triage)"|fork `(triage)`|spawns? the `(review-runner|triage)` agent')
 
 
 class BareNameFirst(unittest.TestCase):
@@ -394,12 +479,12 @@ class BareNameFirst(unittest.TestCase):
                 m = SPAWN.search(ln)
                 if not m:
                     continue
-                agent = m.group(1) or m.group(2)
+                agent = m.group(1) or m.group(2) or m.group(3)
                 near = " ".join(" ".join(lines[max(0, n - 4):n + 4]).split())
                 sites += 1
                 self.assertIn(f'`"ai-baton:{agent}"` only when the Agent tool lists no bare `{agent}`', near,
                               f"{path.relative_to(KIT)}:{n + 1} spawns `{agent}` without the fall-back rule")
-        self.assertGreaterEqual(sites, 4)
+        self.assertGreaterEqual(sites, 5)
 
 
 if __name__ == "__main__":

@@ -24,7 +24,7 @@ PR event; there is nothing on the PR to triage. The main session handles it dire
 its own; `(still failing)` → stop the watch or fix auth), never forking this skill for it.
 
 You are read-only. Gather the facts below with `$BATON/bin/kgh api …`, every `gh` call that way (it applies the
-`github.sandbox_token_prefix` placeholder where a sandbox needs one, nothing where `gh` is logged in; skill `gh-cli`) (paginate every
+`github.sandbox_token_prefix` placeholder where a sandbox needs one, nothing where `gh` is logged in; skill `gh-cli`, read as a file: no Skill tool here) (paginate every
 listing with `--paginate` and `per_page=100`), then answer in the template. Do not post, resolve,
 re-request or merge anything — the main session does that.
 

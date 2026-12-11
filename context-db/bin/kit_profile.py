@@ -1141,10 +1141,11 @@ def unlinked_repo_skills(root: Path) -> list[tuple[str, str, str]]:
 AGENT_TOOLS: dict[str, dict] = {
     "review-runner": {"base": ("Bash", "Read", "Write", "Grep", "Glob", "Agent"),
                       "systems": {"jira": ("tracker.mcp_tools.search",)}},
-    "triage": {"base": ("Bash", "Read", "Grep", "Glob", "WebFetch", "Skill"),
+    "triage": {"base": ("Bash", "Read", "Grep", "Glob", "WebFetch"),
                "systems": {"jira": ("tracker.mcp_tools.search",)}},
 }
 RENDER_MARK = "rendered"  # `metadata.rendered`: "<agent> <version> sha256:<kit file> env:<inputs> out:<written text>"
+RENDER_FORMAT = 1  # bump when render_agent's output shape changes: the `env:` hash covers it, so a session start re-renders
 MCP_ID = re.compile(r"mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_.-]+")
 
 
@@ -1154,12 +1155,21 @@ def _h12(data: bytes | str) -> str:
 
 def agent_render_applicable(root: Path, mode: str | None = None) -> bool:
     """False on a clone install: `<root>/.claude/agents/` is the kit's own committed dir there, so a render would leave
-    the checkout modified. setup.sh passes the mode it records (`install-mode --to-record`, which says `clone` for a
-    dev checkout beside a `.claude/` clone too); the session-start path has no mode and probes `<root>/.claude/
-    WORKSPACE.md` (the same probe as `repo_skills_applicable`). The two must agree: a clone always has that file."""
-    if mode is not None:
+    the checkout modified. One order everywhere (setup, session start, kit-health): the mode setup.sh passes (`install-
+    mode --to-record`, which says `clone` for a dev checkout beside a `.claude/` clone too), else the recorded
+    `kit.install_mode`, and only when neither is known the `<root>/.claude/WORKSPACE.md` probe of
+    `repo_skills_applicable` (a clone always has that file; a plugin workspace may keep an old copy of it)."""
+    mode = mode or str(get("kit.install_mode") or "").strip()
+    if mode:
         return mode != "clone"
     return repo_skills_applicable(root)
+
+
+def _env_hash(agent: str, inputs: dict) -> str:
+    """The `env:` hash: the env values the list is built from, the agent's `AGENT_TOOLS` entry and `RENDER_FORMAT` — so
+    a changed store, a changed table or a changed render shape (a plugin update of this script alone) re-renders."""
+    spec = {k: list(v) if isinstance(v, tuple) else v for k, v in AGENT_TOOLS[agent].items()}
+    return _h12(json.dumps({"inputs": inputs, "spec": spec, "format": RENDER_FORMAT}, sort_keys=True, default=list))
 
 
 def agent_tools(agent: str) -> tuple[list[str] | None, list[str], str, dict]:
@@ -1250,13 +1260,13 @@ def render_agent(agent: str, kit: Path | None = None) -> tuple[str, list[str] | 
     if not marked:
         out += ["metadata:", "\0MARK"]
     body = "\n".join(out + rest)
-    mark = (f'  {RENDER_MARK}: "{agent} {version} sha256:{_h12(raw)} env:{_h12(json.dumps(inputs, sort_keys=True))} '
+    mark = (f'  {RENDER_MARK}: "{agent} {version} sha256:{_h12(raw)} env:{_env_hash(agent, inputs)} '
             f'out:{_h12(body.replace(chr(0) + "MARK" + chr(10), ""))}"')
     return body.replace("\0MARK", mark), tools, why
 
 
 def _rendered_file(path: Path) -> dict | None:
-    """The parts of a workspace agent file `render_agent` wrote: {agent, version, sha, env, out, edited, tools};
+    """The parts of a workspace agent file `render_agent` wrote: {agent, version, sha, env, out, edited, text, tools};
     None when the file is not one (no `metadata.rendered` line) or unreadable. `edited`: its text no longer hashes to
     the `out:` it was written with (a hand edit)."""
     try:
@@ -1274,16 +1284,38 @@ def _rendered_file(path: Path) -> dict | None:
     tools = _fm_value(parts[0], "tools")
     return {"agent": bits[0] if bits else "", "version": bits[1] if len(bits) > 1 else "",
             "sha": tag.get("sha256", ""), "env": tag.get("env", ""), "out": tag.get("out", ""),
-            "edited": tag.get("out", "") != _h12(_without_mark(text)),
+            "edited": tag.get("out", "") != _h12(_without_mark(text)), "text": text,
             "tools": None if tools is None else [t.strip() for t in tools.split(",") if t.strip()]}
+
+
+def _keep_bak(dst: Path, text: str) -> Path | None:
+    """Keep `text` (the edited file as it was read) beside `dst`, never over another copy: `<name>.md.bak` created
+    exclusively; an existing one with the same text is enough (None); one with other text keeps its place and this copy
+    takes `<name>.md.<UTC stamp>.bak` (a counter on a second clash in the same second)."""
+    names = [dst.name + ".bak", f"{dst.name}.{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.bak"]
+    names += [f"{names[1][:-4]}-{i}.bak" for i in range(1, 10)]
+    for name in names:
+        bak = dst.with_name(name)
+        try:
+            with open(bak, "x", encoding="utf-8") as f:
+                f.write(text)
+            return bak
+        except FileExistsError:
+            try:
+                if bak.read_text(encoding="utf-8") == text:
+                    return None
+            except (OSError, UnicodeDecodeError):
+                pass
+    raise OSError(f"no free .bak name beside {dst}")
 
 
 def render_agents(root: Path, kit: Path | None = None, mode: str | None = None, only_stale: bool = False) -> list[str]:
     """Write `<root>/.claude/agents/<agent>.md` for every agent in `AGENT_TOOLS`; one line per agent. A file there that
     `render_agent` did not write (no `metadata.rendered` line) is the workspace's own and is left alone; a rendered
-    file edited by hand is kept as `<name>.md.bak` before it is replaced. A clone install gets one line and nothing
-    written. `only_stale` (the session-start path): touch only a rendered file whose recorded kit-file or env-input
-    hash differs from the current one — no write, no line otherwise. Raises OSError on a failed write."""
+    file edited by hand is kept (`_keep_bak`) before it is replaced; the write itself is atomic (`fsutil.atomic_write`:
+    a temp file in the same directory, then a rename). A clone install gets one line and nothing written. `only_stale`
+    (the session-start path): touch only a rendered file whose recorded kit-file or env hash (`_env_hash`) differs from
+    the current one, or whose text was edited by hand — no write, no line otherwise. Raises OSError on a failed write."""
     kit = kit or KIT
     if not agent_render_applicable(root, mode):
         return [] if only_stale else ["agents: a clone install — the committed agents/ files load as they are; nothing is rendered"]
@@ -1300,17 +1332,17 @@ def render_agents(root: Path, kit: Path | None = None, mode: str | None = None, 
             if got is None:
                 continue
             raw = _kit_agent(agent, kit)[0]
-            if got["sha"] == _h12(raw) and got["env"] == _h12(json.dumps(agent_tools(agent)[3], sort_keys=True)):
+            if (got["sha"] == _h12(raw) and got["env"] == _env_hash(agent, agent_tools(agent)[3])
+                    and not got["edited"]):
                 continue
         text, tools, why = render_agent(agent, kit)
-        if dst.is_file() and dst.read_text(encoding="utf-8") == text:
+        if got is not None and got["text"] == text:
             state = "unchanged"
         else:
             dst.parent.mkdir(parents=True, exist_ok=True)
             if got is not None and got["edited"]:
-                bak = dst.with_name(dst.name + ".bak")
-                atomic_write(bak, dst.read_text(encoding="utf-8"))
-                msgs.append(f"agents: replaced a changed file, the old text is {bak}")
+                bak = _keep_bak(dst, got["text"])  # the text that was judged edited, never a re-read
+                msgs.append(f"agents: replaced a changed file, the old text is {bak or dst.with_name(dst.name + '.bak')}")
             atomic_write(dst, text)
             state = "re-rendered" if only_stale else "rendered"
         how = f"tools: {', '.join(tools)}" if tools is not None else f"inherits every session tool ({why})"
@@ -1737,6 +1769,8 @@ def main(argv: list[str]) -> int:
             # go to stderr, which the hook appends to its log, and never change the exit
             for line in refresh_agents():
                 print(f"kit_profile: {line}", file=sys.stderr)
+                if "replaced a changed file" in line:  # the user's own text moved: say so in the session too
+                    print(f"ai-baton: {line}")
         else:
             # the plugin's SessionStart hook: identity-env plus CLAUDE_PROJECT_DIR (#3)
             for var, value in session_env().items():
