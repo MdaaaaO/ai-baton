@@ -266,7 +266,8 @@ for ln in text.split("\n"):
         bullets.append((b.group(1).strip(), ln))
 targets, notes, h_of = [], [], {}
 def short(h):
-    t = " ".join(str(h).split())
+    t = " ".join(str(h).split()).replace(chr(34), chr(39))  # no double quote: the hit text cannot close its own entry
+    t = "".join(c for c in t if c.isprintable())  # nor can a control character
     return t if len(t) <= 40 else t[:39] + "\u2026"
 for h in hits:
     named = {ln for rule, ln in bullets if isinstance(h, str) and rule in h}
@@ -300,7 +301,7 @@ print(json.dumps({"edits": edits, "unmarked": len(notes), "notes": notes}))
     done < <(jq -c '.edits[]' <<<"$marks")
   else
     unmarked=$(jq '[.[]? | select(.result == "hit")] | length' "$ctx/traps.json" 2>/dev/null) || unmarked=0
-    [ "$unmarked" = 0 ] || unmarked_list=$(jq -r --argjson n "$unmarked" '[.[] | select(.result == "hit") | [(.trap // "?" | tostring | gsub("\\s+"; " ") | .[:40]), "KB not readable"]] | '"$list_jq" "$ctx/traps.json" 2>/dev/null) || unmarked_list=""
+    [ "$unmarked" = 0 ] || unmarked_list=$(jq -r --argjson n "$unmarked" '[.[] | select(.result == "hit") | [(.trap // "?" | tostring | gsub("\\s+"; " ") | gsub("\""; "\u0027") | gsub("[[:cntrl:]]"; "") | .[:40]), "KB not readable"]] | '"$list_jq" "$ctx/traps.json" 2>/dev/null) || unmarked_list=""
   fi
   # the review's own record goes to the ledger, never into the KB file (#788): one `kb_flush` row with the two counts. A traps.json
   # that cannot be read leaves traps_hit out (unknown), never 0. The row is written only after this run's posted or shadow row on
