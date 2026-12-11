@@ -25,10 +25,32 @@ A decision left in prose breaks the rule whatever its wording. Two forms get pas
 Both end a turn with no `AskUserQuestion` call, which is what the `Stop` hook looks for: `context-db/bin/carousel_check.py`
 reads the end of the final reply (a line ending in a question mark or an offer phrase in the last three lines —
 "tell me if", "let me know", "shall we", "I can also open …", "your go:" and the like — a "waits for you" heading in
-the last fifteen), skips code, and warns — it never blocks. It stays silent when the turn called the carousel and
-when the reply ends with the numbered `Decisions` block of § No tool; a prose line after the block counts as a
+the last fifteen) and skips code. A flagged turn is blocked once (owner decision, 2026-12-05, #805): the hook
+answers `decision: block` with one line that names the breach, and the model moves the ask into a carousel in the
+same turn — the user sees one extra turn. The stop after that block carries `stop_hook_active` and is never blocked,
+so it cannot loop; an input the check cannot judge blocks nothing and, on a plugin install, leaves one line in
+the session's `hooks.log` (`hooks/log-fail.sh`). It stays silent when the turn called the carousel and when the
+reply ends with the numbered `Decisions` block of § No tool; a prose line after the block counts as a
 prose ask. `carousel_stats.py` counts carousel calls and prose asks per session, before and after a compaction;
 `--since <YYYY-MM-DD>` and `--until <YYYY-MM-DD>` keep only the sessions that started in that range.
+
+**The closing table of user actions is not a "waits for you" list.** A decision goes in the carousel; an
+*action* only the user can take (an accept in an external tool, a chat draft to send, a merge word, a starter to
+paste, a host command, a carousel open in another pane) is one stored row in `sessions/<name>/asks.tsv`. **When to
+write it:** `context-db/bin/user_asks.py add --session <name>` in the turn the session first leaves the user that
+step, with its direct link (else the pane ref or the command), its state (`now`, `waits-third-party`, `optional`)
+and its `recheck`, the read that shows it done (`user` when only the user knows); since when is stamped. **When to
+close it:** `close <id> --reason <why>` as soon as the `recheck` read shows it done (`done`), or when it went moot
+(the reason says why); the closed row stays in the file. A reply that leaves an item open ends with one table of
+them, the output of `user_asks.py list --session <name>` (id, action, link, since with its age, state; `now`
+first), under no "waits for you" heading. The table names a carousel's pane, never its question, which stays in
+the carousel, so the two never list one item twice; its lines never count as a prose ask. The same `Stop` hook
+warns, one `systemMessage` and never a block, when the session has an open item and the final reply holds no table
+row (a line starting with `|`) with its link as a whole cell or token, or the item has no link; it says so once per
+set of missing items, and a turn it blocks for a prose ask gets the warning at the stop after the block.
+`user_asks.py list --all` lists the open items of every live lane, oldest first; the mission page's queues tab
+shows the same rows, and a successor registered with `SUCCESSOR_OF` copies its ended predecessor's open rows, ids
+kept.
 
 ## Assumptions — a decision the session took itself
 

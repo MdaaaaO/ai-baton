@@ -35,7 +35,7 @@ I/O error (one stderr line, never a traceback).
 
 A source the build cannot read (an OSError other than "not there", or text that is not UTF-8) is not an empty
 section: it adds `<section> · <relative path> · <error class>` (no timestamp) to the `problems` list of the data.json
-section that reads it (cost, priorities, queues.pr_review, queues.sign_queue, queues.kit_health, pointers; sessions
+section that reads it (cost, priorities, queues.pr_review, queues.sign_queue, queues.kit_health, queues.user_asks, pointers; sessions
 and catalog list theirs in the same key) and that section's totals and counts are null, not 0. The build still exits
 0 and the gate still runs. A source that is not there stays empty data: no problem, zero totals.
 """
@@ -58,13 +58,14 @@ import gen_sessions  # noqa: E402  — same dir: the session registry parser
 import kit_profile as profile  # noqa: E402  — same dir: the one content-root resolver
 import leak_shapes  # noqa: E402  — same dir: the secret shapes and their redaction
 import swarm  # noqa: E402  — same dir: the swarm ledger's spend and shipped definitions
+import user_asks  # noqa: E402  — same dir: the open user actions of every live session
+from user_asks import STAMP_FMT  # noqa: E402  — one home for the UTC stamp format
 from fsutil import atomic_write  # noqa: E402  — same dir
 from session import OPEN_PRS_HEADING  # noqa: E402  — the writer owns the session doc's section headings
 from session_stats import SPEND_BASIS  # noqa: E402  — one spend-basis wording
 
 SCHEMA = 1
 OUT_SUBDIR = "state/mission-control"  # under the content root; its own .gitignore keeps it out of the store's git
-STAMP_FMT = "%Y-%m-%dT%H:%M:%SZ"
 DATE_FMT = "%Y-%m-%d"
 LOCAL_NO_ZONE = profile.LOCAL_TIME_FMT.rpartition(" ")[0]  # LOCAL_TIME_FMT without its trailing zone name
 LARGE_BYTES = 30 * 1024
@@ -655,6 +656,22 @@ def read_sign_queue(seen: list[str]) -> dict:
     return {"path": PATHS["sign_queue"], "jobs": jobs, "problems": sorted(problems)}
 
 
+def read_user_asks(seen: list[str]) -> dict:
+    """The open user actions of every live session, oldest first: the rows of `user_asks.py list --all`, each
+    with `url` set when its link is a web link. A live session with no `sessions/<name>/asks.tsv` has no row; a file
+    that cannot be read is a `queues.user_asks · sessions/<name>/asks.tsv · <error class>` problem."""
+    rows, bad = user_asks.all_open(str(ROOT / PATHS["sessions"]))
+    out = []
+    for r in rows:
+        link = r["link"] if r["link"] != user_asks.NO_LINK else ""
+        out.append({"session": r["session"], "id": r["id"], "action": r["action"], "link": link,
+                    "url": link if URL_RE.match(link) else None, "since": r["since"], "state": r["state"],
+                    "recheck": r["recheck"]})
+        note(seen, r["since"])
+    problems = [f"queues.user_asks · {PATHS['sessions']}/{b.split(' · ')[0]} · {b.split(' · ')[-1]}" for b in bad]
+    return {"path": f"{PATHS['sessions']}/<name>/{user_asks.FILE}", "rows": out, "problems": sorted(problems)}
+
+
 def swarm_epic(led: dict, digest: dict | None) -> dict:
     """One epic's row for the swarm panel, from its ledger as the swarm wrote it. The spend is the ledger's own: the
     epic's `spent`, each ticket's `spent` and the count of readings in its `spend`; nothing is priced here."""
@@ -797,7 +814,7 @@ def assemble() -> dict:
     catalog = read_catalog(seen)
     priorities = read_priorities()
     queues = {"pr_review": read_pr_review(seen), "sign_queue": read_sign_queue(seen),
-              "kit_health": read_kit_health(seen)}
+              "kit_health": read_kit_health(seen), "user_asks": read_user_asks(seen)}
     swarm = read_swarm(seen)
     pointers = read_pointers(seen)
     as_of = max(seen) if seen else None
