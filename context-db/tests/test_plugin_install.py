@@ -258,13 +258,31 @@ class ScriptHints(unittest.TestCase):
         pat = re.compile(kit_verify.HARDCODED_KIT_PATH.pattern.replace("(?<![~\\w>*/.$-])", "(?<![~\\w>*/.$\\\\-])"))
         files = [*(KIT / "context-db" / "bin").glob("*.py"), *(KIT / "skills").glob("*/*.py"), *(KIT / "skills").glob("*/*.sh"),
                  KIT / "sync-check.sh"]
+        # #809: the harness's project agents directory (where a workspace-level agent file lives) is not the kit's
+        # path; kit_profile.py names it once, in this constant, and every use goes through it.
+        harness = (KIT / "context-db" / "bin" / "kit_profile.py", 'HARNESS_AGENTS_DIR = ".claude/agents/"')
         hits = []
         for f in sorted(files):
             for n, line in enumerate(f.read_text(encoding="utf-8").split("\n"), 1):
                 if line.lstrip().startswith("#") or 'cited.startswith(".claude/skills/")' in line:
                     continue
+                if (f, line) == harness:
+                    continue
                 hits += [f"{f.relative_to(KIT)}:{n}: {m.group(0)}" for m in pat.finditer(line)]
         self.assertEqual(hits, [])
+        self.assertIn(harness[1], harness[0].read_text(encoding="utf-8").split("\n"))  # the exemption names a live line
+
+    def test_harness_agents_dir_exemption_covers_that_constant_only(self):
+        # #809: the exemption above is the constant's exact definition line in kit_profile.py — the same literal in any
+        # other line, or another `.claude/<kit dir>` path on that constant, is still a hit.
+        import kit_verify
+        pat = re.compile(kit_verify.HARDCODED_KIT_PATH.pattern.replace("(?<![~\\w>*/.$-])", "(?<![~\\w>*/.$\\\\-])"))
+        self.assertEqual(kit_profile.HARNESS_AGENTS_DIR, ".claude/agents/")
+        for line in ('rel = f"`.claude/agents/{agent}.md`"', 'HARNESS_AGENTS_DIR = ".claude/skills/"'):
+            self.assertTrue(pat.search(line), line)
+        src = (KIT / "context-db" / "bin" / "kit_profile.py").read_text(encoding="utf-8").split("\n")
+        self.assertEqual([l for l in src if not l.lstrip().startswith("#") and pat.search(l)],
+                         ['HARNESS_AGENTS_DIR = ".claude/agents/"'])
 
     def test_setup_sh_prints_no_literal_clone_path(self):
         # #69: setup.sh runs on every install mode, so a line it prints names the kit through $KITREF (`.claude` on a

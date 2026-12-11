@@ -1144,6 +1144,10 @@ AGENT_TOOLS: dict[str, dict] = {
     "triage": {"base": ("Bash", "Read", "Grep", "Glob", "WebFetch"),
                "systems": {"jira": ("tracker.mcp_tools.search",)}},
 }
+# The harness's project agents directory, relative to the workspace root: the one place Claude Code loads a
+# workspace-level agent file from, so it names the harness's location, never the kit's (tests/test_plugin_install.py
+# accepts this one definition line and no other literal `.claude/agents/` in the engine).
+HARNESS_AGENTS_DIR = ".claude/agents/"
 RENDER_MARK = "rendered"  # `metadata.rendered`: "<agent> <version> sha256:<kit file> env:<inputs> out:<written text>"
 RENDER_FORMAT = 1  # bump when render_agent's output shape changes: the `env:` hash covers it, so a session start re-renders
 MCP_ID = re.compile(r"mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_.-]+")
@@ -1322,7 +1326,7 @@ def render_agents(root: Path, kit: Path | None = None, mode: str | None = None, 
     from fsutil import atomic_write  # noqa: E402
     msgs: list[str] = []
     for agent in AGENT_TOOLS:
-        dst = root / ".claude" / "agents" / f"{agent}.md"
+        dst = root / HARNESS_AGENTS_DIR / f"{agent}.md"
         got = _rendered_file(dst) if dst.exists() else None
         if dst.exists() and got is None:
             if not only_stale:
@@ -1372,8 +1376,8 @@ def agent_render_findings(root: Path, kit: Path | None = None) -> list[tuple[str
     fix = "start a new session (it re-renders), or run `python3 $BATON/context-db/bin/kit_profile.py render-agents --root <workspace root>`"
     out: list[tuple[str, str]] = []
     for agent in AGENT_TOOLS:
-        rel = f"`.claude/agents/{agent}.md`"
-        dst = root / ".claude" / "agents" / f"{agent}.md"
+        rel = f"`{HARNESS_AGENTS_DIR}{agent}.md`"
+        dst = root / HARNESS_AGENTS_DIR / f"{agent}.md"
         if not dst.exists():
             out.append(("warn", f"agents: {rel} not rendered — `{agent}` inherits every session tool; run "
                         "`python3 $BATON/context-db/bin/kit_profile.py render-agents --root <workspace root>`"))
