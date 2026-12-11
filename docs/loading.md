@@ -6,7 +6,9 @@ layers, and the always-on layer is the one lever the budgets guard. Numbers belo
 against the kit at that date; re-measure as § How to measure says (`kit_verify.py --loading-table --write` rewrites
 a marker only when it would otherwise fail the drift check — a count that differs, or a byte total outside the
 5% tolerance; add `--force` to refresh every marker regardless, e.g. at release time). The `<!-- kit-verify:<key> -->`
-spans are machine-checked — `kit-verify` fails the PR when one drifts from what `--loading-table` computes.
+spans are machine-checked against what `--loading-table` computes: a drifted count or body total fails `kit-verify`;
+a drifted always-on size or cap fails the engine suite's `tests.test_always_on_budget` (`kit-verify` warns). The caps
+are read from `kit_verify.py` itself, so never type a budget number into this page by hand.
 
 ## Layer 1 — always on (every session, every turn)
 
@@ -14,21 +16,21 @@ Loaded by Claude Code at session start, before the first prompt:
 
 | what | from | measured | cap (`context-db/bin/kit_verify.py`) |
 |---|---|---|---|
-| the root `CLAUDE.md` preamble | the user's file, seeded from `CLAUDE.example.md` | 480 B skeleton (the user's preamble adds to it) | none — keep it about the user |
-| `@.claude/WORKSPACE.md` | the kit, imported by the root `CLAUDE.md` | 9,990 B | `ALWAYS_ON_BUDGET["WORKSPACE.md"]` = 10,000 B |
-| `@.context/reference/environment.md` | the machine's prose, seeded from `environment-template/environment.md` | 2,039 B template | `ALWAYS_ON_BUDGET["environment-template/environment.md"]` = 2,200 B (the seeded copy grows on the machine and is not capped) |
-| every skill's and agent's `name` + `description` | `skills/*/SKILL.md`, `agents/*.md` (<!-- kit-verify:units -->41<!-- /kit-verify:units --> units) | <!-- kit-verify:desc-bytes -->9,480 B<!-- /kit-verify:desc-bytes --> | `DESC_MAX_WORDS` 60 and `DESC_MAX_BYTES` 400 per unit, `DESC_TOTAL_BYTES` 9,900 across the kit (warns past 90%; raised from 9,500 once, after the descriptions were trimmed by about 1,350 B, to leave room for the swarm skills and agents) |
+| the root `CLAUDE.md` preamble | the user's file, seeded from `CLAUDE.example.md` | <!-- kit-verify:skeleton-size -->499 B<!-- /kit-verify:skeleton-size --> skeleton (the user's preamble adds to it) | none — keep it about the user |
+| `@.claude/WORKSPACE.md` | the kit, imported by the root `CLAUDE.md` | <!-- kit-verify:workspace-size -->8,419 B<!-- /kit-verify:workspace-size --> | `ALWAYS_ON_BUDGET["WORKSPACE.md"]` = <!-- kit-verify:workspace-cap -->8,500 B<!-- /kit-verify:workspace-cap --> |
+| `@.context/reference/environment.md` | the machine's prose, seeded from `environment-template/environment.md` | <!-- kit-verify:env-template-size -->2,169 B<!-- /kit-verify:env-template-size --> template | `ALWAYS_ON_BUDGET["environment-template/environment.md"]` = <!-- kit-verify:env-template-cap -->2,200 B<!-- /kit-verify:env-template-cap --> (the seeded copy grows on the machine and is not capped) |
+| every skill's and agent's `name` + `description` | `skills/*/SKILL.md`, `agents/*.md` (<!-- kit-verify:units -->41<!-- /kit-verify:units --> units) | <!-- kit-verify:desc-bytes -->9,871 B<!-- /kit-verify:desc-bytes --> | `DESC_MAX_WORDS` 60 and `DESC_MAX_BYTES` 400 per unit, `DESC_TOTAL_BYTES` <!-- kit-verify:desc-cap -->9,900 B<!-- /kit-verify:desc-cap --> across the kit (warns past 90%; raised from 9,500 once, after the descriptions were trimmed by about 1,350 B, to leave room for the swarm skills and agents) |
 | the auto-memory index `MEMORY.md` | `.context/memory/` (the harness memory dir, symlinked there by `setup.sh`) | per machine | none in the kit |
 
-≈ 20.6 KB from the kit and templates before the user's preamble and memory index. What belongs here: rules that
-must hold in every session (`WORKSPACE.md` § Rules), the skill trigger list, the environment's always-on rules
+≈ <!-- kit-verify:layer1-bytes -->20,958 B<!-- /kit-verify:layer1-bytes --> from the kit and templates before the user's preamble and memory index. What belongs here: rules that
+must hold in every session (`WORKSPACE.md` § Rules), the skill ordering hints, the environment's always-on rules
 (`environment.md`), and each unit's trigger (`<what>. Use when <situations>. Not for <near misses>.`). What never
 does: a procedure, an example exchange, a rationale, an environment value.
 
 ## Layer 2 — on invoke (when a skill or agent runs)
 
 - **`SKILL.md` bodies** load when the skill is invoked (by trigger or `/name`): <!-- kit-verify:bodies -->34<!-- /kit-verify:bodies --> bodies,
-  <!-- kit-verify:body-bytes -->273,523 B<!-- /kit-verify:body-bytes --> together, so the
+  <!-- kit-verify:body-bytes -->286,788 B<!-- /kit-verify:body-bytes --> together, so the
   layer is roughly ten times the always-on one and is paid only by the session that uses it. Cap `BODY_MAX_LINES` = 300
   lines per body (a warn past `BODY_WARN_LINES` = 130); target 70–130 (`docs/contributing.md` § Skills). A unit that
   genuinely needs more is named in `BODY_LINES_ALLOW` (kit_verify.py) with a reason. `kit_verify.py --loading-table`
@@ -56,8 +58,8 @@ make -C $BATON/context-db kit-health          # § 1 runs kit-verify with this m
 python3 $BATON/context-db/bin/session_stats.py --format block   # a session's cached-prefix tokens and peak context
 ```
 
-A change to layer 1 must earn its bytes: `kit-verify` fails the PR at 10,001 B of `WORKSPACE.md` or 9,501 B of
-descriptions. Move detail down a layer instead — into the skill body (on invoke) or a doc (on open).
+A change to layer 1 must earn its bytes: `kit-verify` fails the PR at <!-- kit-verify:workspace-fail -->8,501 B<!-- /kit-verify:workspace-fail --> of `WORKSPACE.md`,
+<!-- kit-verify:env-template-fail -->2,201 B<!-- /kit-verify:env-template-fail --> of the environment template or <!-- kit-verify:desc-fail -->9,901 B<!-- /kit-verify:desc-fail --> of descriptions. Move detail down a layer instead — into the skill body (on invoke) or a doc (on open).
 
 ## Templates never reach an existing machine
 

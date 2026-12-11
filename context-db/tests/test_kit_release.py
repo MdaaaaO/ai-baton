@@ -25,6 +25,16 @@ def _env(home: Path) -> dict:
             if "proxy" not in k.lower() and not k.startswith("MAKE") and k not in ("MFLAGS", "CONTEXT_ROOT")}
 
 
+# kit_release runs release_units.py on the release branch (#906): a seed kit carries it and the modules it imports,
+# and a release tag for it to diff from
+RELEASE_UNITS = ("release_units.py", "review_gate.py", "frontmatter.py", "leak_shapes.py")
+
+
+def seed_release_units(seed: Path) -> None:
+    for name in RELEASE_UNITS:
+        shutil.copy(KIT / "context-db" / "bin" / name, seed / "context-db" / "bin")
+
+
 @unittest.skipUnless(MAKE, "make not installed")
 class KitRelease(unittest.TestCase):
     def setUp(self):
@@ -37,10 +47,12 @@ class KitRelease(unittest.TestCase):
         self.git("-c", "init.defaultBranch=main", "init", "-q", str(seed), cwd=self.tmp)
         (seed / "context-db" / "bin").mkdir(parents=True)
         shutil.copy(KIT / "context-db" / "bin" / "kit_profile.py", seed / "context-db" / "bin")
+        seed_release_units(seed)
         (seed / "VERSION").write_text("0.1.0\n")
         self.git("add", "-A", cwd=seed)
         self.git("commit", "-qm", "init", cwd=seed)
-        self.git("push", "-q", str(self.origin), "HEAD:main", cwd=seed)
+        self.git("tag", "v" + (seed / "VERSION").read_text().strip(), cwd=seed)
+        self.git("push", "-q", "--tags", str(self.origin), "HEAD:main", cwd=seed)
         self.git("--git-dir", str(self.origin), "symbolic-ref", "HEAD", "refs/heads/main", cwd=self.tmp)
         self.ws = self.tmp / "ws"
         self.ws.mkdir()
@@ -113,8 +125,12 @@ class KitReleaseMarketplaceRef(unittest.TestCase):
         self.git("-c", "init.defaultBranch=main", "init", "-q", str(seed), cwd=self.tmp)
         (seed / "context-db" / "bin").mkdir(parents=True)
         shutil.copy(KIT / "context-db" / "bin" / "kit_profile.py", seed / "context-db" / "bin")
+        seed_release_units(seed)
         shutil.copy(KIT / "context-db" / "bin" / "bump_marketplace_ref.py", seed / "context-db" / "bin")
         (seed / "VERSION").write_text("0.1.0\n")
+        (seed / "skills" / "demo").mkdir(parents=True)
+        (seed / "skills" / "demo" / "SKILL.md").write_text(
+            '---\nname: demo\nmetadata:\n  version: "3"\n  updated: "2026-09-01"\n  reviewed: "2026-09-01"\n---\n# demo\n')
         (seed / ".claude-plugin").mkdir()
         (seed / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "x", "version": "0.1.0"}))
         (seed / ".claude-plugin" / "marketplace.json").write_text(json.dumps(
@@ -122,7 +138,12 @@ class KitReleaseMarketplaceRef(unittest.TestCase):
              "plugins": [{"name": "x", "source": {"source": "github", "repo": "o/x", "ref": "v0.1.0"}}]}))
         self.git("add", "-A", cwd=seed)
         self.git("commit", "-qm", "init", cwd=seed)
-        self.git("push", "-q", str(self.origin), "HEAD:main", cwd=seed)
+        self.git("tag", "v" + (seed / "VERSION").read_text().strip(), cwd=seed)
+        # a skill changed since the tag: the release bumps it (#906)
+        (seed / "skills" / "demo" / "run.sh").write_text("#!/bin/sh\necho hi\n")
+        self.git("add", "-A", cwd=seed)
+        self.git("commit", "-qm", "feat: demo script", cwd=seed)
+        self.git("push", "-q", "--tags", str(self.origin), "HEAD:main", cwd=seed)
         self.git("--git-dir", str(self.origin), "symbolic-ref", "HEAD", "refs/heads/main", cwd=self.tmp)
         self.ws = self.tmp / "ws"
         self.ws.mkdir()
@@ -138,9 +159,10 @@ class KitReleaseMarketplaceRef(unittest.TestCase):
             'if [ "$1" = "release" ] && [ "$2" != "--dry-run" ]; then\n'
             "  git checkout -q -b release/v0.2.0\n"
             '  printf "0.2.0\\n" > VERSION\n'
+            '  printf "# Changelog\\n\\n## 0.2.0 (%s)\\n" "$(date -u +%F)" > CHANGELOG.md\n'
             "  python3 -c \"import json,pathlib; p=pathlib.Path('.claude-plugin/plugin.json'); "
             "d=json.loads(p.read_text()); d['version']='0.2.0'; p.write_text(json.dumps(d))\"\n"
-            "  git add VERSION .claude-plugin/plugin.json\n"
+            "  git add VERSION CHANGELOG.md .claude-plugin/plugin.json\n"
             '  git commit -q -m "chore(release): 0.2.0"\n'
             "  git push -q origin release/v0.2.0  # no upstream, like a tool that pushes a refspec\n"
             '  echo "https://github.com/o/x/pull/1"\n'
@@ -172,6 +194,51 @@ class KitReleaseMarketplaceRef(unittest.TestCase):
             ["git", "--git-dir", str(self.origin), "show", "release/v0.2.0:.claude-plugin/marketplace.json"],
             env=self.env, capture_output=True, text=True, check=True).stdout
         self.assertEqual(json.loads(blob)["plugins"][0]["source"]["ref"], "v0.2.0")
+
+
+    def test_bumps_the_changed_units_as_a_commit_on_the_release_branch(self):
+        # #906: release_units.py runs on the release branch; the dry run prints the plan and writes nothing
+        self.clone(self.ws / ".claude")
+        dry = subprocess.run([MAKE, "-s", "-f", str(KIT / "workspace.mk"), f"_CREL={self.crel}", "kit_release_dry"],
+                             cwd=self.ws, env=self.env, capture_output=True, text=True)
+        self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+        self.assertIn("bump  skills/demo/SKILL.md  3 → 4", dry.stdout)
+        self.assertIn("would bump 1 unit(s) changed since v0.1.0", dry.stdout)
+        r = subprocess.run([MAKE, "-s", "-f", str(KIT / "workspace.mk"), f"_CREL={self.crel}", "kit_release"],
+                           cwd=self.ws, env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        log = subprocess.run(["git", "--git-dir", str(self.origin), "log", "--format=%s", "release/v0.2.0"],
+                             env=self.env, capture_output=True, text=True, check=True).stdout
+        self.assertIn("chore(release): bump changed units", log)
+        unit = subprocess.run(["git", "--git-dir", str(self.origin), "show", "release/v0.2.0:skills/demo/SKILL.md"],
+                              env=self.env, capture_output=True, text=True, check=True).stdout
+        self.assertIn('version: "4"', unit)
+
+    def test_the_dry_run_with_no_reachable_tag_exits_2_and_removes_its_worktree(self):
+        # #906: no `v*` tag to diff from — release_units.py exits 2 and the dry run passes that code on
+        self.git("--git-dir", str(self.origin), "tag", "-d", "v0.1.0", cwd=self.tmp)
+        self.clone(self.ws / ".claude")
+        r = subprocess.run([MAKE, "-s", "-f", str(KIT / "workspace.mk"), f"_CREL={self.crel}", "kit_release_dry"],
+                           cwd=self.ws, env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("no `v[0-9]*` tag reachable from HEAD", r.stderr)
+        self.assertIn("kit_release_dry: release_units.py could not plan the unit bumps (exit 2, above)", r.stdout)
+        self.assertFalse((self.ws / ".worktrees" / "kit_release-run").exists())
+
+    def test_a_failed_bump_keeps_the_branch_and_worktree_and_exits_1(self):
+        bad = self.tmp / "bad"
+        self.clone(bad)
+        (bad / "skills" / "demo" / "SKILL.md").write_text("---\nname: demo\nmetadata:\n  version: \"x\"\n---\n")
+        self.git("commit", "-qam", "fix: break the version", cwd=bad)
+        self.git("push", "-q", "origin", "HEAD:main", cwd=bad)
+        self.clone(self.ws / ".claude")
+        r = subprocess.run([MAKE, "-s", "-f", str(KIT / "workspace.mk"), f"_CREL={self.crel}", "kit_release"],
+                           cwd=self.ws, env=self.env, capture_output=True, text=True)
+        # the recipe's documented `exit 1`; make itself then exits 2 and names the recipe's code
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertRegex(r.stderr, r"\[[^]]*kit_release\] Error 1\b")
+        self.assertIn("bumping the changed units failed on release/v0.2.0", r.stdout)
+        self.assertTrue((self.ws / ".worktrees" / "kit_release-run").is_dir())
 
 
 class ConventionalReleaseVersionPin(unittest.TestCase):
@@ -255,10 +322,12 @@ class KitReleaseLevelInference(unittest.TestCase):
         self.git("-c", "init.defaultBranch=main", "init", "-q", str(seed), cwd=self.tmp)
         (seed / "context-db" / "bin").mkdir(parents=True)
         shutil.copy(KIT / "context-db" / "bin" / "kit_profile.py", seed / "context-db" / "bin")
+        seed_release_units(seed)
         (seed / "VERSION").write_text(f"{version}\n")
         self.git("add", "-A", cwd=seed)
         self.git("commit", "-qm", "init", cwd=seed)
-        self.git("push", "-q", str(self.origin), "HEAD:main", cwd=seed)
+        self.git("tag", "v" + (seed / "VERSION").read_text().strip(), cwd=seed)
+        self.git("push", "-q", "--tags", str(self.origin), "HEAD:main", cwd=seed)
         self.git("--git-dir", str(self.origin), "symbolic-ref", "HEAD", "refs/heads/main", cwd=self.tmp)
         self.clone(self.ws / ".claude")
 

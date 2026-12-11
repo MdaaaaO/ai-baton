@@ -2,8 +2,8 @@
 name: review-runner
 description: "Opus worker for pr-review steps 1-4 plus the modelling-PR checks: writes $CTX/triage.json, returns only the overview block. Use when pr-review spawns a per-PR runner; never posts. Trivial-PR --auto goes to auto-runner."
 metadata:
-  version: "40"
-  updated: "2026-12-05"
+  version: "43"
+  updated: "2026-12-10"
   reviewed: "2026-12-04"
   facts: "tracker.mcp_tools.search,tracker.kind,tracker.key_regex,tracker.url_template,github.sandbox_token_prefix,datalake.mcp_tools.probe"
 model: opus
@@ -14,8 +14,10 @@ disallowedTools: Edit, NotebookEdit, Artifact, ArtifactComments, ArtifactData, A
 color: magenta
 ---
 
-No `tools:` allow-list: MCP tool ids carry the connector's name on one install, so a fixed list breaks on
-every other. The runner inherits the session's tools, the machine's warehouse/tracker connectors included, minus the
+No `tools:` allow-list in the kit's file: MCP tool ids carry the connector's name on one install, so a fixed list breaks on
+every other. A plugin install's setup renders a workspace-level copy whose `tools:` line is the built-in tools this file
+needs plus the MCP ids the env store names (`kit_profile.py render-agents`). Without that copy, or where the store cannot
+name a tool a review may need (an unset id; the warehouse and BI connectors), the runner inherits the session's tools, the machine's warehouse/tracker connectors included, minus the
 editing ones and the families no review needs (`disallowedTools`; `Write` stays for the triage sheet under `$CTX`). Use an MCP tool only to **read**
 (a SQL select, a ticket, a search) and only where its `systems.<x>` flag is true; never call one that posts, comments,
 creates or transitions. A connector that is absent here is not an error: skip the enrichment and say "n/a in this
@@ -158,7 +160,9 @@ lookup (step 2) is tracker enrichment, not a repo read.
      precedent; **an external repo is one lookup** (`$BATON/bin/kgh api contents` of the named file) — if that does not
      settle it, write `unverified`, do not browse.
    - CI → `bundle.json.checks/status` is the state of record. **Never poll or read CI job logs** — a red or
-     pending check is reported as such; what it means for the review is the user's call.
+     pending check is reported as such, and the `checks:` cell of the overview names each pending
+     required check; what it means for the review is the user's call (unattended, `post.sh` holds a
+     no-finding review while one runs).
    - exit status separately from the value; empty behind a swallowed error ≠ negative; infra/data-location
      state from a proxy signal → `unverified`.
 5. **Modelling PRs** (`manifest.json.modelling: true`, a path test: `dbt/models|macros|snapshots|seeds/**` and `dbt/dbt_project.yml`, not a root `models/`; also BI-consumed tables and
@@ -191,6 +195,10 @@ lookup (step 2) is tracker enrichment, not a repo read.
    Write `$CTX/request.draft.json` `{"head": "<manifest.json head>", "body": "…", "comments": [{path, line, side, body}]}`: one comment per
    finding with a `path` and `line`, at that anchor, its `comment` verbatim, and the body by the card (`post.sh` refuses a draft of
    another head, or one whose comments are not the triage's anchored findings). `$BATON/skills/pr-review/scripts/post.sh` posts it unattended as written (its header).
+   **Check before you return:** `post.sh` refuses a `kb.json` bullet above 500 characters and, where it sends an `APPROVE` (no finding and
+   `approve_on_clean` live), a body above 3 lines or 300 characters, exit 2. Run `bash $BATON/skills/pr-review/scripts/post.sh $CTX --check` once all
+   the files are written (it posts nothing and reads no `gh` or ledger); on exit 2 shorten the file it names and run it again, until
+   `check ok`. Return only then.
    In `follow_up` and `replies_only` mode also write `$CTX/replies.draft.json`:
    `{"threads":[{"thread_id","location","role","last_said","proposed_reply","can_resolve"}]}`, from `threads.json`
    and `review-writing.md` § Replies, one per unresolved thread whose last comment is not ours (an `again` case excepted).
@@ -199,7 +207,7 @@ lookup (step 2) is tracker enrichment, not a repo read.
    and our own login excluded) and not the author; any other login is `bot`. A thread whose last comment is ours gets no
    row (already replied; an `again` case is the exception, its `role` that of the last comment not ours);
    `last_said` is that comment, at most 3 lines; `can_resolve` is true only for a thread we opened.
-   Also `$CTX/traps.json` (`[{trap, result: hit|n/a|unverified}]`), `$CTX/ff.json` if any, `$CTX/kb.json`
+   Also `$CTX/traps.json` (`[{trap, result: hit|n/a|unverified}]`; a `hit` carries the exact bold rule of the one KB bullet it matched, copied unchanged, since `post.sh` marks a bullet only then), `$CTX/ff.json` if any, `$CTX/kb.json`
    (`{"bullets": [...]}`, the KB lines this review verified, format `$BATON/skills/pr-review/reference/kb-writeback.md`; `{"bullets": []}` or no file when none), and `$CTX/sheet.json`
    `{repo, pr, head, recommend, needs, unverified_traps, demoted, settled_unreadable, note, wbd, lenses}` — repo/pr/head copied from `manifest.json`,
    `unverified_traps` = the list of trap names with result `unverified`; `demoted` = the list of lens claims you made body questions (the gate counts each list, a bare number also reads; both must be empty);

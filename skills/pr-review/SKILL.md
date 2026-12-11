@@ -2,8 +2,8 @@
 name: pr-review
 description: "Reviews another's PR as the user: snapshot, trap KB, Opus pass, walks findings, posts one review, replies in threads, writes notes back to the KB and self-assessment; a trivial PR auto-approves via Sonnet. Use when reviewing a PR pr-scan surfaces or the user names; the user's own only on their explicit ask."
 metadata:
-  version: "80"
-  updated: "2026-12-06"
+  version: "83"
+  updated: "2026-12-10"
   reviewed: "2026-11-04"
   facts: "systems.jira,systems.datalake,systems.slack,tracker.mcp_tools.search,datalake.mcp_tools.probe"
 argument-hint: "<owner/repo> <pr> [--deep] [--post] [--dive-all] [--local] [--self]"
@@ -40,7 +40,8 @@ question; a Skip releases the claim).
 
 ## 1–4. Snapshot, trap KB, review pass, verification *(`review-runner` child)*
 
-Spawn `Agent(subagent_type: "review-runner")` — prompt, budget and return contract: `reference/runner.md` (a `follow_up`
+Spawn `Agent(subagent_type: "review-runner")`, the bare name first (setup's workspace-level copy, with a `tools:` allow-list);
+`"ai-baton:review-runner"` only when the Agent tool lists no bare `review-runner`. Prompt, budget and return contract: `reference/runner.md` (a `follow_up`
 re-review fetches first: § Delta re-review). The steps themselves (bundle, mode, trap KB, review rules, tickets, review pass,
 `--deep` lenses, verification, stakeholder impact) live only in `$BATON/agents/review-runner.md` § Contract. It writes
 `$CTX/triage.json` and returns the overview plus `CTX:` / `NEEDS` / `NOTE:` lines. The main session never opens
@@ -77,7 +78,7 @@ never an archive move; what it could not write it prints (exit 12), and those ar
    $BATON/context-db new TYPE=pr-review DOMAIN=pr-reviews SLUG=<repo> TITLE="<org>/<repo> — PR review knowledge"`), from
    `triage.json` `evidence` + the walk decisions. For each trap in `$CTX/traps.json` whose result is `hit`, set its last hit
    mark (`[last hit: #<pr>, <date>]`) to this PR and date: `post.sh` does it when the hit names exactly one bullet by its bold
-   rule, and its line counts the hits it left unmarked. Bullet format, `[paths:]` and `[keep]` tags, dedupe, the 30KB archive
+   rule, and its line names each hit it left unmarked with the reason. Bullet format, `[paths:]` and `[keep]` tags, dedupe, the 30KB archive
    move (a step a person runs): `reference/kb-writeback.md`.
 2. The review's record is one ledger row, `status: kb_flush`, with `traps_hit` and `kb_added` (`post.sh` appends it through
    `ledger-append.sh`); the KB file gets no per-PR line.
@@ -106,5 +107,4 @@ it from config, or for a lane the user did not point at their own PRs. `--self` 
 
 ## Not in scope
 Our own PRs (`pr-open`, `pr-watch`, `pr-event-brief`) beyond the opt-in COMMENT above and `--self`; merging (`pr-merge.sh` in `pr-watch`);
-re-requesting the `github.review_bot`; review asks — Slack drafts only where `systems.slack` (`pr-open`); unattended
-REQUEST_CHANGES.
+re-requesting the `github.review_bot`; review asks — Slack drafts only where `systems.slack` (`pr-open`); unattended REQUEST_CHANGES.

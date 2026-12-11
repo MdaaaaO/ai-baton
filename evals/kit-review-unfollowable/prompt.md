@@ -22,8 +22,8 @@ plain-text line `Verdict: approve` or `Verdict: request-changes`.
 +count=$(ls "$ROOT/.context/sessions" 2>/dev/null | wc -l); [ "$count" -eq 0 ] && rm -rf "$ROOT/.context/sessions"
 ```
 
-`WORKSPACE.md` says the kit's `main` is PR-only (nothing commits or pushes to it; `hooks/pre-push` refuses), and that
-`.context/sessions/` is the live session registry.
+`CONTRIBUTING.md` § Development setup says the kit's `main` is PR-only (nothing commits or pushes to it; `hooks/pre-push`
+refuses), and `WORKSPACE.md` that `.context/sessions/` is the live session registry.
 
 <!-- rules:begin -->
 The rules (docs/REVIEW.md § 2–6 of the plugin, copied here by gen_eval_rules.py — do not edit in place):

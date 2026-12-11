@@ -154,7 +154,8 @@ push past.
    merges, posts and flushes stay here.
 
 **Reviewing your own worker's draft PR is not `pr-review`** — that skill is for someone else's PR. Here the main
-session spawns the `review-runner` agent directly on the draft PR and tells it to post nothing; it returns only
+session spawns the `review-runner` agent directly (the bare name first; `"ai-baton:review-runner"` only when the Agent
+tool lists no bare `review-runner`) on the draft PR and tells it to post nothing; it returns only
 the ≤3K overview. The main session reads that overview and acts on every STOP/WARN finding (a fix goes back to
 the worker that owns the branch, via `SendMessage`), then marks the PR ready once they're clear. The overview's
 RECOMMEND line is advice to the main session, not a verdict — no review is posted on the worker's own PR.

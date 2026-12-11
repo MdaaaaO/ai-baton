@@ -103,6 +103,61 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class ReviewBotsPlan(unittest.TestCase):
+    """`kb.py discover github.review_bots <owner/repo>` prints a plan that settles one repo's review bot from the repo
+    itself (its recent reviewers and its review workflow's state), and a write line that keeps the other entries."""
+
+    def test_the_plan_reads_the_repo_and_writes_one_entry(self):
+        plan = kb.discover_plan("github.review_bots", "o/r", {"github": {"review_bots": {"o/other": "x[bot]"}}})
+        self.assertIn("run:     for n in $(gh api 'repos/o/r/pulls?state=closed", plan)
+        self.assertIn("disabled_manually", plan)
+        self.assertIn("write:   kb.py config-set github.review_bots.o/r <value>", plan)
+
+    def test_a_dot_in_the_repo_name_writes_the_whole_map_with_the_other_entries_kept(self):
+        plan = kb.discover_plan("github.review_bots", "o/r.js", {"github": {"review_bots": {"o/other": "x[bot]"}}})
+        write = [ln for ln in plan.splitlines() if ln.startswith("write:")][0]
+        self.assertIn("config-set github.review_bots", write)
+        self.assertIn('"o/other": "x[bot]"', write)
+        self.assertIn('"o/r.js": "<value>"', write)
+
+    def test_the_repo_is_lowercased_in_the_plan_and_its_write_line(self):
+        cfg = {"github": {"review_bots": {"owner/x": "a[bot]"}}}
+        plan = kb.discover_plan("github.review_bots", "Owner/X", cfg)
+        self.assertIn("run:     for n in $(gh api 'repos/owner/x/pulls", plan)
+        self.assertIn("current: a[bot]", plan)
+        self.assertIn("write:   kb.py config-set github.review_bots.owner/x <value>", plan)
+        self.assertNotIn("Owner", plan)
+        mixed = kb.discover_plan("github.review_bots", "owner/x", {"github": {"review_bots": {"Owner/X": "a[bot]"}}})
+        write = [ln for ln in mixed.splitlines() if ln.startswith("write:")][0]  # a differently-cased key: one map, one key
+        self.assertIn('{"owner/x": "<value>"}', write)
+
+    def test_the_plan_reads_bot_reviewers_by_type_and_writes_the_rest_spelling(self):
+        # the plan's own command, run against a stub `gh` that answers like REST: the numbers, then the Bot logins
+        import os, shutil, subprocess, tempfile
+        plan = kb.discover_plan("github.review_bots", "o/r", {})
+        run = [ln for ln in plan.splitlines() if ln.startswith("run:")][0][len("run:"):].strip()
+        self.assertIn('select(.user.type == "Bot")', run)
+        verify = [ln for ln in plan.splitlines() if ln.startswith("verify:")][0]
+        self.assertIn("name[bot]", verify)
+        self.assertIn("never write a login from one signal alone".lower(), verify.lower())
+        tmp = Path(tempfile.mkdtemp(prefix="kit-plan-test."))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        gh = tmp / "gh"
+        gh.write_text('#!/bin/sh\ncase "$*" in\n  *"pulls?state=closed"*) printf "1\\n2\\n" ;;\n'
+                      '  *"pulls/1/reviews"*) echo "rev-bot[bot]" ;;\n  *"pulls/2/reviews"*) ;;\nesac\n')
+        gh.chmod(0o755)
+        r = subprocess.run(["bash", "-c", run], env={**os.environ, "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}"},
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.stdout.split(), ["#1", "rev-bot[bot]", "#2"], r.stderr)
+
+    def test_the_current_entry_is_shown(self):
+        plan = kb.discover_plan("github.review_bots", "o/r", {"github": {"review_bots": {"o/r": "x[bot]"}}})
+        self.assertIn("current: x[bot]", plan)
+
+    def test_the_manifests_still_validate(self):
+        self.assertEqual(kb.validate_manifests(), [])
+
+
 class EmptyManifest(unittest.TestCase):
     def test_empty_facts_need_a_note(self):
         # a capability flag may ship a manifest with no store facts yet — only with a note saying so

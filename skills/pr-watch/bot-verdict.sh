@@ -11,8 +11,8 @@
 #   - none: the bot is configured but has not posted a matching Assessment on this head yet.
 # Exit codes:
 #   0  — a verdict was determined (including "none"); stdout holds it.
-#   2  — `github.review_bot` (or `PR_WATCH_BOT_LOGIN`) resolves to empty: no bot configured on this
-#        machine. Callers must gate on CI + human review instead — never wait on this, never read exit
+#   2  — the repo's review bot (`kit_profile.py review-bot`, or `PR_WATCH_BOT_LOGIN`) resolves to empty: no bot for this
+#        repo. Callers must gate on CI + human review instead — never wait on this, never read exit
 #        2 as "none" (a machine with a bot and no verdict yet is a different, waitable state).
 #   1  — the `gh api` call failed; stderr carries `gh`'s error. A caller must treat this as an error,
 #        never as "no change" / "no verdict yet".
@@ -35,9 +35,9 @@ if [ -n "${PR_WATCH_BOT_LOGIN:-}" ]; then
   bot=$PR_WATCH_BOT_LOGIN
 else
   boterr=$(mktemp)
-  bot=$(python3 "$KIT/context-db/bin/kit_profile.py" get github.review_bot 2>"$boterr"); botrc=$?
+  bot=$(python3 "$KIT/context-db/bin/kit_profile.py" review-bot "$repo" 2>"$boterr"); botrc=$?
   if [ $botrc -ne 0 ]; then
-    msg=$(head -1 "$boterr"); echo "bot-verdict: kit_profile.py get github.review_bot failed: ${msg:-key absent from the env store — run kb.py config-set github.review_bot '' (or the bot login)}" >&2
+    msg=$(head -1 "$boterr"); echo "bot-verdict: kit_profile.py review-bot failed: ${msg:-key absent from the env store — run kb.py config-set github.review_bot '' (or the bot login)}" >&2
     rm -f "$boterr"; exit 1
   fi
   rm -f "$boterr"

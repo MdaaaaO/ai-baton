@@ -32,7 +32,7 @@ state change rides a trailer the main session runs. Item grammar and the
    state through a freshly formatted line (new id), and acks the bare id (one ack covers both; `ack` also takes the ref as printed).
 2. Peer lines from `$ARGUMENTS` are `ITEM line <scope> src=peer`, each verbatim.
 3. Tracker: `SINCE=$(python3 $S/inbox.py since <key>)`. For the epic and every ticket of `python3
-   $BATON/context-db/bin/swarm.py show <key>`, read comments created at or after `SINCE` (`$BATON/bin/kgh api`, paginated; skill `gh-cli`), skipping the ids `python3 $S/inbox.py
+   $BATON/context-db/bin/swarm.py show <key>`, read comments created at or after `SINCE` (`$BATON/bin/kgh api`, paginated; skill `gh-cli`, read as a file: no Skill tool here), skipping the ids `python3 $S/inbox.py
    since <key> --refs` prints (already taken at that very time),
    and for every row with an open PR its new reviews and failed checks (`pr-event-brief` is the deeper read, never run here).
    Classify each human comment:

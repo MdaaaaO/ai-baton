@@ -72,8 +72,8 @@ if [ $mode = comment ]; then
   if [ $rc -ne 0 ]; then echo "reply.sh: cannot read github.bots (exit $rc): $(head -1 "$ERRF")" >&2; exit 2; fi
   rbot=${PR_WATCH_BOT_LOGIN:-}
   if [ -z "$rbot" ]; then
-    rbot=$(python3 "$KIT/context-db/bin/kit_profile.py" get github.review_bot 2>"$ERRF"); rc=$?
-    if [ $rc -ne 0 ]; then echo "reply.sh: cannot read github.review_bot (exit $rc): $(head -1 "$ERRF")" >&2; exit 2; fi
+    rbot=$(python3 "$KIT/context-db/bin/kit_profile.py" review-bot "$R" 2>"$ERRF"); rc=$?
+    if [ $rc -ne 0 ]; then echo "reply.sh: cannot read the review bot (exit $rc): $(head -1 "$ERRF")" >&2; exit 2; fi
   fi
   botlist=$(printf '%s\n' "$rbot" | tr -d '"'; printf '%s' "$botnames" | tr -d '[]" ' | tr ',' '\n')
   last=""
