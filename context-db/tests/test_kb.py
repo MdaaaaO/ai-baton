@@ -109,7 +109,8 @@ class ReviewBotsPlan(unittest.TestCase):
 
     def test_the_plan_reads_the_repo_and_writes_one_entry(self):
         plan = kb.discover_plan("github.review_bots", "o/r", {"github": {"review_bots": {"o/other": "x[bot]"}}})
-        self.assertIn("run:     for n in $(gh api 'repos/o/r/pulls?state=closed", plan)
+        self.assertIn("run:     gh workflow list -R o/r --all", plan)
+        self.assertIn("gh api 'repos/o/r/pulls?state=closed", plan)
         self.assertIn("disabled_manually", plan)
         self.assertIn("write:   kb.py config-set github.review_bots.o/r <value>", plan)
 
@@ -123,7 +124,8 @@ class ReviewBotsPlan(unittest.TestCase):
     def test_the_repo_is_lowercased_in_the_plan_and_its_write_line(self):
         cfg = {"github": {"review_bots": {"owner/x": "a[bot]"}}}
         plan = kb.discover_plan("github.review_bots", "Owner/X", cfg)
-        self.assertIn("run:     for n in $(gh api 'repos/owner/x/pulls", plan)
+        self.assertIn("gh workflow list -R owner/x", plan)
+        self.assertIn("gh api 'repos/owner/x/pulls?state=closed", plan)
         self.assertIn("current: a[bot]", plan)
         self.assertIn("write:   kb.py config-set github.review_bots.owner/x <value>", plan)
         self.assertNotIn("Owner", plan)
@@ -131,24 +133,67 @@ class ReviewBotsPlan(unittest.TestCase):
         write = [ln for ln in mixed.splitlines() if ln.startswith("write:")][0]  # a differently-cased key: one map, one key
         self.assertIn('{"owner/x": "<value>"}', write)
 
-    def test_the_plan_reads_bot_reviewers_by_type_and_writes_the_rest_spelling(self):
-        # the plan's own command, run against a stub `gh` that answers like REST: the numbers, then the Bot logins
+    def _run_plan(self, gh_script):
+        """Run the plan's own command against a stub `gh`; return its stdout lines."""
         import os, shutil, subprocess, tempfile
         plan = kb.discover_plan("github.review_bots", "o/r", {})
         run = [ln for ln in plan.splitlines() if ln.startswith("run:")][0][len("run:"):].strip()
-        self.assertIn('select(.user.type == "Bot")', run)
-        verify = [ln for ln in plan.splitlines() if ln.startswith("verify:")][0]
-        self.assertIn("name[bot]", verify)
-        self.assertIn("never write a login from one signal alone".lower(), verify.lower())
         tmp = Path(tempfile.mkdtemp(prefix="kit-plan-test."))
         self.addCleanup(shutil.rmtree, tmp, True)
         gh = tmp / "gh"
-        gh.write_text('#!/bin/sh\ncase "$*" in\n  *"pulls?state=closed"*) printf "1\\n2\\n" ;;\n'
-                      '  *"pulls/1/reviews"*) echo "rev-bot[bot]" ;;\n  *"pulls/2/reviews"*) ;;\nesac\n')
+        gh.write_text("#!/bin/sh\n" + gh_script)
         gh.chmod(0o755)
         r = subprocess.run(["bash", "-c", run], env={**os.environ, "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}"},
                            capture_output=True, text=True, timeout=30)
-        self.assertEqual(r.stdout.split(), ["#1", "rev-bot[bot]", "#2"], r.stderr)
+        return r.stdout.splitlines(), r.stderr
+
+    def _verify(self):
+        plan = kb.discover_plan("github.review_bots", "o/r", {})
+        return [ln for ln in plan.splitlines() if ln.startswith("verify:")][0]
+
+    def test_the_plan_text_names_the_three_outcomes(self):
+        v = self._verify()
+        for word in ("LOGIN", "OFF", "UNDECIDED", "name[bot]", "write nothing"):
+            self.assertIn(word, v)
+        self.assertIn("positive evidence", v)
+
+    def test_outcome_login_a_bot_reviews_the_prs_and_the_workflow_is_active(self):
+        out, err = self._run_plan(
+            'case "$*" in\n *"workflow list"*) echo "workflow .github/workflows/review.yml active" ;;\n'
+            ' *"pulls?state=closed"*) printf "1\\n2\\n" ;;\n'
+            ' *"pulls/1/reviews"*) echo "review rev-bot[bot] Bot" ;;\n'
+            ' *"pulls/2/reviews"*) echo "review rev-bot[bot] Bot" ;;\nesac\n')
+        self.assertEqual(out, ["workflow .github/workflows/review.yml active", "#1", "review rev-bot[bot] Bot",
+                               "#2", "review rev-bot[bot] Bot"], err)
+
+    def test_outcome_off_the_review_workflow_is_disabled(self):
+        out, err = self._run_plan(
+            'case "$*" in\n *"workflow list"*) echo "workflow .github/workflows/review.yml disabled_manually" ;;\n'
+            ' *"pulls?state=closed"*) echo 1 ;;\n *"pulls/1/reviews"*) echo "review alice User" ;;\nesac\n')
+        self.assertIn("workflow .github/workflows/review.yml disabled_manually", out, err)
+        self.assertNotIn("review alice Bot", out)
+
+    def test_outcome_off_no_review_workflow_and_reviews_by_people_only(self):
+        out, err = self._run_plan(
+            'case "$*" in\n *"workflow list"*) echo "workflow .github/workflows/ci.yml active" ;;\n'
+            ' *"pulls?state=closed"*) echo 1 ;;\n *"pulls/1/reviews"*) echo "review alice User" ;;\nesac\n')
+        self.assertEqual(out, ["workflow .github/workflows/ci.yml active", "#1", "review alice User"], err)
+        self.assertFalse([ln for ln in out if ln.endswith(" Bot")])
+
+    def test_outcome_undecided_when_nothing_is_readable(self):
+        out, err = self._run_plan('echo denied >&2; exit 1\n')
+        self.assertIn("workflows unreadable", out, err)
+        self.assertFalse([ln for ln in out if ln.startswith("review ")])
+
+    def test_outcome_undecided_when_the_reviews_are_unreadable_or_absent(self):
+        out, _ = self._run_plan(
+            'case "$*" in\n *"workflow list"*) echo "workflow x.yml active" ;;\n'
+            ' *"pulls?state=closed"*) echo 7 ;;\n *"pulls/7/reviews"*) exit 1 ;;\nesac\n')
+        self.assertIn("reviews unreadable #7", out)
+        out, _ = self._run_plan(
+            'case "$*" in\n *"workflow list"*) echo "workflow x.yml active" ;;\n'
+            ' *"pulls?state=closed"*) echo 7 ;;\n *"pulls/7/reviews"*) ;;\nesac\n')
+        self.assertEqual(out, ["workflow x.yml active", "#7"])
 
     def test_the_current_entry_is_shown(self):
         plan = kb.discover_plan("github.review_bots", "o/r", {"github": {"review_bots": {"o/r": "x[bot]"}}})
