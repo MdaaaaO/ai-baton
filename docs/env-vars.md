@@ -114,7 +114,7 @@ listed below for completeness, but their single source of truth is `docs/packagi
 
 | Name | Default | Read by | Purpose | Scope |
 |---|---|---|---|---|
-| `PR_WATCH_BOT_LOGIN` | the repo's review bot from the env store (`github.review_bots`, else `github.review_bot`; `trivial-check.py` still reads only `github.review_bot` until #963) | `skills/pr-watch/pr-watch.sh`, `bot-verdict.sh`, `pr-merge.sh`, `skills/pr-review/scripts/trivial-check.py` | override the review bot's login for this run | user-facing |
+| `PR_WATCH_BOT_LOGIN` | the repo's review bot from the env store (`github.review_bots`, else `github.review_bot`; `trivial-check.py` still reads only `github.review_bot` until that reader moves to the resolver) | `skills/pr-watch/pr-watch.sh`, `bot-verdict.sh`, `pr-merge.sh`, `skills/pr-review/scripts/trivial-check.py` | override the review bot's login for this run | user-facing |
 | `PR_WATCH_SELF` | the resolved GitHub identity (`gh api user`, else `WORKSPACE_GITHUB_LOGIN`) | `skills/pr-watch/pr-watch.sh`, `skills/pr-watch/reply.sh` | override this session's own GitHub login | user-facing |
 | `PR_WATCH_SYNC` | `1` | `skills/pr-watch/pr-watch.sh` | `0` disables keeping a waiting PR's branch synced with its base | user-facing |
 | `PR_WATCH_SYNC_COOLDOWN` | `3600` (seconds) | `skills/pr-watch/pr-watch.sh` | how often a fast-moving base may re-trigger CI on the PR | user-facing |
