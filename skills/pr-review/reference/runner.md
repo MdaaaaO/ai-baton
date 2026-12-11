@@ -25,6 +25,7 @@ for a session that exists for this one review and ends after it, never in the `p
 
 ## Spawn (main session, after step 0 Coordinate)
 
+The bare name first (setup's workspace-level copy); `"ai-baton:review-runner"` only when the Agent tool lists no bare `review-runner`.
 ```
 Agent(
   subagent_type: "review-runner",            # $BATON/agents/review-runner.md — Opus, no CLAUDE.md

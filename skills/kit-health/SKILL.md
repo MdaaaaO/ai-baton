@@ -29,7 +29,8 @@ A run proves the kit is sound (frontmatter, no environment value in a kit file, 
    adopted ctx store (not adopted: `ctx_adapter.py adopt`, once; behind the kit's settings/types: the same
    `adopt` brings it forward); § 6 lists the units changed since the
    last stamp. A stale row in § 3: `/env-init --refresh`, never a hand-dated row.
-2. **Judgement pass** — only when § 6 lists changed units or a unit is flagged: fork `triage` with
+2. **Judgement pass** — only when § 6 lists changed units or a unit is flagged: fork `triage` (the bare name first;
+   `"ai-baton:triage"` only when the Agent tool lists no bare `triage`) with
    *"For each of these SKILL.md/agent files answer in one line, `<unit> · OK | <finding>`: is the
    `description` still what the body does?"* Everything else is machine-checked.
 3. **MCP systems**: one cheap read call per enabled MCP-backed `systems.*`; a missing tool is one WARN
