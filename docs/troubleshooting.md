@@ -13,8 +13,9 @@ Runs three things every session: `kit_profile.py session-env` (exports the plugi
 install) and `kit_profile.py link-repo-skills` (see the end of this section). The hook always `exit 0`s — Claude Code itself never sees it as failed — so the only signal is what it
 prints and where its stderr went:
 
-- **stderr** is appended to `<scratch>/hooks.log` when the scratch directory exists and is writable, else it is
-  discarded to `/dev/null`. Find the scratch directory the same way any skill does:
+- **A failing call** leaves one line in `<scratch>/hooks.log`, as every command of `hooks/hooks.json` does (§ The
+  hooks log below); `link-repo-skills` also keeps its notes there when it passes. Find the scratch directory the
+  same way any skill does:
 
   ```sh
   python3 $BATON/context-db/bin/kit_profile.py scratch   # prints the directory; hooks.log lives inside it
@@ -36,6 +37,16 @@ it as `<workspace>/.claude/skills/<skill>` (depth 1 only), prunes only the links
 never touches a real skill dir. A name that is already taken is skipped with one `repo skills: <skill> in <repo> not
 linked` line in `hooks.log`, and `/kit-health` § 4 warns about it. It does nothing on a clone install, where
 `.claude/` is the kit checkout itself.
+
+### The hooks log (`hooks/hooks.json`)
+
+Every command in `hooks/hooks.json` runs through `hooks/log-fail.sh`. A command that exits non-zero leaves one
+line in `<scratch>/hooks.log`: `<UTC time> hook <command> exit <code>: <error line>`, the error line cut to 200
+characters (the first stderr line, or the last when the first opens a Python traceback). The line never holds the
+hook's input, but an error line can name a path the input gave, such as the transcript path; the log stays in your
+own scratch directory. The log is written only when it is a regular file or absent (a symlink or a FIFO is refused),
+and it takes no more lines once it reaches 1 MiB. A hook that Claude Code kills at its `timeout` leaves no line.
+A clone install (`settings.json`) still discards these errors.
 
 ### SessionEnd (`settings.json`, clone only)
 
@@ -84,12 +95,11 @@ ctx tool answering `NO_STORE` means the store is not adopted: `python3 $BATON/co
 ### Stop (`hooks/hooks.json` and `settings.json` — both install paths)
 
 When a turn ends, `context-db/bin/carousel_check.py hook` reads the end of the final reply. A reply that ends on a
-prose ask (a question, an offer such as "tell me if you want X", a "waits for you" list) in a turn with no
-`AskUserQuestion` call gets one `carousel check: …` line as the hook's `systemMessage`. It only warns: it exits 0
-on any input, never blocks the stop and prints nothing when the turn called the carousel, when the reply ends with
-a numbered `Decisions` block, or when `stop_hook_active` is set. Its stderr is discarded. To see what it makes of a
-reply, save the reply's text and run `python3 $BATON/context-db/bin/carousel_check.py check <file>`: it prints the
-ask kind, or nothing (`docs/carousel.md` § Two leaks that are breaches too).
+prose ask in a turn with no `AskUserQuestion` call is blocked once: the model gets one `carousel check: …` line and
+answers again in the same turn, so you see one extra turn. The rule, the once-guard and what stays silent:
+`docs/carousel.md` § Two leaks that are breaches too. An input the check cannot judge blocks nothing; on a plugin
+install it leaves one line in `hooks.log` (§ The hooks log). To see what it makes of a reply, save the reply's text
+and run `python3 $BATON/context-db/bin/carousel_check.py check <file>`: it prints the ask kind, or nothing.
 
 ## 2. Start here: `/kit-health`
 
