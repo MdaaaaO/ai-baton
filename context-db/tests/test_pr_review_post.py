@@ -33,8 +33,8 @@ path=""; method=""
 while [ $# -gt 0 ]; do case "$1" in -X) method=$2; shift 2;; --paginate) shift;; -H|-f|-F|--input) shift 2;; *) [ -z "$path" ] && path=$1; shift;; esac; done
 case "$path" in
   graphql) cat "$STUB_DIR/threads.json"; exit 0 ;;
-  repos/*/rules/branches/*) echo '[]'; exit 0 ;;
-  repos/*/branches/*/protection) cat "$STUB_DIR/protection.json"; exit 0 ;;
+  repos/*/rules/branches/*) [ -n "${STUB_RULES_FAIL:-}" ] && { echo "gh: boom (HTTP 500)" >&2; exit 1; }; echo '[]'; exit 0 ;;
+  repos/*/branches/*/protection) [ -n "${STUB_PROT_404:-}" ] && { echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }; cat "$STUB_DIR/protection.json"; exit 0 ;;
   repos/*/branches/*) cat "$STUB_DIR/branch.json"; exit 0 ;;
   repos/*/pulls/*/reviews)
     [ "$method" = POST ] || { echo "stub gh: unexpected non-POST" >&2; exit 9; }
@@ -55,6 +55,7 @@ case "$path" in
     if [ -n "${STUB_MOVE:-}" ] && [ ! -f "$STUB_DIR/moved" ]; then : > "$STUB_DIR/moved"; jq -c '.head.sha = "c" * 40' "$STUB_DIR/pr.json" > "$STUB_DIR/pr.tmp" && mv "$STUB_DIR/pr.tmp" "$STUB_DIR/pr.json"; fi
     exit 0 ;;
   */commits/*/check-runs\?per_page=100)
+    [ -n "${STUB_CR_FAIL:-}" ] && { echo "gh: boom (HTTP 500)" >&2; exit 1; }
     if [ -n "${STUB_PENDING:-}" ]; then echo '{"check_runs":[{"name":"lint","status":"in_progress"}]}'
     else echo '{"check_runs":[{"name":"lint","status":"completed","conclusion":"success"}]}'; fi; exit 0 ;;
   */commits/*/status) echo '{"state":"success","total_count":0,"statuses":[]}'; exit 0 ;;
@@ -179,7 +180,7 @@ class Unattended(PostBase):
         r = self.post(waits=False)  # as production calls it: no --list-waits (an empty array under set -u, bash < 4.4)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self.one_line(r), "posted COMMENT 1 inline - https://example.test/review/501 - KB +1 - last hit +0, "
-                         "1 hit(s) not marked (no single bullet named, or its line left alone)")  # the stub ctx wrote no bullet to mark
+                         '1 hit(s) not marked: "tz" (no bullet named)')  # the stub ctx wrote no bullet to mark
         self.assertEqual(self.posted()["event"], "COMMENT")
         self.assertEqual(self.posted()["comments"][0]["line"], 2)
         self.assertEqual([(x["status"], x["head"]) for x in self.ledger()], [("auto_commented", HEAD), ("kb_flush", HEAD)])
@@ -322,7 +323,73 @@ class Unattended(PostBase):
         self.assertTrue(line.startswith("posted COMMENT 0 inline - "), line)
         self.assertIn("unreadable file(s) no one read: img.png", line)
         self.assertEqual(self.posted()["event"], "COMMENT")
-        self.assertEqual(sum("/protection" in c for c in self.gh_calls()), 1)  # the fallback runs no second gate
+        self.assertEqual(sum("/protection" in c for c in self.gh_calls()), 2)  # one gate, then the hold's own read of the required contexts (no second gate)
+
+    def test_a_no_finding_comment_is_held_while_a_required_check_runs(self):
+        # the approve path is off: a clean sheet would post a COMMENT; a pending required check holds it (exit 16, no row)
+        self.bundle(body="Checked: a.py.")
+        r = self.post(STUB_PENDING="1")
+        self.assertEqual(r.returncode, 16, r.stdout + r.stderr)
+        self.assertEqual(self.one_line(r), "pending: lint")
+        self.assertIsNone(self.posted())
+        self.assertEqual(self.ledger(), [])
+        self.assertTrue(self.ctx.exists())
+        r = self.post()  # the check finished: the same bundle posts
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.one_line(r).startswith("posted COMMENT 0 inline - "), r.stdout)
+
+    def test_a_comment_with_findings_still_posts_while_a_check_runs(self):
+        self.bundle(findings=self.WARN, comments=self.COMMENT)
+        r = self.post(STUB_PENDING="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.one_line(r).startswith("posted COMMENT 1 inline - "), r.stdout)
+        self.assertEqual(self.posted()["event"], "COMMENT")
+
+    def test_an_unreadable_classic_protection_is_skipped_for_the_hold(self):
+        # a reviewer without admin rights gets a 404 on /protection: the branch summary names the required context
+        self.put_stub("branch.json", {"name": "main", "protected": True, "protection": {"required_status_checks": {"contexts": ["lint"]}}})
+        self.bundle(body="Checked: a.py.")
+        r = self.post(STUB_PENDING="1", STUB_PROT_404="1")
+        self.assertEqual(r.returncode, 16, r.stdout + r.stderr)
+        self.assertEqual(self.one_line(r), "pending: lint")
+        self.assertIsNone(self.posted())
+        r = self.post(STUB_PROT_404="1")  # the required context is green
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.posted()["event"], "COMMENT")
+
+    def test_a_pending_check_that_is_not_required_does_not_hold_the_comment(self):
+        self.put_stub("protection.json", {})
+        self.bundle(body="Checked: a.py.")
+        r = self.post(STUB_PENDING="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.posted()["event"], "COMMENT")
+
+    def test_a_failed_rulesets_or_check_runs_read_is_exit_10_and_posts_nothing(self):
+        self.bundle(body="Checked: a.py.")
+        for extra in ({"STUB_RULES_FAIL": "1"}, {"STUB_CR_FAIL": "1"}):
+            r = self.post(**extra)
+            self.assertEqual(r.returncode, 10, (extra, r.stdout + r.stderr))
+            self.assertIsNone(self.posted())
+            self.assertEqual(self.ledger(), [])
+
+    def test_the_approve_fallback_comment_is_held_while_a_check_runs_except_past_the_window(self):
+        # approve_on_clean live, a permanent refusal (dismiss stale reviews off) while lint runs: the one-line COMMENT is held
+        self.config(approve_on_clean="live")
+        self.put_stub("protection.json", {"required_status_checks": {"contexts": ["lint"]}})
+        self.bundle(body="Checked: a.py.")
+        r = self.post(STUB_PENDING="1")
+        self.assertEqual(r.returncode, 16, r.stdout + r.stderr)
+        self.assertEqual(self.one_line(r), "pending: lint")
+        self.assertIsNone(self.posted())
+        # past approve_pending_hours the COMMENT is the bound of the approve path and posts (only pending left to refuse: dismiss stale on)
+        self.put_stub("protection.json", {"required_status_checks": {"contexts": ["lint"]},
+                                          "required_pull_request_reviews": {"dismiss_stale_reviews": True}})
+        (self.state / "ledger.jsonl").write_text(json.dumps({"repo": REPO, "pr": PR, "head": HEAD, "status": "clean_pending",
+                                                             "ts": "2020-01-01T00:00:00Z", "event": "APPROVE"}) + "\n")
+        r = self.post(STUB_PENDING="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.one_line(r).startswith("posted COMMENT 0 inline - "), r.stdout)
+        self.assertIn("checks still pending after", r.stdout)
 
     def test_a_stop_finding_is_held_without_a_gh_call(self):
         self.bundle(findings=[{**self.WARN[0], "sev": "STOP"}], comments=self.COMMENT)
@@ -372,6 +439,66 @@ class Unattended(PostBase):
         self.assertEqual([x["status"] for x in rows], ["post_failed"])
         self.assertNotIn("transient", rows[0])
         self.assertTrue(self.ctx.exists())
+
+
+class CheckMode(PostBase):
+    """#954: `post.sh CTX --check` runs the file checks of a post and nothing else."""
+
+    def check(self):
+        r = self.post("--check", waits=False)
+        self.assertEqual(self.gh_calls(), [], "--check makes no gh call")
+        self.assertEqual(self.ledger(), [], "--check writes no ledger row")
+        self.assertIsNone(self.posted(), "--check posts nothing")
+        self.assertTrue(self.ctx.exists() and (self.ctx / "kb.json").exists(), "--check keeps the bundle")
+        return r
+
+    def test_a_bundle_the_post_accepts_passes_with_one_line(self):
+        self.config(approve_on_clean="live")
+        self.bundle(body="Checked: a.py, correctness.")
+        r = self.check()
+        self.assertEqual((r.returncode, self.one_line(r).split(" - ")[0]), (0, "check ok"), r.stdout + r.stderr)
+
+    def test_a_kb_bullet_above_500_characters_exits_2_and_names_it(self):
+        self.config(approve_on_clean="live")
+        self.bundle(kb={"bullets": ["- **ok** — short.", "- **long** — " + "x" * 500]})
+        r = self.check()
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("at most 500 characters (bullet #2 has 513 characters", self.one_line(r))
+
+    def test_an_approve_body_above_300_characters_or_3_lines_exits_2_and_names_it(self):
+        self.config(approve_on_clean="live")
+        for body, cause in (("Checked: " + "x" * 300, "a body of 309 characters (limit 300)"),
+                            ("a\nb\nc\nd", "a body of 4 lines (limit 3)")):
+            with self.subTest(cause=cause):
+                self.bundle(body=body)
+                r = self.check()
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(cause, self.one_line(r))
+
+    def test_the_body_limit_applies_only_where_the_post_sends_an_approve(self):
+        long = "Checked: " + "x" * 300
+        unanchored = [{"n": 1, "sev": "WARN", "class": "correctness", "finding": "f", "evidence": "e", "comment": "c", "decision": None}]
+        for aoc, findings in (("off", None), ("shadow", None), ("live", unanchored)):
+            with self.subTest(approve_on_clean=aoc, findings=bool(findings)):
+                self.config(approve_on_clean=aoc)
+                self.bundle(body=long, findings=findings)
+                r = self.check()
+                self.assertEqual((r.returncode, self.one_line(r).split(" - ")[0]), (0, "check ok"), r.stdout + r.stderr)
+
+    def test_a_config_value_the_post_refuses_is_refused_by_the_check(self):
+        self.config(approve_on_clean="sometimes")
+        self.bundle(body="Checked: a.py.")
+        r = self.check()
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("auto_comment.approve_on_clean is 'sometimes'", self.one_line(r))
+
+    def test_the_old_checks_still_refuse_in_check_mode(self):
+        self.bundle(draft_head="0" * 40)
+        self.assertEqual(self.check().returncode, 2)
+
+    def test_check_takes_no_other_mode(self):
+        r = self.post("--check", "--interactive", waits=False)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
 
 
 class Interactive(PostBase):

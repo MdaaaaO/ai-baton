@@ -225,10 +225,20 @@ Usage from shell:       python3 kit_profile.py                # environment name
                         python3 kit_profile.py mode-hint kit_ref  # how a workspace shell names the kit in this mode (also workspace_md, makefile)
                         python3 kit_profile.py plugin         # {"repo","commit","version"} of a plugin install; exit 1 otherwise
                         python3 kit_profile.py gh-env         # `export NAME=value` for github.sandbox_token_prefix, or nothing
-                        python3 kit_profile.py review-facts [--need login,owner]  # the pr-review scripts' GitHub facts as JSON
+                        python3 kit_profile.py review-facts [--repo o/r] [--need login,owner]  # the pr-review scripts' GitHub facts as JSON
                                                                #   {login, owner, bots, owner_teams, review_bot}: the login
                                                                #   from identity, the rest from github.* in the store; exit 1
-                                                               #   + one stderr line per --need fact that is empty
+                                                               #   + one stderr line per --need fact that is empty; --repo: review_bot
+                                                               #   is that repo's (as review-bot): its exit 1 / 2 cases exit the same, no JSON
+                        python3 kit_profile.py review-bot <owner/repo>  # the review bot's login for that repo: its entry in
+                                                               #   github.review_bots (a login, or "" = off there), else github.review_bot;
+                                                               #   prints it (empty line = no bot); exit 1 when neither key is in
+                                                               #   the store, 2 on a bad repo or a non-string entry
+                        python3 kit_profile.py render-agents --root <workspace>  # write <workspace>/.claude/agents/{review-runner,triage}.md:
+                                                               #   the kit's agent file with a `tools:` allow-list from the env store
+                                                               #   (AGENT_TOOLS; inherits when a needed key is unset); a file it did not
+                                                               #   write is left alone; a clone install: one line, nothing written (#809);
+                                                               #   exit 2 on a bad --root or a failed write
                         python3 kit_profile.py scratch [--stable] [sub]  # scratch dir, created: per session (0700, $XDG_RUNTIME_DIR/ai-baton-kit/ or <tmp>/ai-baton-kit-<uid>/; KIT_SCRATCH overrides; exit 2 on a symlinked/foreign root), or --stable per user (survives logout)
                         python3 kit_profile.py scratch --sweep-orphan-pr-review  # remove pr-review/ subtrees of dead owners (a gone pid-<n>; or no live recorded pid, no live registry row, and no file modified for 24 h); exit 2 on a bad scratch root
                         python3 kit_profile.py scratch --sweep-pr-review  # wind-down: remove this session's own pr-review/ scratch subtree only (next.md, session-name stay); exit 2 on a symlinked/escaping one
@@ -261,7 +271,8 @@ options:
   --no-git         skip the reviewed-vs-last-edit check (no git history to
                    compare against)
   --loading-table  print the numbers docs/loading.md quotes (units,
-                   description bytes, bodies, body bytes) and exit
+                   description bytes, bodies, body bytes, the always-on sizes,
+                   caps and fail thresholds, the layer-1 sum) and exit
   --write          with --loading-table: rewrite a marked number in
                    docs/loading.md, but only one the drift check would fail on
                    (a count that differs, or a byte total outside tolerance)
@@ -276,7 +287,7 @@ usage: review_gate.py [-h] [--base BASE] [--head HEAD] [--skip-bump] [--json]
                       [--repo REPO] [--tree]
                       [{all,leak,bump}]
 
-tier-0 review gate: leak shapes on added lines, version/updated bumps
+tier-0 review gate: leak shapes on added lines, the unit version rule
 
 positional arguments:
   {all,leak,bump}
@@ -285,7 +296,7 @@ options:
   -h, --help       show this help message and exit
   --base BASE      the base ref (default origin/main)
   --head HEAD
-  --skip-bump      wording-only PR: no version/updated check
+  --skip-bump      accepted, a no-op since #906 (ci.yml still passes it)
   --json           print the findings as a JSON list
   --repo REPO      the repository (default: the working directory's git top
                    level)

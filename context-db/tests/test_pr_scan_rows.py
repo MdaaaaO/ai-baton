@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -189,6 +190,97 @@ class UnseenRowsAreShownFirst(unittest.TestCase):
         self.assertEqual([x["status"] for x in self.ledger() if x["pr"] == 301], ["announced", "surfaced"])
         out, _ = self.tick((101, 102), 3, (301,))   # seen now
         self.assertEqual(out, "NO-OP\n")
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
+class ReviewBotIsPerRepository(unittest.TestCase):
+    """#963: pr-scan reads the review bot of each repository of its rows through `kit_profile.py review-bot`, once per
+    repository: the bot off in one repository and on in a second gives a bot verdict only on the second's row, the
+    cache fingerprint follows each repository's login, and a resolver that fails is a FAIL line, never no-bot mode."""
+    QUIET, LOUD, ODD = "acme/quiet", "acme/loud", "acme/odd"
+    NUMS = {QUIET: 401, LOUD: 402, ODD: 403}
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kit-prscan-botrepo.")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.bin = self.tmp / "bin"; self.bin.mkdir()
+        gh = self.bin / "gh"; gh.write_text(STUB); gh.chmod(0o755)
+        self.env_dir = self.tmp / "ws" / ".context" / "reference" / "env"; self.env_dir.mkdir(parents=True)
+        self.state = self.tmp / "ws" / ".context" / "state" / "pr-review"; self.state.mkdir(parents=True)
+        self.state.joinpath("config.json").write_text(json.dumps({
+            "sweep_repos": [], "days": 14, "max_rows": 8, "enrich_cap": 40, "deep_lines": 600,
+            "auto_approve": {"mode": "off", "bot_authors": []},
+            "auto_comment": {"mode": "off", "prios": [1], "max_per_tick": 3}}))
+        self.out = self.tmp / "scanout"
+
+    def store(self, bots: dict) -> None:
+        self.env_dir.joinpath("config.json").write_text(json.dumps(
+            {"github": {"org": OWNER, "bots": [], "review_bot": "", "review_bots": bots, "sandbox_token_prefix": ""}}))
+
+    bin_path = None
+
+    def scan(self, repos, extra_pr=None) -> subprocess.CompletedProcess:
+        env = {k: v for k, v in os.environ.items() if k not in ("CONTEXT_ROOT", "PR_REVIEW_HOME", "PR_SCAN_OUT", "PR_WATCH_BOT_LOGIN")}
+        env.update(PATH=self.bin_path or f"{self.bin}{os.pathsep}{os.environ['PATH']}", CONTEXT_ROOT=str(self.tmp / "ws" / ".context"),
+                   PR_SCAN_OUT=str(self.out), WORKSPACE_GITHUB_LOGIN=ME)
+        direct = []
+        if extra_pr:
+            direct.append({**direct_entry(extra_pr[1]), "repository": {"nameWithOwner": extra_pr[0]}})
+            env[f"STUB_PR_{extra_pr[1]}_JSON"] = json.dumps(pr_json(extra_pr[1]))
+        for repo in repos:
+            n = self.NUMS[repo]
+            direct.append({**direct_entry(n), "repository": {"nameWithOwner": repo}})
+            env[f"STUB_PR_{n}_JSON"] = json.dumps(pr_json(n))
+        env["STUB_DIRECT_JSON"] = json.dumps(direct)
+        return subprocess.run(["bash", str(PR_SCAN), "--quiet"], env=env, capture_output=True, text=True, timeout=90)
+
+    def fp(self) -> str:
+        return json.loads((self.state / "enrich-cache.json").read_text())["fp"]
+
+    def test_a_bot_verdict_is_expected_only_in_the_repository_where_the_bot_is_on(self):
+        self.store({self.QUIET: "", self.LOUD: "loud-bot"})
+        r = self.scan([self.QUIET, self.LOUD])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rows = {x["repo"]: x for x in json.loads((self.out / "latest" / "queue.json").read_text())}
+        self.assertEqual(rows[self.QUIET]["bot"], "")       # off there: no verdict to expect
+        self.assertEqual(rows[self.LOUD]["bot"], "none")    # on there: the bot has not posted yet
+        first = self.fp()
+        self.store({self.QUIET: "", self.LOUD: "other-bot"})
+        self.assertEqual(self.scan([self.QUIET, self.LOUD]).returncode, 0)
+        self.assertNotEqual(self.fp(), first)               # the machine-wide key is "" in both: only the per-repo login moved
+
+    def test_the_fingerprint_does_not_follow_which_repositories_are_in_the_union(self):
+        self.store({self.QUIET: "", self.LOUD: "loud-bot"})
+        self.assertEqual(self.scan([self.QUIET]).returncode, 0)
+        one = self.fp()
+        self.assertEqual(self.scan([self.QUIET, self.LOUD]).returncode, 0)   # a second repository enters the sweep
+        self.assertEqual(self.fp(), one)
+
+    def test_one_resolve_per_repository_not_per_pull_request(self):
+        self.store({self.LOUD: "loud-bot"})
+        shim = self.tmp / "py"; shim.mkdir()
+        log = self.tmp / "resolver.log"
+        real = sys.executable
+        (shim / "python3").write_text(f'#!/bin/sh\ncase "$*" in *review-bot*) echo "$*" >> "{log}";; esac\nexec "{real}" "$@"\n')
+        (shim / "python3").chmod(0o755)
+        env_path = f"{shim}{os.pathsep}{self.bin}{os.pathsep}{os.environ['PATH']}"
+        self.bin_path = env_path
+        r = self.scan([self.LOUD], extra_pr=(self.LOUD, 405))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(log.read_text().splitlines()), 1, log.read_text())   # two pulls of one repo, one resolve
+
+    def test_a_resolver_that_fails_is_a_fail_line_never_no_bot_mode(self):
+        self.store({self.LOUD: "loud-bot", self.ODD: 5})
+        r = self.scan([self.LOUD, self.ODD])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        errors = (self.out / "latest" / "errors.txt").read_text()
+        self.assertRegex(errors, rf"FAIL review-bot {self.ODD}: .*github\.review_bots\[{self.ODD}\]")
+        self.assertNotIn(f"FAIL review-bot {self.LOUD}", errors)
+        rows = {x["repo"]: x for x in json.loads((self.out / "latest" / "queue.json").read_text())}
+        self.assertEqual(sorted(rows), [self.LOUD, self.ODD])                # the other repository's row still renders
+        self.assertEqual(rows[self.ODD]["bot"], "error")                     # never the empty value of a bot-off repo
+        self.assertIn("bot", rows[self.ODD]["degraded"])
+        self.assertEqual(rows[self.LOUD]["bot"], "none")
 
 
 if __name__ == "__main__":

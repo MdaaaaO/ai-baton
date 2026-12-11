@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -717,6 +718,98 @@ class DocsNameTheKey(unittest.TestCase):
             self.assertIn(needle, runner)
         agent = text("agents", "review-runner.md")
         self.assertIn("sheet.json", agent)
+
+
+TRIVIAL = KIT / "skills" / "pr-review" / "scripts" / "trivial-check.py"
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
+class TrivialCheckResolvesTheBotPerRepo(unittest.TestCase):
+    """#963: the auto-approve gate reads the review bot of the pull's own repository (`kit_profile.py review-bot`), so a
+    repository with the bot off needs no bot verdict, and a resolver that fails is an error, never no-bot mode."""
+    QUIET, LOUD, ODD = "acme/quiet", "acme/loud", "acme/odd"
+
+    def setUp(self):
+        from tests import test_pr_scan_cache as cache
+        self.cache = cache
+        self.tmp = Path(tempfile.mkdtemp(prefix="kit-trivial-bot-test.")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        (self.tmp / "bin").mkdir()
+        gh = self.tmp / "bin" / "gh"
+        gh.write_text(cache.GH_STUB)
+        gh.chmod(0o755)
+        self.env_dir = self.tmp / "ws" / ".context" / "reference" / "env"
+        self.env_dir.mkdir(parents=True)
+        state = self.tmp / "ws" / ".context" / "state" / "pr-review"
+        state.mkdir(parents=True)
+        state.joinpath("config.json").write_text(json.dumps({"auto_approve": {
+            "mode": "shadow", "classes": ["docs"], "docs_globs": ["*.md"], "max_files": 10, "max_lines": 200,
+            "require_bot_review": [self.QUIET, self.LOUD, self.ODD]}}))
+        self.log = self.tmp / "gh.log"
+
+    def store(self, bots: dict, machine: str = "") -> None:
+        self.env_dir.joinpath("config.json").write_text(json.dumps(
+            {"github": {"org": "acme", "bots": [], "review_bot": machine, "review_bots": bots, "sandbox_token_prefix": ""}}))
+
+    def check(self, repo: str, **extra) -> subprocess.CompletedProcess:
+        env = {k: v for k, v in os.environ.items() if k not in ("CONTEXT_ROOT", "PR_REVIEW_HOME", "PR_WATCH_BOT_LOGIN")}
+        env.update(PATH=f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}", CONTEXT_ROOT=str(self.tmp / "ws" / ".context"),
+                   WORKSPACE_GITHUB_LOGIN="tester", STUB_LOG=str(self.log),
+                   STUB_PR_JSON=json.dumps(self.cache.pr_json(self.cache.T1)), **extra)
+        return subprocess.run([sys.executable, str(TRIVIAL), repo, "77"], env=env, capture_output=True, text=True, timeout=60)
+
+    def test_a_listed_repo_with_the_bot_off_is_not_eligible_and_says_why(self):
+        self.store({self.QUIET: "", self.LOUD: "loud-bot"})
+        off = self.check(self.QUIET)
+        self.assertEqual(off.returncode, 0, off.stdout + off.stderr)
+        res = json.loads(off.stdout)
+        self.assertFalse(res["eligible"], off.stdout)
+        self.assertEqual(res["bot"], "off")
+        self.assertIn(f"{self.QUIET} is in require_bot_review and its review bot is off", res["reasons"])
+        on = self.check(self.LOUD)
+        self.assertEqual(on.returncode, 0, on.stdout + on.stderr)
+        res = json.loads(on.stdout)
+        self.assertFalse(res["eligible"], on.stdout)
+        self.assertEqual(res["bot"], "none")
+        self.assertIn("loud-bot review on head not green (none)", res["reasons"])
+
+    def test_an_empty_machine_wide_key_is_off_too(self):
+        self.store({}, machine="")
+        res = json.loads(self.check(self.QUIET).stdout)
+        self.assertFalse(res["eligible"])
+        self.assertIn("review bot is off", res["reasons"][0])
+
+    def test_require_bot_review_matches_the_repo_without_regard_to_case(self):
+        state = self.tmp / "ws" / ".context" / "state" / "pr-review" / "config.json"
+        cfg = json.loads(state.read_text())
+        cfg["auto_approve"]["require_bot_review"] = ["ACME/Loud"]
+        state.write_text(json.dumps(cfg))
+        self.store({self.LOUD: "loud-bot"})
+        res = json.loads(self.check(self.LOUD).stdout)
+        self.assertEqual(res["bot"], "none", res)   # the bot check ran for the repo GitHub spells in lower case
+        self.assertFalse(res["eligible"])
+
+    def test_a_login_only_in_review_bots_is_not_a_human_approval(self):
+        self.store({self.LOUD: "loud-bot", self.QUIET: ""})
+        approved = json.dumps([{"user": {"login": "loud-bot"}, "state": "APPROVED", "commit_id": self.cache.HEAD, "id": 1}])
+        res = json.loads(self.check(self.QUIET, STUB_REVIEWS_JSON=approved).stdout)   # the bot posted in another repo of the store
+        self.assertEqual(res["human_approvals"], 0, res)
+
+    def test_a_store_with_no_bot_key_at_all_is_an_error_not_no_bot(self):
+        self.env_dir.joinpath("config.json").write_text(json.dumps({"github": {"org": "acme", "sandbox_token_prefix": ""}}))
+        r = self.check(self.QUIET)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertTrue(json.loads(r.stdout)["error"])
+
+    def test_a_resolver_that_fails_is_an_error_line_never_no_bot_mode(self):
+        self.store({self.ODD: 5})
+        r = self.check(self.ODD)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        res = json.loads(r.stdout)
+        self.assertTrue(res["error"])
+        self.assertFalse(res["eligible"])
+        self.assertIn(f"review bot of {self.ODD} unresolved", res["reasons"][0])
+        self.assertIn(f"github.review_bots[{self.ODD}]", res["reasons"][0])
 
 
 if __name__ == "__main__":

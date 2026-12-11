@@ -62,7 +62,7 @@ plugin install. You never set it (`docs/glossary.md`).
 A fresh install, trimmed (`…`) and redacted (`you` is the login). None of it calls a model:
 
 ```text
-# SessionStart hook: the resolved profile, then WORKSPACE.md (the shared rules, 9,985 B)
+# SessionStart hook: the resolved profile, then WORKSPACE.md (the shared rules)
 resolved profile (kit_profile.py get):
   tracker: kind=github key_regex=… url_template=https://github.com/{repo}/issues/{key}
   systems on: <none>

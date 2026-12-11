@@ -289,6 +289,15 @@ def configured_values(cfg: dict, facts: dict, *, common: "set[str] | frozenset[s
     if cfg:
         gh = cfg.get("github") or {}
         keep(gh.get("review_bot"), "github.review_bot")
+        rbots = gh.get("review_bots")
+        if rbots is not None and not isinstance(rbots, dict):
+            errors.append(f"github.review_bots is not an object ({type(rbots).__name__}) — its logins are not scanned for")
+        for repo_key, bot in (rbots if isinstance(rbots, dict) else {}).items():
+            keep(repo_key, "github.review_bots key")
+            if isinstance(bot, str):
+                keep(bot, "github.review_bots")
+            else:
+                errors.append(f"github.review_bots[{repo_key}] is not a login string ({type(bot).__name__}) — not scanned for")
         for login in (gh.get("display_names") or {}):
             if keep_value(str(login)):
                 logins.append((re.compile(rf"(?<![\w-]){re.escape(str(login).strip())}{login_tail}"),

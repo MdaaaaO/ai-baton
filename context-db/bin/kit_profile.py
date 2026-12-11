@@ -59,10 +59,20 @@ Usage from shell:       python3 kit_profile.py                # environment name
                         python3 kit_profile.py mode-hint kit_ref  # how a workspace shell names the kit in this mode (also workspace_md, makefile)
                         python3 kit_profile.py plugin         # {"repo","commit","version"} of a plugin install; exit 1 otherwise
                         python3 kit_profile.py gh-env         # `export NAME=value` for github.sandbox_token_prefix, or nothing
-                        python3 kit_profile.py review-facts [--need login,owner]  # the pr-review scripts' GitHub facts as JSON
+                        python3 kit_profile.py review-facts [--repo o/r] [--need login,owner]  # the pr-review scripts' GitHub facts as JSON
                                                                #   {login, owner, bots, owner_teams, review_bot}: the login
                                                                #   from identity, the rest from github.* in the store; exit 1
-                                                               #   + one stderr line per --need fact that is empty
+                                                               #   + one stderr line per --need fact that is empty; --repo: review_bot
+                                                               #   is that repo's (as review-bot): its exit 1 / 2 cases exit the same, no JSON
+                        python3 kit_profile.py review-bot <owner/repo>  # the review bot's login for that repo: its entry in
+                                                               #   github.review_bots (a login, or "" = off there), else github.review_bot;
+                                                               #   prints it (empty line = no bot); exit 1 when neither key is in
+                                                               #   the store, 2 on a bad repo or a non-string entry
+                        python3 kit_profile.py render-agents --root <workspace>  # write <workspace>/.claude/agents/{review-runner,triage}.md:
+                                                               #   the kit's agent file with a `tools:` allow-list from the env store
+                                                               #   (AGENT_TOOLS; inherits when a needed key is unset); a file it did not
+                                                               #   write is left alone; a clone install: one line, nothing written (#809);
+                                                               #   exit 2 on a bad --root or a failed write
                         python3 kit_profile.py scratch [--stable] [sub]  # scratch dir, created: per session (0700, $XDG_RUNTIME_DIR/ai-baton-kit/ or <tmp>/ai-baton-kit-<uid>/; KIT_SCRATCH overrides; exit 2 on a symlinked/foreign root), or --stable per user (survives logout)
                         python3 kit_profile.py scratch --sweep-orphan-pr-review  # remove pr-review/ subtrees of dead owners (a gone pid-<n>; or no live recorded pid, no live registry row, and no file modified for 24 h); exit 2 on a bad scratch root
                         python3 kit_profile.py scratch --sweep-pr-review  # wind-down: remove this session's own pr-review/ scratch subtree only (next.md, session-name stay); exit 2 on a symlinked/escaping one
@@ -74,6 +84,7 @@ Stdlib only; never prints anything from settings.local.json (`identity-env` re-e
 """
 from __future__ import annotations
 import copy
+import hashlib
 import json
 import os
 import re
@@ -486,18 +497,60 @@ REVIEW_FACT_SOURCES: dict[str, str] = {
 }
 
 
-def review_facts(environ: dict | None = None) -> dict:
+class ReviewBotAbsent(ValueError):
+    """Neither `github.review_bots[<repo>]` nor `github.review_bot` is in the store (the `review-bot` exit 1 case)."""
+
+
+def review_facts(environ: dict | None = None, repo: str | None = None) -> dict:
     """`{login, owner, bots, owner_teams, review_bot}` for the pr-review scripts. `bots` is `github.bots` plus the
-    review bot (a bot's review is never a human's), de-duplicated in order; an unset key is `""` / `[]`."""
+    review bot (a bot's review is never a human's), de-duplicated in order; an unset key is `""` / `[]`. With `repo`
+    (`owner/name`) `review_bot` is that repo's (`review_bot_for`: `""` = off there); a bad entry raises ValueError and no value anywhere
+    raises ReviewBotAbsent — never an empty bot. `bots` also holds every login of `github.review_bots`: a bot's review is
+    never a human's, in whichever repo it posts."""
     def strs(v: object) -> list[str]:
         return [str(x).strip() for x in v if str(x).strip()] if isinstance(v, list) else []
-    bot = str(get("github.review_bot") or "").strip()
+    if repo is None:
+        bot = str(get("github.review_bot") or "").strip()
+    else:
+        found = review_bot_for(repo)
+        if found is None:
+            raise ReviewBotAbsent("neither github.review_bots nor github.review_bot is in the env store")
+        bot = found
+    per_repo = get("github.review_bots")
+    every = [v.strip() for v in per_repo.values() if isinstance(v, str) and v.strip()] if isinstance(per_repo, dict) else []
     bots: list[str] = []
-    for b in strs(get("github.bots")) + ([bot] if bot else []):
+    for b in strs(get("github.bots")) + ([bot] if bot else []) + every:
         if b not in bots:
             bots.append(b)
     return {"login": identity("WORKSPACE_GITHUB_LOGIN", environ), "owner": str(get("github.org") or "").strip(),
             "bots": bots, "owner_teams": strs(get("github.owner_teams")), "review_bot": bot}
+
+
+def review_bot_for(repo: str) -> str | None:
+    """The review bot's login for `repo` (`owner/name`): its entry in `github.review_bots` (a login, or "" = the bot is
+    off there), else the machine-wide `github.review_bot`. `None` when the repo has no entry and `github.review_bot`
+    itself is absent from the store. The repo compares case-insensitively; a non-string entry or machine value, or two
+    keys that differ only by case, raise ValueError."""
+    entries = get("github.review_bots")
+    if isinstance(entries, dict):
+        want = repo.strip().lower()
+        spelled = [str(k).strip().lower() for k in entries]
+        dup = sorted({k for k in spelled if spelled.count(k) > 1})
+        if dup:
+            raise ValueError(f"github.review_bots has keys that differ only by case ({', '.join(dup)}): keep one")
+        for k, v in entries.items():
+            if str(k).strip().lower() == want:
+                if not isinstance(v, str):
+                    raise ValueError(f"github.review_bots[{k}] must be a login string or \"\" (off), not {type(v).__name__}")
+                if v and not v.strip():
+                    raise ValueError(f"github.review_bots[{k}] is blank: use \"\" for off, or the login")
+                return v.strip()
+    elif entries is not None:
+        raise ValueError(f"github.review_bots must be an object of <owner/repo> → login, not {type(entries).__name__}")
+    machine = get("github.review_bot")
+    if machine is not None and not isinstance(machine, str):
+        raise ValueError(f"github.review_bot must be a login string or \"\", not {type(machine).__name__}")
+    return None if machine is None else machine.strip()
 
 
 def review_facts_missing(facts: dict, need: list[str]) -> list[str]:
@@ -1089,7 +1142,232 @@ def unlinked_repo_skills(root: Path) -> list[tuple[str, str, str]]:
     return out
 
 
-FOOTER = "session `{}`"  # the bare self-identifier — no AI attribution anywhere (owner decision, 2026-09-28)
+# ── workspace-level agent files with a `tools:` allow-list (#809) ─────────────────────────────────────────────────
+# A plugin install's agents inherit every session tool and its schema, because MCP ids carry the connector's name per
+# install and the kit's own file cannot list them. `render-agents` writes `<root>/.claude/agents/<name>.md`: the kit's
+# file with its `disallowedTools` line replaced by a `tools:` allow-list — the built-in tools the agent's body uses plus
+# the MCP ids the env store names for each `systems.*` flag that is on. A bare `subagent_type: "<name>"` resolves to
+# that file; the plugin's own stays reachable as `<plugin>:<name>`. Per agent: `base`, the built-in tools; `systems`, per
+# MCP-backed flag the env-store keys naming the MCP tools it reads there (a dotted config key, or `<system>.<kind>
+# <name>` for a fact-table row; a trailing `?` = optional, empty means no such tool here); `ignores`, flags whose
+# connectors the agent never calls. Any other MCP-backed flag that is on (`kb.MCP_BACKED`) means a connector no key
+# names, so the agent inherits — as it does when a needed key is unset or holds a name without its `mcp__` prefix.
+AGENT_TOOLS: dict[str, dict] = {
+    "review-runner": {"base": ("Bash", "Read", "Write", "Grep", "Glob", "Agent"),
+                      "systems": {"jira": ("tracker.mcp_tools.search",),
+                                  "datalake": ("datalake.tool sql", "datalake.mcp_tools.probe?")},
+                      "ignores": ("slack", "notion", "incident_io")},
+    "triage": {"base": ("Bash", "Read", "Grep", "Glob"),
+               "systems": {"jira": ("tracker.mcp_tools.search",)},
+               "ignores": ()},
+}
+RENDER_MARK = "rendered"  # the `metadata.rendered` key: "<agent> <kit version> sha256:<12 hex of the kit file>"
+MCP_ID = re.compile(r"mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_.-]+")
+
+
+def agent_render_applicable(root: Path) -> bool:
+    """False on a clone install: `<root>/.claude/agents/` is the kit's own committed dir there, so a render would leave
+    the checkout modified; the committed file loads as it is (the same rule as `repo_skills_applicable`)."""
+    return repo_skills_applicable(root)
+
+
+def _store_value(key: str) -> str:
+    """The env-store value of `key` (a dotted config key, or `<system>.<kind> <name>` for a fact row), "" when unset."""
+    if " " in key:
+        import kb  # noqa: E402 — kb imports this module, so not at the top
+        system_kind, row = key.split(" ", 1)
+        system, kind = system_kind.split(".", 1)
+        v = kb.get(system, kind, row)
+    else:
+        v = get(key)
+    return v.strip() if isinstance(v, str) else ""
+
+
+def agent_tools(agent: str) -> tuple[list[str] | None, list[str], str]:
+    """`(tools, store_ids, why)` for `agent`: the allow-list to render, or None (inherit) with the reason; `store_ids`
+    are the MCP ids the env store names for it (what `kit-health` requires a rendered list to hold)."""
+    spec = AGENT_TOOLS[agent]
+    import kb  # noqa: E402
+    systems = get("systems") or {}
+    if not isinstance(systems, dict):
+        systems = {}
+    ids: list[str] = []
+    why = ""
+    for flag in kb.MCP_BACKED:
+        if not systems.get(flag) or flag in spec["ignores"]:
+            continue
+        keys = spec["systems"].get(flag)
+        if keys is None:
+            why = why or f"systems.{flag} is on and no env-store key names the tools {agent} reads there"
+            continue
+        for k in keys:
+            optional, k = k.endswith("?"), k.rstrip("?")
+            v = _store_value(k)
+            if not v:
+                if not optional:
+                    why = why or f"{k} is unset"
+                continue
+            if not MCP_ID.fullmatch(v):
+                why = why or f"{k} holds `{v[:40]}`, not a full `mcp__<server>__<tool>` id"
+                continue
+            if v not in ids:
+                ids.append(v)
+    if why:
+        return None, ids, why
+    return list(spec["base"]) + ids, ids, ""
+
+
+def _split_frontmatter(text: str) -> tuple[list[str], list[str]] | None:
+    lines = text.split("\n")
+    if not lines or lines[0].strip() != "---":
+        return None
+    for i in range(1, len(lines)):
+        if lines[i].strip() == "---":
+            return lines[1:i], lines[i:]
+    return None
+
+
+def _fm_value(fm: list[str], key: str, nested: bool = False) -> str | None:
+    pat = re.compile(rf"^{'  ' if nested else ''}{re.escape(key)}:\s*(.*)$")
+    for ln in fm:
+        m = pat.match(ln)
+        if m:
+            return m.group(1).strip().strip('"').strip("'")
+    return None
+
+
+def render_agent(agent: str, kit: Path | None = None) -> tuple[str, list[str] | None, str]:
+    """`(text, tools, why)`: the workspace-level file for `agent` — the kit's file with every other frontmatter key and
+    its whole body, a `metadata.rendered` line, and `tools:` in place of `disallowedTools` (kept when it inherits)."""
+    kit = kit or KIT
+    src = kit / "agents" / f"{agent}.md"
+    raw = src.read_bytes()
+    parts = _split_frontmatter(raw.decode("utf-8"))
+    if parts is None:
+        raise ValueError(f"{src}: no frontmatter")
+    fm, rest = parts
+    version = _fm_value(fm, "version", nested=True) or "?"
+    mark = f'  {RENDER_MARK}: "{agent} {version} sha256:{hashlib.sha256(raw).hexdigest()[:12]}"'
+    tools, _ids, why = agent_tools(agent)
+    out: list[str] = ["---", f"# Rendered by kit_profile.py render-agents from the kit's agents/{agent}.md and the env "
+                      "store; setup.sh re-renders it, so an edit here is lost."]
+    placed = False
+    for ln in fm:
+        if ln.startswith("disallowedTools:") and tools is not None:
+            out.append("tools: " + ", ".join(tools))
+            placed = True
+            continue
+        out.append(ln)
+        if ln.rstrip() == "metadata:":
+            out.append(mark)
+    if tools is not None and not placed:
+        out.append("tools: " + ", ".join(tools))
+    if mark not in out:
+        out += ["metadata:", mark]
+    return "\n".join(out + rest), tools, why
+
+
+def _rendered_file(path: Path) -> dict | None:
+    """The parts of a workspace agent file `render_agent` wrote: {agent, version, sha, tools}; None when the file is
+    not one (no `metadata.rendered` line) or unreadable."""
+    try:
+        parts = _split_frontmatter(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return None
+    if parts is None:
+        return None
+    mark = _fm_value(parts[0], RENDER_MARK, nested=True)
+    if not mark:
+        return None
+    bits = mark.split()
+    tools = _fm_value(parts[0], "tools")
+    return {"agent": bits[0] if bits else "", "version": bits[1] if len(bits) > 1 else "",
+            "sha": bits[2].removeprefix("sha256:") if len(bits) > 2 else "",
+            "tools": None if tools is None else [t.strip() for t in tools.split(",") if t.strip()]}
+
+
+def render_agents(root: Path, kit: Path | None = None) -> list[str]:
+    """Write `<root>/.claude/agents/<agent>.md` for every agent in `AGENT_TOOLS`; one line per agent. A file there that
+    `render_agent` did not write (no `metadata.rendered` line) is the workspace's own and is left alone. A clone install
+    gets one line and nothing written. Raises OSError on a failed write."""
+    kit = kit or KIT
+    if not agent_render_applicable(root):
+        return ["agents: a clone install — the committed agents/ files load as they are; nothing is rendered"]
+    from fsutil import atomic_write  # noqa: E402
+    msgs: list[str] = []
+    for agent in AGENT_TOOLS:
+        dst = root / ".claude" / "agents" / f"{agent}.md"
+        if dst.exists() and _rendered_file(dst) is None:
+            msgs.append(f"agents: .claude/agents/{agent}.md is the workspace's own (not rendered by the kit) — left alone")
+            continue
+        text, tools, why = render_agent(agent, kit)
+        if dst.is_file() and dst.read_text(encoding="utf-8") == text:
+            state = "unchanged"
+        else:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write(dst, text)
+            state = "rendered"
+        how = f"tools: {', '.join(tools)}" if tools is not None else f"inherits every session tool ({why})"
+        msgs.append(f"agents: .claude/agents/{agent}.md {state} — {how}")
+    return msgs
+
+
+def agent_render_findings(root: Path, kit: Path | None = None) -> list[tuple[str, str]]:
+    """kit-health § 4's rows for the workspace-level agent files, as `(level, text)` with level `ok` | `warn` | `err`:
+    `err` when a rendered `tools:` list lacks an MCP id the env store names (or restricts an agent the store now leaves
+    to inherit), `warn` when a file is missing, is the workspace's own, or was rendered from another kit version or
+    another text of the kit's file. A clone install is one `ok` line: nothing is rendered there."""
+    kit = kit or KIT
+    if not agent_render_applicable(root):
+        return [("ok", "agents: a clone install — the committed `agents/` files load; nothing is rendered (#809)")]
+    fix = "re-run `sh $BATON/setup.sh` (or `python3 $BATON/context-db/bin/kit_profile.py render-agents`)"
+    out: list[tuple[str, str]] = []
+    for agent in AGENT_TOOLS:
+        rel = f"`.claude/agents/{agent}.md`"
+        dst = root / ".claude" / "agents" / f"{agent}.md"
+        if not dst.exists():
+            out.append(("warn", f"agents: {rel} not rendered — `{agent}` inherits every session tool; {fix}"))
+            continue
+        got = _rendered_file(dst)
+        if got is None:
+            out.append(("warn", f"agents: {rel} is the workspace's own, not rendered by the kit — it shadows the kit's "
+                        f"`{agent}`; remove it, then {fix}"))
+            continue
+        src = kit / "agents" / f"{agent}.md"
+        raw = src.read_bytes()
+        fm = (_split_frontmatter(raw.decode("utf-8")) or ([], []))[0]
+        version = _fm_value(fm, "version", nested=True) or "?"
+        want, ids, why = agent_tools(agent)
+        bad = False
+        if got["tools"] is not None:
+            lacking = [i for i in ids if i not in got["tools"]]
+            if lacking:
+                out.append(("err", f"agents: {rel}'s `tools:` lacks {', '.join(f'`{i}`' for i in lacking)} that the env "
+                            f"store names — `{agent}` cannot call it; {fix}"))
+                bad = True
+            elif want is None:
+                out.append(("err", f"agents: {rel} restricts `{agent}` to a `tools:` list, but {why} — it must inherit; {fix}"))
+                bad = True
+            elif got["tools"] != want:
+                out.append(("warn", f"agents: {rel}'s `tools:` differs from the render ({', '.join(want)}); {fix}"))
+                bad = True
+        elif want is not None:
+            out.append(("warn", f"agents: {rel} inherits every session tool, but the env store now names its tools; {fix}"))
+            bad = True
+        if got["version"] != version:
+            out.append(("warn", f"agents: {rel} was rendered from kit version {got['version'] or '?'} of `{agent}`, the "
+                        f"kit's is {version}; {fix}"))
+            bad = True
+        elif got["sha"] != hashlib.sha256(raw).hexdigest()[:12]:
+            out.append(("warn", f"agents: {rel} was rendered from another text of the kit's `{agent}` (same version); {fix}"))
+            bad = True
+        if not bad:
+            out.append(("ok", f"agents: {rel} matches the kit and the env store — "
+                        + (f"{len(got['tools'] or [])} tools" if got["tools"] is not None else f"inherits ({why})")))
+    return out
+
+
+FOOTER ="session `{}`"  # the bare self-identifier — no AI attribution anywhere (owner decision, 2026-09-28)
 
 
 _STALE_WARNED: set = set()
@@ -1356,7 +1634,7 @@ def public_text_check(path: str, repo: str, *, public: bool | None = None) -> in
     return 1
 
 
-NEEDS_ARG = {"template": "<type>", "identity-source": "<WORKSPACE_* variable>", "get": "<dotted.config.key>"}
+NEEDS_ARG = {"review-bot": "<owner/repo>", "template": "<type>", "identity-source": "<WORKSPACE_* variable>", "get": "<dotted.config.key>"}
 
 
 def main(argv: list[str]) -> int:
@@ -1484,6 +1762,9 @@ def main(argv: list[str]) -> int:
         # the pr-review scripts' GitHub facts as one JSON line; `--need a,b` exits 1 (one stderr line per fact,
         # naming where it is set) when a listed fact is empty — the JSON is still printed for the rest
         rest = argv[2:]
+        repo = None   # `--repo <owner/repo>`: review_bot is that repo's, resolved as `review-bot` does
+        if rest[:1] == ["--repo"] and len(rest) >= 2 and re.fullmatch(r"[\w.-]+/[\w.-]+", rest[1]):
+            repo, rest = rest[1], rest[2:]
         need: list[str] = []
         if rest[:1] == ["--need"] and len(rest) == 2:
             need = [k for k in rest[1].split(",") if k]
@@ -1494,12 +1775,49 @@ def main(argv: list[str]) -> int:
             print(f"kit_profile: `review-facts` takes [--need {','.join(REVIEW_FACT_SOURCES)}] — not a fact: "
                   f"{', '.join(unknown)}", file=sys.stderr)
             return 2
-        facts = review_facts()
+        try:
+            facts = review_facts(repo=repo)
+        except ReviewBotAbsent as e:   # the same case `review-bot` answers with exit 1
+            print(f"kit_profile: review-facts: {e}", file=sys.stderr)
+            return 1
+        except ValueError as e:
+            print(f"kit_profile: review-facts: {e}", file=sys.stderr)
+            return 2
         print(json.dumps(facts))
         missing = review_facts_missing(facts, need)
         for line in missing:
             print(f"kit_profile: review-facts: {line}", file=sys.stderr)
         return 1 if missing else 0
+    elif cmd == "review-bot":
+        # one resolver for the review bot of a repo (pr-watch scripts, pr-event-brief, pr-open): exit 1 = no value anywhere
+        if len(argv) != 3 or not re.fullmatch(r"[\w.-]+/[\w.-]+", argv[2]):
+            print("kit_profile: `review-bot` needs one <owner/repo> — kit_profile.py review-bot <owner/repo>", file=sys.stderr)
+            return 2
+        try:
+            bot = review_bot_for(argv[2])
+        except ValueError as e:
+            print(f"kit_profile: review-bot: {e}", file=sys.stderr)
+            return 2
+        if bot is None:
+            print("kit_profile: review-bot: neither github.review_bots nor github.review_bot is in the env store", file=sys.stderr)
+            return 1
+        print(bot)
+    elif cmd == "render-agents":
+        # setup.sh (#809): the review agents' workspace-level files with a `tools:` allow-list from the env store
+        rest = argv[2:]
+        if len(rest) != 2 or rest[0] != "--root" or not rest[1]:
+            print("kit_profile: `render-agents` needs --root <workspace> — kit_profile.py render-agents --root <workspace>",
+                  file=sys.stderr)
+            return 2
+        root = Path(rest[1])
+        if not root.is_dir():
+            print(f"kit_profile: render-agents: {root} is not a directory", file=sys.stderr)
+            return 2
+        try:
+            print("\n".join(render_agents(root)))
+        except (OSError, ValueError, UnicodeDecodeError) as e:
+            print(f"kit_profile: render-agents: {e}", file=sys.stderr)
+            return 2
     elif cmd == "get":
         rest = argv[2:]
         nonempty = "--nonempty" in rest
