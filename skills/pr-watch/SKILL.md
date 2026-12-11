@@ -104,15 +104,16 @@ DELETE+POST; test the bot verdict alone, never mixed with a human's `APPROVED`; 
 ```
 Monitor({
   command: "bash $BATON/skills/pr-watch/pr-merge.sh <org>/<repo> <n>",
-  description: "#<n> merge sequence: bot verdict → update-branch → forced review → squash-merge when CLEAN",
+  description: "#<n> merge sequence: bot verdict → update-branch → forced review → squash-merge when CLEAN, or UNSTABLE with required checks green",
   timeout_ms: 1800000   // an expiry kills the script: rerun it, every gate is re-read from the PR
 })
 ```
 
 It waits for the bot's Assessment on the current head, syncs a BEHIND branch and forces a re-review, then
-squash-merges on `CLEAN` + `reviewDecision APPROVED` + zero unresolved threads, confirmed by re-reading `merged_at`.
-Exit 0 = merged; 1 = a gate or the merge failed (one-line reason — act, then rerun); 3 = gave up (CLEAN + APPROVED
-never held within the deadline). A body ending in a `BREAKING CHANGE:` footer needs the hand merge with the footer
+squash-merges on `CLEAN` (or `UNSTABLE` with every required check green: other checks may still be pending or red,
+and the output names them) + `reviewDecision APPROVED` + zero unresolved threads, confirmed by re-reading `merged_at`.
+Exit 0 = merged; 1 = a gate or the merge failed, or a required check failed (one-line reason — act, then rerun);
+3 = gave up (CLEAN + APPROVED never held within the deadline: required checks pending, unreadable or none configured). A body ending in a `BREAKING CHANGE:` footer needs the hand merge with the footer
 lines only. A third argument, the expected head, pins the run: another head refuses, a BEHIND PR stops without
 `update-branch`, and the merge carries `--match-head-commit`. Phases and the footer rule: `reference/rules.md` § pr-merge.sh phases.
 
