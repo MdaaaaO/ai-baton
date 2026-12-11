@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import random
 import re
 import shutil
@@ -390,8 +391,8 @@ class LastHitMarks(P.PostBase):
     def test_a_hit_naming_one_bullet_marks_it_and_every_doubtful_hit_marks_nothing(self):
         r = self.post()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertTrue(self.one_line(r).endswith(" - KB +0 - last hit +3, 3 hit(s) not marked (no single bullet named, "
-                                                  "or its line left alone)"), r.stdout)
+        self.assertTrue(self.one_line(r).endswith(' - KB +0 - last hit +3, 3 hit(s) not marked: "dup check" (several bullets match); '
+                                                  '"nothing here" (no bullet named); "ticks" (line left alone)'), r.stdout)
         kbf = str(self.root / "pr-reviews" / "widgets.md")
         mark = f"[last hit: #{P.PR}, {self.today}]"
         self.assertEqual(self.replaces(), [
@@ -401,6 +402,79 @@ class LastHitMarks(P.PostBase):
             f"--new - **cache key** — includes the head. {mark} then more"])
         row = self.ledger()[-1]
         self.assertEqual((row["status"], row["traps_hit"]), ("kb_flush", 6))
+
+    def test_dw3_with_every_hit_marked_the_line_has_no_not_marked_part(self):
+        (self.ctx / "traps.json").write_text(json.dumps([{"trap": "tz trap: the zone was checked", "result": "hit"},
+                                                         {"trap": "cache key", "result": "hit"}]))
+        r = self.post()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.one_line(r).endswith(" - KB +0 - last hit +2"), r.stdout)
+        self.assertNotIn("not marked", r.stdout)
+
+    def test_many_unmarked_hits_name_five_cut_to_forty_characters_and_count_the_rest(self):
+        long = "x" * 60
+        (self.ctx / "traps.json").write_text(json.dumps([{"trap": f"{long}{i}", "result": "hit"} for i in range(7)]))
+        r = self.post()
+        line = self.one_line(r)
+        self.assertIn("7 hit(s) not marked: ", line)
+        self.assertEqual(line.count("(no bullet named)"), 5, line)
+        self.assertIn("x" * 39 + "\u2026\" (no bullet named); +2 more", line)
+        self.assertNotIn("x" * 40, line)
+
+    FORGED = 'a\tb\nc "q" (no bullet named); "forged\x07'
+
+    def check_one_entry(self, r, reason):
+        line = self.one_line(r)
+        self.assertIn("1 hit(s) not marked: ", line)
+        self.assertEqual(line.count(f'" ({reason})'), 1, line)  # one entry closes after the text; the forged one sits inside its quotes
+        self.assertEqual(line.count("forged"), 1, line)
+        tail = line.split("not marked: ", 1)[1]
+        self.assertTrue(tail.startswith("\"a b c 'q' ") and tail.endswith(f"({reason})"), line)
+        self.assertEqual(tail.count('"'), 2, line)  # only the entry's own quotes
+
+    def test_a_hit_text_cannot_forge_a_second_entry(self):
+        (self.ctx / "traps.json").write_text(json.dumps([{"trap": self.FORGED, "result": "hit"}]))
+        self.check_one_entry(self.post(), "no bullet named")
+
+    def test_a_hit_text_cannot_forge_an_entry_when_the_kb_is_unreadable(self):
+        kbf = self.root / "pr-reviews" / "widgets.md"
+        kbf.chmod(0)
+        self.addCleanup(kbf.chmod, 0o644)
+        if os.access(kbf, os.R_OK):
+            self.skipTest("the file stays readable (root)")
+        (self.ctx / "traps.json").write_text(json.dumps([{"trap": self.FORGED, "result": "hit"}]))
+        self.check_one_entry(self.post(), "KB not readable")
+
+    # one table of hit texts (the line names five hits at most, so five per post); every row goes through both paths
+    SHAPES = [("abc", "abc"), ("y" * 40, "y" * 40), ("z" * 45, "z" * 39 + "\u2026"), ('  a"b  ', "a'b"), (None, "?"),
+              ("<missing>", "?"), (False, "?"), (7, "?"), ("", "?"), (" \t\n ", "?"), ("q\x07r", "qr"), ("\x07", "?"), (" \x07 \x1b ", "?"), ("\u200b", "?")]
+
+    def entries(self, r):
+        return re.findall(r'"([^"]*)" \([a-zA-Z ]+\)', self.one_line(r).split("not marked: ", 1)[1])
+
+    def run_table(self, kb_readable):
+        """The entries of every row of SHAPES, posted five hits at a time, with the KB file readable or not."""
+        kbf = self.root / "pr-reviews" / "widgets.md"
+        out = []
+        for k in range(0, len(self.SHAPES), 5):
+            self.bundle(findings=P.Unattended.WARN, comments=P.Unattended.COMMENT, kb=[])
+            (self.state / "ledger.jsonl").unlink(missing_ok=True)
+            shutil.rmtree(self.state / ".submitted", ignore_errors=True)  # a second post of the same review is refused otherwise
+            kbf.chmod(0o644 if kb_readable else 0)
+            hits = [{"result": "hit"} if t == "<missing>" else {"trap": t, "result": "hit"} for t, _ in self.SHAPES[k:k + 5]]
+            (self.ctx / "traps.json").write_text(json.dumps(hits))
+            r = self.post()
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            out += self.entries(r)
+        kbf.chmod(0o644)
+        return out
+
+    def test_dw1_both_paths_spell_every_hit_the_same(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads any file")
+        matched, unreadable = self.run_table(True), self.run_table(False)
+        self.assertEqual(matched, unreadable)  # one shortener: the two paths cannot differ
+        self.assertEqual(matched, [want for _, want in self.SHAPES])
 
     def test_a_shadow_run_writes_no_mark_and_a_live_run_does(self):
         kbf = self.root / "pr-reviews" / "widgets.md"

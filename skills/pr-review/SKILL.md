@@ -2,7 +2,7 @@
 name: pr-review
 description: "Reviews another's PR as the user: snapshot, trap KB, Opus pass, walks findings, posts one review, replies in threads, writes notes back to the KB and self-assessment; a trivial PR auto-approves via Sonnet. Use when reviewing a PR pr-scan surfaces or the user names; the user's own only on their explicit ask."
 metadata:
-  version: "82"
+  version: "83"
   updated: "2026-12-10"
   reviewed: "2026-11-04"
   facts: "systems.jira,systems.datalake,systems.slack,tracker.mcp_tools.search,datalake.mcp_tools.probe"
@@ -77,7 +77,7 @@ never an archive move; what it could not write it prints (exit 12), and those ar
    $BATON/context-db new TYPE=pr-review DOMAIN=pr-reviews SLUG=<repo> TITLE="<org>/<repo> — PR review knowledge"`), from
    `triage.json` `evidence` + the walk decisions. For each trap in `$CTX/traps.json` whose result is `hit`, set its last hit
    mark (`[last hit: #<pr>, <date>]`) to this PR and date: `post.sh` does it when the hit names exactly one bullet by its bold
-   rule, and its line counts the hits it left unmarked. Bullet format, `[paths:]` and `[keep]` tags, dedupe, the 30KB archive
+   rule, and its line names each hit it left unmarked with the reason. Bullet format, `[paths:]` and `[keep]` tags, dedupe, the 30KB archive
    move (a step a person runs): `reference/kb-writeback.md`.
 2. The review's record is one ledger row, `status: kb_flush`, with `traps_hit` and `kb_added` (`post.sh` appends it through
    `ledger-append.sh`); the KB file gets no per-PR line.

@@ -2,7 +2,7 @@
 name: review-runner
 description: "Opus worker for pr-review steps 1-4 plus the modelling-PR checks: writes $CTX/triage.json, returns only the overview block. Use when pr-review spawns a per-PR runner; never posts. Trivial-PR --auto goes to auto-runner."
 metadata:
-  version: "42"
+  version: "43"
   updated: "2026-12-10"
   reviewed: "2026-12-04"
   facts: "tracker.mcp_tools.search,tracker.kind,tracker.key_regex,tracker.url_template,github.sandbox_token_prefix,datalake.mcp_tools.probe"
@@ -204,7 +204,8 @@ lookup (step 2) is tracker enrichment, not a repo read.
    and our own login excluded) and not the author; any other login is `bot`. A thread whose last comment is ours gets no
    row (already replied; an `again` case is the exception, its `role` that of the last comment not ours);
    `last_said` is that comment, at most 3 lines; `can_resolve` is true only for a thread we opened.
-   Also `$CTX/traps.json` (`[{trap, result: hit|n/a|unverified}]`), `$CTX/ff.json` if any, `$CTX/kb.json`
+   Also `$CTX/traps.json` (`[{trap, result: hit|n/a|unverified}]`; a `hit` carries the exact bold rule of the one KB
+   bullet it matched, copied unchanged: `post.sh` marks a bullet only then), `$CTX/ff.json` if any, `$CTX/kb.json`
    (`{"bullets": [...]}`, the KB lines this review verified, format `$BATON/skills/pr-review/reference/kb-writeback.md`; `{"bullets": []}` or no file when none), and `$CTX/sheet.json`
    `{repo, pr, head, recommend, needs, unverified_traps, demoted, settled_unreadable, note, wbd, lenses}` — repo/pr/head copied from `manifest.json`,
    `unverified_traps` = the list of trap names with result `unverified`; `demoted` = the list of lens claims you made body questions (the gate counts each list, a bare number also reads; both must be empty);
