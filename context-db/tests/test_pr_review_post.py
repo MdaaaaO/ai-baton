@@ -485,6 +485,13 @@ class CheckMode(PostBase):
                 r = self.check()
                 self.assertEqual((r.returncode, self.one_line(r).split(" - ")[0]), (0, "check ok"), r.stdout + r.stderr)
 
+    def test_the_body_limit_needs_mode_live_as_the_post_does(self):
+        for mode, rc in (("shadow", 0), ("live", 2)):
+            with self.subTest(mode=mode):
+                self.config(mode=mode, approve_on_clean="live")
+                self.bundle(body="Checked: " + "x" * 300)
+                self.assertEqual(self.check().returncode, rc)
+
     def test_a_config_value_the_post_refuses_is_refused_by_the_check(self):
         self.config(approve_on_clean="sometimes")
         self.bundle(body="Checked: a.py.")

@@ -195,8 +195,7 @@ lookup (step 2) is tracker enrichment, not a repo read.
    another head, or one whose comments are not the triage's anchored findings). `$BATON/skills/pr-review/scripts/post.sh` posts it unattended as written (its header).
    **Check before you return:** `post.sh` refuses a `kb.json` bullet above 500 characters and, where it sends an `APPROVE` (no finding and
    `approve_on_clean` live), a body above 3 lines or 300 characters, exit 2. Run `bash $BATON/skills/pr-review/scripts/post.sh $CTX --check` once all
-   the files are written (it posts nothing and reads no `gh` or ledger); on exit 2 shorten the file it names and run it again, until
-   `check ok`. Return only then.
+   the files are written (it posts nothing and reads no `gh` or ledger); on exit 2 where the line names the 500-character bullet or the APPROVE body limit, shorten only your own `kb.json` bullet or draft body and run it again (twice at most). On any other exit-2 line (a config value, another head, a missing or mismatched draft) return with that line in your overview and edit nothing else: never the config, never a file outside your bundle. If a limit still fails after the second retry, return with the check's line as for any other cause. Otherwise return only after `check ok`.
    In `follow_up` and `replies_only` mode also write `$CTX/replies.draft.json`:
    `{"threads":[{"thread_id","location","role","last_said","proposed_reply","can_resolve"}]}`, from `threads.json`
    and `review-writing.md` § Replies, one per unresolved thread whose last comment is not ours (an `again` case excepted).
@@ -205,7 +204,8 @@ lookup (step 2) is tracker enrichment, not a repo read.
    and our own login excluded) and not the author; any other login is `bot`. A thread whose last comment is ours gets no
    row (already replied; an `again` case is the exception, its `role` that of the last comment not ours);
    `last_said` is that comment, at most 3 lines; `can_resolve` is true only for a thread we opened.
-   Also `$CTX/traps.json` (`[{trap, result: hit|n/a|unverified}]`; a `hit` carries the exact bold rule of the one KB bullet it matched, copied unchanged, since `post.sh` marks a bullet only then), `$CTX/ff.json` if any, `$CTX/kb.json`
+   Also `$CTX/traps.json` (`[{trap, result: hit|n/a|unverified}]`; a `hit` carries the exact bold rule of the one KB
+   bullet it matched, copied unchanged: `post.sh` marks a bullet only then), `$CTX/ff.json` if any, `$CTX/kb.json`
    (`{"bullets": [...]}`, the KB lines this review verified, format `$BATON/skills/pr-review/reference/kb-writeback.md`; `{"bullets": []}` or no file when none), and `$CTX/sheet.json`
    `{repo, pr, head, recommend, needs, unverified_traps, demoted, settled_unreadable, note, wbd, lenses}` — repo/pr/head copied from `manifest.json`,
    `unverified_traps` = the list of trap names with result `unverified`; `demoted` = the list of lens claims you made body questions (the gate counts each list, a bare number also reads; both must be empty);
