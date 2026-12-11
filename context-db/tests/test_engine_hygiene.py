@@ -103,8 +103,8 @@ class GateOnePath(unittest.TestCase):
                 mock.patch.object(gate, "bump_findings", return_value=["B"]):
             for check, want in (("all", ["L", "B"]), ("leak", ["L"]), ("bump", ["B"])):
                 self.assertEqual(gate.run("b", "h", cwd=self.repo, check=check)[0], want)
-                self.assertEqual(gate.run("b", "h", skip_bump=True, cwd=self.repo, check=check)[0],
-                                 [x for x in want if x != "B"])
+                # `skip_bump` is accepted and is a no-op since #906: no PR bumps, so the version rule holds for all
+                self.assertEqual(gate.run("b", "h", skip_bump=True, cwd=self.repo, check=check)[0], want)
 
     def test_main_goes_through_run(self):
         with mock.patch.object(gate, "run", return_value=([], {})) as run, redirect_stdout(io.StringIO()):

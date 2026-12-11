@@ -276,7 +276,7 @@ usage: review_gate.py [-h] [--base BASE] [--head HEAD] [--skip-bump] [--json]
                       [--repo REPO] [--tree]
                       [{all,leak,bump}]
 
-tier-0 review gate: leak shapes on added lines, version/updated bumps
+tier-0 review gate: leak shapes on added lines, the unit version rule
 
 positional arguments:
   {all,leak,bump}
@@ -285,7 +285,7 @@ options:
   -h, --help       show this help message and exit
   --base BASE      the base ref (default origin/main)
   --head HEAD
-  --skip-bump      wording-only PR: no version/updated check
+  --skip-bump      accepted, a no-op since #906 (ci.yml still passes it)
   --json           print the findings as a JSON list
   --repo REPO      the repository (default: the working directory's git top
                    level)
