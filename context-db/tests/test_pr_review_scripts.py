@@ -743,6 +743,42 @@ class BodyRule(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
+class BodyMode(unittest.TestCase):
+    """#969: `submit-review.sh body` runs the post's body rules offline (no gh, no config, no write)."""
+
+    def run_body(self, body, event, comments=()):
+        tmp = Path(tempfile.mkdtemp(prefix="kit-body-mode.")).resolve()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        req = tmp / "r.json"
+        req.write_text(json.dumps({"body": body, "comments": list(comments)}))
+        env = {"PATH": os.environ["PATH"], "HOME": str(tmp), "TMPDIR": str(tmp)}  # no CONTEXT_ROOT, no gh stub: it must need none
+        r = subprocess.run(["bash", str(SUBMIT), "body", "--request", str(req), "--event", event],
+                           env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(sorted(p.name for p in tmp.iterdir()), ["r.json"], "the mode writes nothing")
+        return r
+
+    def test_each_wording_rule_exits_2_with_its_line(self):
+        inline = [{"path": "a.py", "line": 2, "body": "c"}]
+        for body, event, comments, cause in (("auto-approved by a bot", "APPROVE", (), "attribution wording"),
+                                             ("a\nb\nc\nd", "APPROVE", (), "a body over 3 lines"),
+                                             ("Checked and fine", "COMMENT", (), "Checked and fine"),
+                                             ("Not checked: the pipeline", "COMMENT", (), "Not checked"),
+                                             ("x" * 301, "COMMENT", inline, "beside 1 inline comment")):
+            with self.subTest(cause=cause):
+                r = self.run_body(body, event, comments)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn(cause, r.stderr)
+
+    def test_a_clean_body_and_a_comment_with_approve_only_wording_pass(self):
+        self.assertEqual(self.run_body("Checked: a.py.", "APPROVE").returncode, 0)
+        self.assertEqual(self.run_body("auto-approved by a bot", "COMMENT").returncode, 0)
+
+    def test_a_bad_call_is_a_usage_error(self):
+        r = subprocess.run(["bash", str(SUBMIT), "body", "--request"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 2)
+
+
 class SubmittedDigestGuard(unittest.TestCase):
     """A digest dir left by an earlier submit refuses the same submit again, whether or not that earlier
     submit left a `claimed` file in it — nothing is posted a second time."""
