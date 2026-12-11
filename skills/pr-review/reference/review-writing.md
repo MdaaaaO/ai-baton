@@ -16,7 +16,7 @@ The body repeats nothing the inline comments and GitHub already show. The rule, 
 5. **Fast follows** only with a ticket link or a `suggestion:` inline; else keep them in `ff.json`.
 6. **Never post "Checked and fine"** (or a verdict paragraph, an overview, numbered findings of anchored items). The trail of what was verified stays in the ledger and the KB. Every `submit-review.sh` path (preview and submit, any flag) refuses a body that says it.
 7. **Inline comments**: soft cap of about 350 characters.
-8. **No repeats of a bot.** Do not post a point that the configured review bot (`github.review_bot`) or another bot already raised on the same head.
+8. **No repeats of a bot.** Do not post a point that the repo's review bot (`kit_profile.py review-bot <o/r>`) or another bot already raised on the same head.
 9. **NIT floor.** Post a NIT only when it is cheap to fix and misleading as it stands (a wrong message, a stale doc line). Drop style and intended-behavior NITs.
 10. **NIT under thread resolution** (interactive APPROVE only). When the base ruleset has `required_review_thread_resolution: true` (read in `walk.md` § 6 with `gh api --paginate "repos/<o>/<r>/rules/branches/<base>?per_page=100"`, the call the approve_on_clean gate makes), put the NIT in the body, not inline: an inline comment opens a thread, and that thread blocks the merge the APPROVE gives. The unattended path never does this: its clean gate refuses any finding and any inline comment.
 

@@ -335,20 +335,29 @@ CACHE_FILE=$ROOT/enrich-cache.json; : > "$OUT/enrich.jsonl"
 CACHE_RULES=r1
 CACHE_REFUSALS='^(state [a-z]+|draft|own PR|not in the user'"'"'s review scope \(requested: [^)]*\)|files [0-9]+ > max_files)$'
 CACHE_MAX_BYTES=33554432   # a larger file is not read: full enrichment
-# the review bot is per repository: resolved once per repo of the union, never once per pull request. A repo whose
-# resolver exits non-zero is a FAIL line (and a fingerprint of its own, so no cached result outlives it), never no-bot mode.
-REVIEW_BOT_FP=""
-if [ -n "${PR_WATCH_BOT_LOGIN:-}" ]; then REVIEW_BOT_FP="env=$PR_WATCH_BOT_LOGIN"
-else
-  while IFS= read -r _rb_repo; do
-    [ -n "$_rb_repo" ] || continue
-    if _rb=$(python3 "$KIT/context-db/bin/kit_profile.py" review-bot "$_rb_repo" 2>"$OUT/review-bot.err"); then REVIEW_BOT_FP="$REVIEW_BOT_FP;$_rb_repo=$_rb"
-    else
-      FAILS=$((FAILS+1)); REVIEW_BOT_FP="$REVIEW_BOT_FP;$_rb_repo=ERROR"
-      echo "FAIL review-bot $_rb_repo: $(head -c 160 "$OUT/review-bot.err" | tr '\n' ' ')" >> "$ERR"
-    fi
-  done < <(jq -r '.key | sub("#[0-9]+$"; "") | ascii_downcase' "$OUT/union.jsonl" | sort -u)
+# the review bot is per repository (`kit_profile.py review-bot`): its inputs, `github.review_bots` and `github.review_bot` as
+# stored, are the fingerprint — one read, independent of which repositories are in this union. A read that fails is its own value.
+REVIEW_BOT_FP=${PR_WATCH_BOT_LOGIN:+env=$PR_WATCH_BOT_LOGIN}
+if [ -z "$REVIEW_BOT_FP" ]; then
+  REVIEW_BOT_FP="map=$(python3 "$KIT/context-db/bin/kit_profile.py" get github.review_bots 2>/dev/null | cksum)|key=$(python3 "$KIT/context-db/bin/kit_profile.py" get github.review_bot 2>/dev/null | cksum)"
 fi
+mkdir -p "$OUT/bots"
+# repo_bot <repo> — sets BOT_STATE (on | off | err) and BOT_LOGIN for one repo, resolved ONCE per repo per sweep (a file per repo,
+# no per-row process). `PR_WATCH_BOT_LOGIN`, when set, is the override for every repo. A resolver that exits non-zero is `err`
+# and one FAIL line: never `off` (the bot-off state of a repo whose entry is empty).
+repo_bot() {
+  local f b
+  f="$OUT/bots/$(tr '[:upper:]/' '[:lower:]_' <<<"$1")"
+  if [ ! -f "$f" ]; then
+    if [ -n "${PR_WATCH_BOT_LOGIN:-}" ]; then printf 'on %s\n' "$PR_WATCH_BOT_LOGIN" > "$f"
+    elif b=$(python3 "$KIT/context-db/bin/kit_profile.py" review-bot "$1" 2>"$OUT/review-bot.err"); then
+      if [ -n "$b" ]; then printf 'on %s\n' "$b" > "$f"; else printf 'off\n' > "$f"; fi
+    else
+      FAILS=$((FAILS+1)); echo "FAIL review-bot $1: $(head -c 160 "$OUT/review-bot.err" | tr '\n' ' ')" >> "$ERR"; printf 'err\n' > "$f"
+    fi
+  fi
+  BOT_STATE=$(cut -d' ' -f1 "$f"); BOT_LOGIN=$(cut -s -d' ' -f2- "$f")
+}
 CACHE_FP=$(printf '%s' "v3|$CACHE_RULES|$CACHE_REFUSALS|$ME|$OWNER|$BOTS|$REVIEW_BOT_FP|$(jq -c '.owner_teams // []' <<<"$FACTS")|$AUTO_MODE|$AUTO_BOTS|$AUTO_MAXF|$AUTO_MAXL|$(jq -c '.auto_approve // {}' "$CFG")|$(cksum < "$TRIVIAL")|$(cksum < "$KIT/skills/pr-watch/bot-verdict.sh" 2>/dev/null)|$(cksum < "$0")" | cksum | cut -d' ' -f1)
 cache_size=$(wc -c < "$CACHE_FILE" 2>/dev/null || echo 0); cache_size=${cache_size//[^0-9]/}
 if [ "$NO_CACHE" = 0 ] && [ "${cache_size:-0}" -le "$CACHE_MAX_BYTES" ] \
@@ -560,16 +569,22 @@ while IFS= read -r row; do
   # bot verdict: one helper, shared with fetch-context/pr-watch/pr-merge/trivial-check — pass the
   # reviews we already fetched for this candidate, so this costs no extra gh call.
   bot=""
-  rf=$(mktemp); printf '%s' "$reviews" > "$rf"
-  bot_err=$(mktemp)
-  bot_out=$(bash "$KIT/skills/pr-watch/bot-verdict.sh" "$repo" "$num" "$head" "$rf" 2>"$bot_err"); bot_rc=$?
-  rm -f "$rf"
-  case $bot_rc in
-    0) bot=$bot_out ;;
-    2) bot="" ;;                                                     # no bot configured on this machine
-    *) FAILS=$((FAILS+1)); echo "FAIL bot-verdict $key: $(head -c 160 "$bot_err" | tr '\n' ' ')" >> "$ERR" ;;
+  repo_bot "$repo"
+  case $BOT_STATE in
+    off) ;;                                                          # no bot configured for this repo: no verdict to expect
+    err) bot="error"; degraded=$((degraded+1)); deg=$(jq -c '. + ["bot"] | unique' <<<"$deg") ;;   # the FAIL line is written; the row still renders
+    *)
+      rf=$(mktemp); printf '%s' "$reviews" > "$rf"
+      bot_err=$(mktemp)
+      bot_out=$(PR_WATCH_BOT_LOGIN=$BOT_LOGIN bash "$KIT/skills/pr-watch/bot-verdict.sh" "$repo" "$num" "$head" "$rf" 2>"$bot_err"); bot_rc=$?
+      rm -f "$rf"
+      case $bot_rc in
+        0) bot=$bot_out ;;
+        2) bot="" ;;
+        *) FAILS=$((FAILS+1)); echo "FAIL bot-verdict $key: $(head -c 160 "$bot_err" | tr '\n' ' ')" >> "$ERR" ;;
+      esac
+      rm -f "$bot_err" ;;
   esac
-  rm -f "$bot_err"
   # a done row costs no enrich slot (it was dropped before it was kept) and never rides an auto path
   if [ "$kind" = "done" ]; then auto='null'; else n=$((n+1)); fi
   hlen=$(jq -r 'length' <<<"$humans")

@@ -40,7 +40,7 @@ bot: <assessment> · humans: <…> · checks: <…> · traps checked: <n> (<hits
 …
 RECOMMEND: COMMENT | REQUEST_CHANGES | APPROVE-if-user-agrees[ · draft]   ← the main session appends ` · draft` to the runner's RECOMMEND line when the user kept a draft flagged at 0b
 ```
-The `bot:` field is the `github.review_bot` verdict (omit it when that key is empty). An environment gate whose
+The `bot:` field is the verdict of the repo's review bot (`kit_profile.py review-bot <o/r>`; omit it when that prints an empty line). An environment gate whose
 `systems.<x>` flag is false gets its one `<System> enrichment: n/a in this environment` line — never an improvised
 substitute. Order: STOP → WARN → NIT, file order within a severity. PR and tracker keys as clickable links
 (`tracker.url_template`); numbers in the table, not prose. On first display print the block the runner returned,

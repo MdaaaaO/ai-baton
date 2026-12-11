@@ -229,7 +229,7 @@ Usage from shell:       python3 kit_profile.py                # environment name
                                                                #   {login, owner, bots, owner_teams, review_bot}: the login
                                                                #   from identity, the rest from github.* in the store; exit 1
                                                                #   + one stderr line per --need fact that is empty; --repo: review_bot
-                                                               #   is that repo's (as review-bot), exit 2 where review-bot would fail
+                                                               #   is that repo's (as review-bot): its exit 1 / 2 cases exit the same, no JSON
                         python3 kit_profile.py review-bot <owner/repo>  # the review bot's login for that repo: its entry in
                                                                #   github.review_bots (a login, or "" = off there), else github.review_bot;
                                                                #   prints it (empty line = no bot); exit 1 when neither key is in

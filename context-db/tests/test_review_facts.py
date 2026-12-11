@@ -83,6 +83,31 @@ class ReviewFactsCLI(unittest.TestCase):
         self.assertIn("review-facts:", p.stderr)
         self.assertIn("acme/odd", p.stderr)
 
+    def test_a_blank_entry_is_a_bad_entry_not_off(self):
+        self.env["WORKSPACE_GITHUB_LOGIN"] = LOGIN
+        self.config_set("github.review_bots", '{"acme/x": "  "}')
+        p = self.facts("--repo", "acme/x")
+        self.assertEqual(p.returncode, 2, p.stdout)
+        self.assertIn("blank", p.stderr)
+        self.assertEqual(self.run_("kit_profile.py", "review-bot", "acme/x").returncode, 2)
+
+    def test_every_per_repo_login_is_in_the_bot_list_with_or_without_a_repo(self):
+        # #963: a bot's review is never a human's; a login only in github.review_bots is a bot everywhere
+        self.env["WORKSPACE_GITHUB_LOGIN"] = LOGIN
+        self.config_set("github.bots", '["dependabot[bot]"]')
+        self.config_set("github.review_bots", '{"acme/quiet": "", "acme/loud": "loud-bot", "acme/two": "two-bot"}')
+        for args in ((), ("--repo", "acme/quiet")):
+            bots = json.loads(self.facts(*args).stdout)["bots"]
+            self.assertEqual(bots, ["dependabot[bot]", "loud-bot", "two-bot"], args)
+
+    def test_no_value_anywhere_exits_like_review_bot(self):
+        from unittest import mock
+        with mock.patch.object(kit_profile, "get", return_value=None):
+            with self.assertRaises(kit_profile.ReviewBotAbsent):
+                kit_profile.review_facts(repo="acme/x")
+            self.assertEqual(kit_profile.main(["kit_profile.py", "review-facts", "--repo", "acme/x"]), 1)
+            self.assertEqual(kit_profile.main(["kit_profile.py", "review-bot", "acme/x"]), 1)
+
     def test_the_plugin_option_wins_over_the_variable(self):
         self.env.update(WORKSPACE_GITHUB_LOGIN="stale", CLAUDE_PLUGIN_OPTION_GITHUB_LOGIN=LOGIN)
         self.assertEqual(json.loads(self.facts().stdout)["login"], LOGIN)

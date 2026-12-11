@@ -63,7 +63,7 @@ Usage from shell:       python3 kit_profile.py                # environment name
                                                                #   {login, owner, bots, owner_teams, review_bot}: the login
                                                                #   from identity, the rest from github.* in the store; exit 1
                                                                #   + one stderr line per --need fact that is empty; --repo: review_bot
-                                                               #   is that repo's (as review-bot), exit 2 where review-bot would fail
+                                                               #   is that repo's (as review-bot): its exit 1 / 2 cases exit the same, no JSON
                         python3 kit_profile.py review-bot <owner/repo>  # the review bot's login for that repo: its entry in
                                                                #   github.review_bots (a login, or "" = off there), else github.review_bot;
                                                                #   prints it (empty line = no bot); exit 1 when neither key is in
@@ -497,11 +497,16 @@ REVIEW_FACT_SOURCES: dict[str, str] = {
 }
 
 
+class ReviewBotAbsent(ValueError):
+    """Neither `github.review_bots[<repo>]` nor `github.review_bot` is in the store (the `review-bot` exit 1 case)."""
+
+
 def review_facts(environ: dict | None = None, repo: str | None = None) -> dict:
     """`{login, owner, bots, owner_teams, review_bot}` for the pr-review scripts. `bots` is `github.bots` plus the
     review bot (a bot's review is never a human's), de-duplicated in order; an unset key is `""` / `[]`. With `repo`
-    (`owner/name`) `review_bot` is that repo's (`review_bot_for`: `""` = off there); a bad entry, or no value anywhere,
-    raises ValueError — never an empty bot."""
+    (`owner/name`) `review_bot` is that repo's (`review_bot_for`: `""` = off there); a bad entry raises ValueError and no value anywhere
+    raises ReviewBotAbsent — never an empty bot. `bots` also holds every login of `github.review_bots`: a bot's review is
+    never a human's, in whichever repo it posts."""
     def strs(v: object) -> list[str]:
         return [str(x).strip() for x in v if str(x).strip()] if isinstance(v, list) else []
     if repo is None:
@@ -509,10 +514,12 @@ def review_facts(environ: dict | None = None, repo: str | None = None) -> dict:
     else:
         found = review_bot_for(repo)
         if found is None:
-            raise ValueError("neither github.review_bots nor github.review_bot is in the env store")
+            raise ReviewBotAbsent("neither github.review_bots nor github.review_bot is in the env store")
         bot = found
+    per_repo = get("github.review_bots")
+    every = [v.strip() for v in per_repo.values() if isinstance(v, str) and v.strip()] if isinstance(per_repo, dict) else []
     bots: list[str] = []
-    for b in strs(get("github.bots")) + ([bot] if bot else []):
+    for b in strs(get("github.bots")) + ([bot] if bot else []) + every:
         if b not in bots:
             bots.append(b)
     return {"login": identity("WORKSPACE_GITHUB_LOGIN", environ), "owner": str(get("github.org") or "").strip(),
@@ -535,6 +542,8 @@ def review_bot_for(repo: str) -> str | None:
             if str(k).strip().lower() == want:
                 if not isinstance(v, str):
                     raise ValueError(f"github.review_bots[{k}] must be a login string or \"\" (off), not {type(v).__name__}")
+                if v and not v.strip():
+                    raise ValueError(f"github.review_bots[{k}] is blank: use \"\" for off, or the login")
                 return v.strip()
     elif entries is not None:
         raise ValueError(f"github.review_bots must be an object of <owner/repo> → login, not {type(entries).__name__}")
@@ -1768,6 +1777,9 @@ def main(argv: list[str]) -> int:
             return 2
         try:
             facts = review_facts(repo=repo)
+        except ReviewBotAbsent as e:   # the same case `review-bot` answers with exit 1
+            print(f"kit_profile: review-facts: {e}", file=sys.stderr)
+            return 1
         except ValueError as e:
             print(f"kit_profile: review-facts: {e}", file=sys.stderr)
             return 2

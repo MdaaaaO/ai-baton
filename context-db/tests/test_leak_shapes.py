@@ -95,13 +95,25 @@ class ConfiguredValues(unittest.TestCase):
         return base
 
     def test_a_login_only_in_review_bots_is_scanned_for(self):
-        # #963: a per-repo review bot is an environment value as much as the machine-wide one; "" (off) and a non-login are skipped
+        # a per-repo review bot is an environment value as much as the machine-wide one; its owner/repo key too
         login = "review" + "-bot-" + "one"
+        key = "acme" + "corp/gadget" + "-svc"
         cfg = self.cfg()
-        cfg["github"]["review_bots"] = {"acme" + "corp/widgets": login, "acme" + "corp/other": "", "acme" + "corp/odd": 7}
+        cfg["github"]["review_bots"] = {key: login, "acme" + "corp/other": ""}
         pats, errors = leak_shapes.configured_values(cfg, {})
         self.assertEqual(errors, [])
-        self.assertIn(login, {h for _n, _w, h in leak_shapes.scan("posted by " + login + " today", pats)})
+        matched = {h for _n, _w, h in leak_shapes.scan("posted by " + login + " on " + key + " today", pats)}
+        self.assertIn(login, matched)
+        self.assertIn(key, matched)
+
+    def test_an_empty_review_bots_entry_is_no_pattern_and_a_non_string_one_is_a_loader_error(self):
+        cfg = self.cfg()
+        cfg["github"]["review_bots"] = {"acme" + "corp/other": "", "acme" + "corp/odd": 7}
+        pats, errors = leak_shapes.configured_values(cfg, {})
+        self.assertEqual(len([e for e in errors if "review_bots[" in e]), 1, errors)
+        self.assertEqual(leak_shapes.scan("an ordinary sentence with nothing configured", pats), [])
+        cfg["github"]["review_bots"] = ["x"]
+        self.assertTrue(any("review_bots is not an object" in e for e in leak_shapes.configured_values(cfg, {})[1]))
 
     def test_full_slug_and_bare_repo_name_are_both_patterns(self):
         pats, errors = leak_shapes.configured_values(self.cfg(), {})

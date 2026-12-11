@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -216,11 +217,16 @@ class ReviewBotIsPerRepository(unittest.TestCase):
         self.env_dir.joinpath("config.json").write_text(json.dumps(
             {"github": {"org": OWNER, "bots": [], "review_bot": "", "review_bots": bots, "sandbox_token_prefix": ""}}))
 
-    def scan(self, repos) -> subprocess.CompletedProcess:
+    bin_path = None
+
+    def scan(self, repos, extra_pr=None) -> subprocess.CompletedProcess:
         env = {k: v for k, v in os.environ.items() if k not in ("CONTEXT_ROOT", "PR_REVIEW_HOME", "PR_SCAN_OUT", "PR_WATCH_BOT_LOGIN")}
-        env.update(PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", CONTEXT_ROOT=str(self.tmp / "ws" / ".context"),
+        env.update(PATH=self.bin_path or f"{self.bin}{os.pathsep}{os.environ['PATH']}", CONTEXT_ROOT=str(self.tmp / "ws" / ".context"),
                    PR_SCAN_OUT=str(self.out), WORKSPACE_GITHUB_LOGIN=ME)
         direct = []
+        if extra_pr:
+            direct.append({**direct_entry(extra_pr[1]), "repository": {"nameWithOwner": extra_pr[0]}})
+            env[f"STUB_PR_{extra_pr[1]}_JSON"] = json.dumps(pr_json(extra_pr[1]))
         for repo in repos:
             n = self.NUMS[repo]
             direct.append({**direct_entry(n), "repository": {"nameWithOwner": repo}})
@@ -243,6 +249,26 @@ class ReviewBotIsPerRepository(unittest.TestCase):
         self.assertEqual(self.scan([self.QUIET, self.LOUD]).returncode, 0)
         self.assertNotEqual(self.fp(), first)               # the machine-wide key is "" in both: only the per-repo login moved
 
+    def test_the_fingerprint_does_not_follow_which_repositories_are_in_the_union(self):
+        self.store({self.QUIET: "", self.LOUD: "loud-bot"})
+        self.assertEqual(self.scan([self.QUIET]).returncode, 0)
+        one = self.fp()
+        self.assertEqual(self.scan([self.QUIET, self.LOUD]).returncode, 0)   # a second repository enters the sweep
+        self.assertEqual(self.fp(), one)
+
+    def test_one_resolve_per_repository_not_per_pull_request(self):
+        self.store({self.LOUD: "loud-bot"})
+        shim = self.tmp / "py"; shim.mkdir()
+        log = self.tmp / "resolver.log"
+        real = sys.executable
+        (shim / "python3").write_text(f'#!/bin/sh\ncase "$*" in *review-bot*) echo "$*" >> "{log}";; esac\nexec "{real}" "$@"\n')
+        (shim / "python3").chmod(0o755)
+        env_path = f"{shim}{os.pathsep}{self.bin}{os.pathsep}{os.environ['PATH']}"
+        self.bin_path = env_path
+        r = self.scan([self.LOUD], extra_pr=(self.LOUD, 405))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(log.read_text().splitlines()), 1, log.read_text())   # two pulls of one repo, one resolve
+
     def test_a_resolver_that_fails_is_a_fail_line_never_no_bot_mode(self):
         self.store({self.LOUD: "loud-bot", self.ODD: 5})
         r = self.scan([self.LOUD, self.ODD])
@@ -250,6 +276,11 @@ class ReviewBotIsPerRepository(unittest.TestCase):
         errors = (self.out / "latest" / "errors.txt").read_text()
         self.assertRegex(errors, rf"FAIL review-bot {self.ODD}: .*github\.review_bots\[{self.ODD}\]")
         self.assertNotIn(f"FAIL review-bot {self.LOUD}", errors)
+        rows = {x["repo"]: x for x in json.loads((self.out / "latest" / "queue.json").read_text())}
+        self.assertEqual(sorted(rows), [self.LOUD, self.ODD])                # the other repository's row still renders
+        self.assertEqual(rows[self.ODD]["bot"], "error")                     # never the empty value of a bot-off repo
+        self.assertIn("bot", rows[self.ODD]["degraded"])
+        self.assertEqual(rows[self.LOUD]["bot"], "none")
 
 
 if __name__ == "__main__":

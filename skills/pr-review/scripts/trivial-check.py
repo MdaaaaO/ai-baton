@@ -33,8 +33,8 @@ Never posts anything. A PR is eligible only if EVERY gate passes:
     paginated); the combined status must not be failure either way
   - docs class excludes `docs_exclude_globs` (dbt model docs, packages/constraints txt are not "docs")
   - repos in require_bot_review: a review by the repo's review bot (`kit_profile.py review-bot <repo>`, override
-    `PR_WATCH_BOT_LOGIN`) on head with a green Assessment; a repo where the bot is off needs none. A resolver that
-    fails is an error line (exit 3), never "no bot"
+    `PR_WATCH_BOT_LOGIN`) on head with a green Assessment; a listed repo whose bot is off is
+    not eligible (the reason says so). A resolver that fails is an error line (exit 3), never "no bot"
 """
 import json, os, re, subprocess, sys, fnmatch, tempfile
 
@@ -63,8 +63,10 @@ def review_bot_of(repo):
         return os.environ["PR_WATCH_BOT_LOGIN"]
     try:
         return kit_profile.review_facts(repo=repo)["review_bot"]
-    except (ValueError, SystemExit) as e:
-        setup_error(f"review bot of {repo} unresolved: {e if isinstance(e, ValueError) else e.code}")
+    except SystemExit as e:
+        setup_error(f"review bot of {repo} unresolved: {e.code}")
+    except Exception as e:   # ValueError (bad entry), ReviewBotAbsent, an unreadable store: an error, never no bot
+        setup_error(f"review bot of {repo} unresolved: {e}")
 
 def load_config():
     """config.json under ROOT (tuning only: the `auto_approve` block), or setup_error."""
@@ -363,8 +365,13 @@ def main():
         cursor = rt["pageInfo"]["endCursor"]
     res["threads_open"] = open_t
     if open_t: res["reasons"].append(f"{open_t} unresolved review thread(s)")
-    review_bot = review_bot_of(repo) if repo in AA.get("require_bot_review", []) else ""
-    if review_bot:   # a repo whose bot is off needs no verdict
+    required = repo.lower() in [str(x).strip().lower() for x in AA.get("require_bot_review", [])]   # the resolver ignores case too
+    review_bot = review_bot_of(repo) if required else ""
+    if required and not review_bot:
+        # no bot configured — require_bot_review still needs one, so this repo is not eligible (never an approve without a verdict)
+        res["bot"] = "off"
+        res["reasons"].append(f"{repo} is in require_bot_review and its review bot is off")
+    if review_bot:
         # bot verdict: one helper, shared with fetch-context/pr-scan/pr-watch/pr-merge — pass the
         # reviews we already fetched above, so this costs no extra gh call.
         bot_script = os.path.join(_KIT, "skills", "pr-watch", "bot-verdict.sh")
