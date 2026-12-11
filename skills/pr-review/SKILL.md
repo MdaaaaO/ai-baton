@@ -61,7 +61,7 @@ body draft, kept in `walk.json`. Template, options, the schema and rules: `refer
 **Abort**) → `post.sh $CTX --interactive --confirm <digest>` (submits, then step 8). The refusals and exit codes are the
 `scripts/submit-review.sh` header, the one list (a closed PR, a moved head, a digest mismatch, a path outside the diff, an
 anchor outside its file's patch, a request the preview cannot show in full, a lint-exempt path not in GitHub's file list, a
-repeat submit, among others; `post.sh`'s own codes 12-15 are its header); its `pr-review:v1` marker sets the next run's mode.
+repeat submit, among others; `post.sh`'s own codes 12-16 are its header); its `pr-review:v1` marker sets the next run's mode.
 Details: `reference/walk.md` § 6.
 
 ## 7. Thread replies (follow_up / replies_only) *(main session)*
