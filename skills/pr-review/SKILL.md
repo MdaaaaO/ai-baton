@@ -2,8 +2,8 @@
 name: pr-review
 description: "Reviews another's PR as the user: snapshot, trap KB, Opus pass, walks findings, posts one review, replies in threads, writes notes back to the KB and self-assessment; a trivial PR auto-approves via Sonnet. Use when reviewing a PR pr-scan surfaces or the user names; the user's own only on their explicit ask."
 metadata:
-  version: "80"
-  updated: "2026-12-06"
+  version: "81"
+  updated: "2026-12-10"
   reviewed: "2026-11-04"
   facts: "systems.jira,systems.datalake,systems.slack,tracker.mcp_tools.search,datalake.mcp_tools.probe"
 argument-hint: "<owner/repo> <pr> [--deep] [--post] [--dive-all] [--local] [--self]"
@@ -61,7 +61,7 @@ body draft, kept in `walk.json`. Template, options, the schema and rules: `refer
 **Abort**) → `post.sh $CTX --interactive --confirm <digest>` (submits, then step 8). The refusals and exit codes are the
 `scripts/submit-review.sh` header, the one list (a closed PR, a moved head, a digest mismatch, a path outside the diff, an
 anchor outside its file's patch, a request the preview cannot show in full, a lint-exempt path not in GitHub's file list, a
-repeat submit, among others; `post.sh`'s own codes 12-15 are its header); its `pr-review:v1` marker sets the next run's mode.
+repeat submit, among others; `post.sh`'s own codes 12-16 are its header); its `pr-review:v1` marker sets the next run's mode.
 Details: `reference/walk.md` § 6.
 
 ## 7. Thread replies (follow_up / replies_only) *(main session)*

@@ -137,7 +137,7 @@ class HeaderTable(unittest.TestCase):
         self.check(REPLY, [0, 1, 2, 3, 4, 5, 9, 10])
 
     def test_post_header_matches_its_exits(self):
-        self.check(SCRIPTS / "post.sh", [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])
+        self.check(SCRIPTS / "post.sh", [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
 
     def test_the_parsers_see_a_drifted_header(self):
         # the comparison is not vacuous: a code dropped from the header, or an `exit $rc`, shows up
