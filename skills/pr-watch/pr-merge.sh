@@ -16,6 +16,8 @@
 # Exit 0 = the squash-merge call succeeded AND the PR's merged_at came back set (confirmed merged).
 # Exit 1 = a gate failed, the merge call itself failed, or merged_at was still unset after a call that reported
 #   success (verify by hand — never read exit 0 elsewhere as "merged", only this script's own exit 0).
+# UNSTABLE + APPROVED: the required checks are read (`gh pr checks --required`); all green merges, naming the other
+#   items that are not green; a failed required check exits 1; a pending one, a failed read or no required checks keep polling (never a merge).
 # Exit 3 = gave up: CLEAN + APPROVED never held within the deadline (a bot verdict wait or the final poll loop).
 set -u
 R=$1; PR=$2; PIN=${3:-}; PINNED=0; [ $# -ge 3 ] && PINNED=1   # a present but empty third argument is a pin that failed to expand
@@ -88,6 +90,31 @@ review_gate_on_head(){
 }
 update_branch(){ gh api -X PUT "repos/$R/pulls/$PR/update-branch" -f expected_head_sha="$1" 2>"$ERRF" >/dev/null; }
 
+# UNSTABLE means a check or status is not green; only the REQUIRED ones gate the merge. `gh pr checks` exits non-zero
+# while any listed check is pending or failed, so the JSON on stdout decides (not the exit status). Returns 0 = required
+# all green (merge), 1 = a required check still pending, 2 = a required check failed (needs a human), 3 = the read
+# failed or `gh` has no `--json` here, 4 = no required checks are configured. For 1, 3 and 4 the caller polls on as
+# before (waits for CLEAN, exit 3 at the deadline) and never merges on UNSTABLE; each note prints once per change.
+UG_LAST=''   # script state, set here so nothing inherited from the caller's environment can mute the first line
+ug_say(){ [ "$1" = "$UG_LAST" ] || { echo "$1"; UG_LAST=$1; }; }
+unstable_gate(){
+  local req all bad other
+  req=$(gh pr checks "$PR" --repo "$R" --required --json name,bucket 2>"$ERRF")
+  all=$(gh pr checks "$PR" --repo "$R" --json name,bucket 2>>"$ERRF")
+  if grep -q "no required checks" "$ERRF" 2>/dev/null || jq -e 'type=="array" and length==0' <<<"$req" >/dev/null 2>&1; then
+    ug_say "UNSTABLE on $H: no required checks are configured: waiting for CLEAN"; return 4
+  fi
+  if ! jq -e 'type=="array"' <<<"$req" >/dev/null 2>&1 || ! jq -e 'type=="array"' <<<"$all" >/dev/null 2>&1; then
+    ug_say "required-checks read failed on $H (UNSTABLE) — not merging, waiting for CLEAN: $(head -1 "$ERRF" 2>/dev/null | tr -d '\r')"; return 3
+  fi
+  bad=$(jq -r '[.[] | select(.bucket=="fail" or .bucket=="cancel") | .name] | join(", ")' <<<"$req")
+  [ -z "$bad" ] || { echo "UNSTABLE: required check failed on $H: $bad — not merging, needs a human"; return 2; }
+  bad=$(jq -r '[.[] | select(.bucket!="pass" and .bucket!="skipping") | .name] | join(", ")' <<<"$req")
+  [ -z "$bad" ] || { ug_say "UNSTABLE: required check not green yet on $H: $bad"; return 1; }
+  other=$(jq -nr --argjson a "$all" --argjson r "$req" '($r | map(.name)) as $n | [$a[] | select((.name | IN($n[])) | not) | select(.bucket!="pass" and .bucket!="skipping") | "\(.name) (\(.bucket))"] | join(", ")')
+  echo "UNSTABLE with every required check green on $H — merging; not green, not required: ${other:-none}"; return 0
+}
+
 wait_verdict(){
   local h=$1 v rc
   for _ in $(seq 1 40); do
@@ -156,6 +183,10 @@ EOF_RESP
   if [ -z "$rd" ]; then  # no required review: the gate is still a review — each reviewer's latest, approved on this head
     rd=$(review_gate_on_head) && [ -n "$rd" ] || { err_line; exit 1; }
   fi
+  if [ "$st $rd" = "UNSTABLE APPROVED" ]; then
+    unstable_gate; ug=$?
+    case $ug in 0) st=CLEAN;; 2) exit 1;; *) sleep 60; continue;; esac
+  fi
   case "$st $rd" in
     "CLEAN APPROVED")
       # `gh pr merge`'s own exit status, not the exit status of the `tail` that used to trail it in a pipe —
@@ -168,7 +199,7 @@ EOF_RESP
       else err_line; echo "gh pr merge reported success but merged_at is still unset on $H — verify by hand"; exit 1
       fi
       ;;
-    "BLOCKED APPROVED"|"UNSTABLE APPROVED"|"UNKNOWN APPROVED") sleep 60;;   # required checks still running
+    "BLOCKED APPROVED"|"UNKNOWN APPROVED") sleep 60;;   # required checks still running (UNSTABLE is read above)
     "BEHIND APPROVED") echo "BEHIND again (main moved) — rerun"; exit 1;;
     *) echo "state '$st' decision '$rd' — needs a human (approval missing or checks red; NONE = no required review and no approval on this head)"; exit 1;;
   esac
