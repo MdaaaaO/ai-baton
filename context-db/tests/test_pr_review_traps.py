@@ -445,6 +445,26 @@ class LastHitMarks(P.PostBase):
         (self.ctx / "traps.json").write_text(json.dumps([{"trap": self.FORGED, "result": "hit"}]))
         self.check_one_entry(self.post(), "KB not readable")
 
+    SHAPES = [{"trap": "abc", "result": "hit"}, {"trap": "y" * 40, "result": "hit"}, {"trap": "z" * 45, "result": "hit"},
+              {"trap": '  a"b  ', "result": "hit"}, {"result": "hit"}]
+    SHAPED = ["abc", "y" * 40, "z" * 39 + "\u2026", "a'b", "?"]
+
+    def entries(self, r):
+        return re.findall(r'"([^"]*)" \([a-zA-Z ]+\)', self.one_line(r).split("not marked: ", 1)[1])
+
+    def test_dw1_an_entry_reads_the_same_on_the_matched_path(self):
+        (self.ctx / "traps.json").write_text(json.dumps(self.SHAPES))
+        self.assertEqual(self.entries(self.post()), self.SHAPED)
+
+    def test_dw1_an_entry_reads_the_same_on_the_unreadable_kb_path(self):
+        kbf = self.root / "pr-reviews" / "widgets.md"
+        kbf.chmod(0)
+        self.addCleanup(kbf.chmod, 0o644)
+        if os.access(kbf, os.R_OK):
+            self.skipTest("the file stays readable (root)")
+        (self.ctx / "traps.json").write_text(json.dumps(self.SHAPES))
+        self.assertEqual(self.entries(self.post()), self.SHAPED)
+
     def test_a_shadow_run_writes_no_mark_and_a_live_run_does(self):
         kbf = self.root / "pr-reviews" / "widgets.md"
         before = kbf.read_text()
