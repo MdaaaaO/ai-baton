@@ -14,10 +14,9 @@ disallowedTools: Edit, Write, NotebookEdit, Agent, Artifact, ArtifactComments, A
 color: cyan
 ---
 
-No `tools:` allow-list in the kit's file: MCP tool ids carry the connector's name on one install, so a fixed list breaks on
-every other. A plugin install's setup renders a workspace-level copy whose `tools:` line is the built-in tools this file
-needs plus the MCP ids the env store names (`kit_profile.py render-agents`). Without that copy, or where a needed id is
-unset, the worker inherits the session's tools, the machine's chat/tracker connectors included, minus the
+This file names no `tools:` list, since a connector's MCP ids differ from one install to the next. On a plugin install
+`kit_profile.py render-agents` writes a workspace-level copy that lists them (rule: `AGENT_TOOLS` in that script). With
+no copy, or when the store cannot name a tool a brief may need, the worker inherits the session's tools, the machine's chat/tracker connectors included, minus the
 file-writing ones, `Agent` and the families no brief needs (`disallowedTools`: a forked skill runs as this worker and spawns nothing). Use an MCP tool only to **read** (a channel, a thread, a ticket) and only where
 its `systems.<x>` flag is true; never call one that posts, sends, reacts, creates, comments or transitions. A connector
 that is absent here is not an error: skip the enrichment and say "n/a in this environment" where the brief would have

@@ -233,11 +233,13 @@ Usage from shell:       python3 kit_profile.py                # environment name
                                                                #   github.review_bots (a login, or "" = off there), else github.review_bot;
                                                                #   prints it (empty line = no bot); exit 1 when neither key is in
                                                                #   the store, 2 on a bad repo or a non-string entry
-                        python3 kit_profile.py render-agents --root <workspace>  # write <workspace>/.claude/agents/{review-runner,triage}.md:
-                                                               #   the kit's agent file with a `tools:` allow-list from the env store
-                                                               #   (AGENT_TOOLS; inherits when a needed key is unset); a file it did not
-                                                               #   write is left alone; a clone install: one line, nothing written (#809);
-                                                               #   exit 2 on a bad --root or a failed write
+                        python3 kit_profile.py render-agents --root <workspace> [--mode <install mode>]  # write <workspace>/.claude/agents/
+                                                               #   {review-runner,triage}.md: the kit's agent file with a `tools:` allow-list
+                                                               #   from the env store (AGENT_TOOLS; inherits when unsure); a file it did not
+                                                               #   write is left alone, a hand-edited rendered one kept as <name>.md.bak;
+                                                               #   --mode clone (setup.sh's recorded mode; else a probe): one line, nothing
+                                                               #   written (#809); exit 2 on bad usage or a failed write. `session-env
+                                                               #   --update` re-renders a rendered file whose kit file or env inputs changed
                         python3 kit_profile.py scratch [--stable] [sub]  # scratch dir, created: per session (0700, $XDG_RUNTIME_DIR/ai-baton-kit/ or <tmp>/ai-baton-kit-<uid>/; KIT_SCRATCH overrides; exit 2 on a symlinked/foreign root), or --stable per user (survives logout)
                         python3 kit_profile.py scratch --sweep-orphan-pr-review  # remove pr-review/ subtrees of dead owners (a gone pid-<n>; or no live recorded pid, no live registry row, and no file modified for 24 h); exit 2 on a bad scratch root
                         python3 kit_profile.py scratch --sweep-pr-review  # wind-down: remove this session's own pr-review/ scratch subtree only (next.md, session-name stay); exit 2 on a symlinked/escaping one

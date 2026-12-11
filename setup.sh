@@ -51,7 +51,8 @@
 #      network down) also falls back to printing the manual commands — setup itself never fails on it.
 #   6. Renders the review agents' workspace-level files (.claude/agents/review-runner.md, triage.md) with a `tools:`
 #      allow-list from the env store (`kit_profile.py render-agents`; #809), rewriting only a file it wrote itself. A
-#      clone install gets one line and nothing rendered: there .claude/agents/ is the kit's committed dir.
+#      clone install gets one line and nothing rendered: there .claude/agents/ is the kit's committed dir. Each session
+#      start (`kit_profile.py session-env --update`) re-renders them when the kit file or the env store changed.
 #   7. Reports skill discovery.
 #
 # Nothing here is user- or machine-specific: the root is derived from this script's location when it is a
@@ -551,9 +552,10 @@ fi
 echo
 echo "== agents =="
 # The bare `review-runner` / `triage` name resolves to a workspace-level file before the plugin's: render those with a
-# `tools:` allow-list (#809) so a spawn stops paying for every connector schema. Non-fatal: a failed render leaves the
-# agents inheriting every session tool, as before, and kit-health § 4 names it.
-if out="$(CONTEXT_ROOT="$CONTEXT" python3 "$HERE/context-db/bin/kit_profile.py" render-agents --root "$PROJECTS" 2>&1)"; then
+# `tools:` allow-list (#809) so a spawn stops paying for every connector schema. $WANT, the mode recorded above, decides
+# clone or not (a dev checkout beside a `.claude/` clone records `clone`). Non-fatal: a failed render leaves the agents
+# inheriting every session tool, as before, and kit-health § 4 names it.
+if out="$(CONTEXT_ROOT="$CONTEXT" python3 "$HERE/context-db/bin/kit_profile.py" render-agents --root "$PROJECTS" --mode "$WANT" 2>&1)"; then
   printf '%s\n' "$out" | sed 's/^/  /'
 else
   rc=$?
