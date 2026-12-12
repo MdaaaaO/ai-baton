@@ -252,9 +252,9 @@ class Files(unittest.TestCase):
         """The generator's `problems` keys, one per reader (docs/engine-cli.md): each is drawn in its own section, and an
         unreadable source gets an empty state that names the file instead of a bare 'none'."""
         sections = self.parts["sections.js"]
-        for key in ("s.problems", "c.problems", "p.problems", "pr.problems", "sq.problems", "kh.problems", "sw.problems"):
+        for key in ("s.problems", "c.problems", "p.problems", "ua.problems", "pr.problems", "sq.problems", "kh.problems", "sw.problems"):
             self.assertIn(f"problemList({key})", sections, key)
-        self.assertEqual(len(re.findall(r"problemList\(\w+\.problems\)", sections)), 10)  # sessions twice, then catalog, cost, priorities, three queues, swarm, pointers
+        self.assertEqual(len(re.findall(r"problemList\(\w+\.problems\)", sections)), 11)  # sessions twice, then catalog, cost, priorities, four queues, swarm, pointers
         self.assertIn("'not available — cannot read '", sections)
         for call in ("cannotRead(ledgerPath)", "cannotRead(p.path)", "cannotRead(pr.path)", "cannotRead(sq.path)", "cannotRead(sw.path)",
                      "cannotRead(memoryPath)"):
@@ -288,6 +288,15 @@ class RealTemplate(unittest.TestCase):
         self.assertEqual(json.loads(script_json(self.page, "data")), json.loads(text(BUILT, "data.json")))
         self.assertEqual(json.loads(script_json(self.page, "build")), json.loads(text(BUILT, "build.json")))
         self.assertEqual(self.page.count("<script"), 3)
+
+    def test_the_queues_tab_lists_the_open_user_actions(self):
+        """The page draws `queues.user_asks` (lane, action, link, since, state, id; oldest first, as the data holds them)."""
+        sections = (PARTS / "sections.js").read_text(encoding="utf-8")
+        self.assertIn("const ua = q.user_asks || {};", sections)
+        self.assertIn("asks.map((r) => [stampText(r.since, true), r.session", sections)
+        self.assertIn("present(r.url) ? link(r.url, r.link)", sections)  # only a web link becomes an anchor
+        rows = json.loads(script_json(self.page, "data"))["queues"]["user_asks"]["rows"]
+        self.assertEqual([(r["session"], r["id"]) for r in rows], [("kit-gamma", "kit-gamma:1"), ("kit-alpha", "kit-alpha:1")])
 
     def test_the_page_holds_the_seven_sections_and_the_label(self):
         for sid in SECTIONS:

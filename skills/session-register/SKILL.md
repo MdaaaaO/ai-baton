@@ -2,8 +2,8 @@
 name: session-register
 description: "Register this session in the live registry (`.context/SESSION_INDEX.md`), narrate back when paste-started as a successor, re-arm PR-watch, rename, keep heartbeat/stats fresh. Use when starting a session on an epic/feature, when responsibilities change, on every flush, and before ending."
 metadata:
-  version: "50"
-  updated: "2026-12-06"
+  version: "51"
+  updated: "2026-12-10"
   reviewed: "2026-12-06"
 user-invocable: true
 ---
@@ -64,7 +64,7 @@ entries before touching a shared epic, PR or worktree.
    ends that predecessor's row (`superseded by <name>`) when the row is `active`, has no heartbeat for over 12
    hours and its owner process is gone, and prints `owns: <tickets, PRs>` for it; pass `REF_GONE=1` only after
    `ListAgents` shows the predecessor's ref is not live (it skips the 12 h wait, never the owner-process check).
-   Any other predecessor is left as is and a line says why (`reference/lifecycle.md` § End and archiving).
+   Any other predecessor is left as is and a line says why (`reference/lifecycle.md` § End and archiving). Last, `predecessor <name> open user actions (asks.tsv):` copies an ended predecessor's open user actions into yours, ids kept, and shows them; from then on `user_asks.py add` each step you leave the user, `close <id> --reason` it once its `recheck` read shows it done or moot (`docs/carousel.md` § Two leaks that are breaches too).
    **A successor orchestrator re-briefs** each live worker once (`ASSIGN <ticket> rebrief=1`, wait for the ack): probe each
    printed ref with `ListAgents`; a gone ref (or, with no peer list, a heartbeat older than `swarm.stall_minutes`) goes to
    `swarm.py resume`, as does a `subagent` worker once its predecessor's process is gone. **A resume re-confirms:** a live row

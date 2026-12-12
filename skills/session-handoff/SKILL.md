@@ -2,8 +2,8 @@
 name: session-handoff
 description: "Flushes durable knowledge before a session ends or a ticket/PR/epic step lands: context doc, priorities, indexes, stats, the next-session prompt; then stops monitors, closes the registry row, ends with the close line. Invoke when finishing work, before ending a session, or on \"wrap up / hand off / update context\"."
 metadata:
-  version: "49"
-  updated: "2026-12-06"
+  version: "50"
+  updated: "2026-12-10"
   reviewed: "2026-11-05"
 user-invocable: true
 ---
@@ -143,7 +143,7 @@ end"** rules in `$BATON/WORKSPACE.md` (the shared body of the root `CLAUDE.md`).
       plain lines (no code fence inside), covering the session `NAME` to register (successor of `<this
       name>`, as `SUCCESSOR_OF=<this name>`), the epic and tickets *this session* owned, the files to read first (context doc sections,
       exports), what it owns and must NOT touch, the first task with its ticket, open follow-ups (drafts by
-      `draft_id`, pending verdicts), this session's ledger lines — the *Key decisions & gotchas* lines dated
+      `draft_id`, pending verdicts), the open user actions as the table `python3 $BATON/context-db/bin/user_asks.py list --session <name>` prints (close a done or moot one first: `close <id> --reason <why>`; the successor's register copies the rows), this session's ledger lines — the *Key decisions & gotchas* lines dated
       today, or since the last handoff (`docs/carousel.md`), and the open PRs / watchers to
       re-arm (or "none"). The ledger lines are **a count and a pointer**: "N decision lines dated since the last handoff —
       see the context doc's *Key decisions & gotchas* section", never a paraphrase and not copied into the prompt. Before `session-end`, run the
