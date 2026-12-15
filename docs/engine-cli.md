@@ -229,6 +229,10 @@ Usage from shell:       python3 kit_profile.py                # environment name
                                                                #   {login, owner, bots, owner_teams, review_bot}: the login
                                                                #   from identity, the rest from github.* in the store; exit 1
                                                                #   + one stderr line per --need fact that is empty
+                        python3 kit_profile.py review-bot <owner/repo>  # the review bot's login for that repo: its entry in
+                                                               #   github.review_bots (a login, or "" = off there), else github.review_bot;
+                                                               #   prints it (empty line = no bot); exit 1 when neither key is in
+                                                               #   the store, 2 on a bad repo or a non-string entry
                         python3 kit_profile.py scratch [--stable] [sub]  # scratch dir, created: per session (0700, $XDG_RUNTIME_DIR/ai-baton-kit/ or <tmp>/ai-baton-kit-<uid>/; KIT_SCRATCH overrides; exit 2 on a symlinked/foreign root), or --stable per user (survives logout)
                         python3 kit_profile.py scratch --sweep-orphan-pr-review  # remove pr-review/ subtrees of dead owners (a gone pid-<n>; or no live recorded pid, no live registry row, and no file modified for 24 h); exit 2 on a bad scratch root
                         python3 kit_profile.py scratch --sweep-pr-review  # wind-down: remove this session's own pr-review/ scratch subtree only (next.md, session-name stay); exit 2 on a symlinked/escaping one

@@ -35,6 +35,17 @@
       "purpose": "the bot whose review is the pr-watch verdict"
     },
     {
+      "key": "github.review_bots",
+      "target": "config",
+      "tool": "cli",
+      "args": {
+        "cmd": "gh workflow list -R {name} --all --json path,state --jq '.[] | \"workflow \\(.path) \\(.state)\"' || echo 'workflows unreadable'; for n in $(gh api 'repos/{name}/pulls?state=closed&per_page=10' --jq '.[].number'); do echo \"#$n\"; gh api \"repos/{name}/pulls/$n/reviews?per_page=100\" --jq '.[] | \"review \\(.user.login) \\(.user.type)\"' || echo \"reviews unreadable #$n\"; done"
+      },
+      "verify": "name = <owner/repo>. The output lists the repo's workflows with their state, then per recent closed PR its reviews as `review <login> <type>` (REST: an App bot is type `Bot`, login `name[bot]` — the spelling the pr-watch scripts compare, so write it exactly as printed). Three outcomes. LOGIN: the same `Bot` login reviews most of those PRs and its review workflow is not disabled -> write that login. OFF (write \"\"): a review workflow is listed with state `disabled_manually` or `disabled_inactivity`; or NO review workflow is listed AND the PRs show reviews, none by a `Bot`. UNDECIDED (write nothing, say so; the machine-wide github.review_bot keeps applying): `workflows unreadable` or `reviews unreadable` appears, there are no reviews to judge, a review workflow is active but no `Bot` review shows, or the signals disagree. Off removes the bot gate, so it needs positive evidence: never write \"\" because a sample was thin",
+      "ttl_days": 0,
+      "purpose": "the review bot of ONE repo (login, or \"\" = off there); a repo with no entry uses github.review_bot"
+    },
+    {
       "key": "systems.signed_commits",
       "target": "config",
       "tool": "cli",

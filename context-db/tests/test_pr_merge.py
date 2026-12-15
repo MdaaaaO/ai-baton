@@ -87,13 +87,45 @@ class EmptyReviewDecision(unittest.TestCase):
         self.log = self.tmp / "gh.log"
 
     def run_merge(self, rd: str, reviews: list | None = None, *, merge_fail: bool = False,
-                  extra: dict | None = None, merged_at: str | None = "2026-01-01T12:00:00Z") -> subprocess.CompletedProcess:
+                  extra: dict | None = None, merged_at: str | None = "2026-01-01T12:00:00Z",
+                  repo: str = "o/r") -> subprocess.CompletedProcess:
         env = {k: v for k, v in os.environ.items() if k not in ("PR_WATCH_BOT_LOGIN", "GH_TOKEN")}
         env.update(PATH=f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}", CONTEXT_ROOT=str(self.tmp / "ws" / ".context"),
                    STUB_LOG=str(self.log), STUB_RD=rd, STUB_REVIEWS=json.dumps(reviews or []), FULL=FULL,
                    STUB_MERGED_AT=merged_at or "null", STUB_MERGE_FAIL="1" if merge_fail else "")
         env.update(extra or {})
-        return subprocess.run(["bash", str(SCRIPT), "o/r", "7"], env=env, capture_output=True, text=True, timeout=60)
+        return subprocess.run(["bash", str(SCRIPT), repo, "7"], env=env, capture_output=True, text=True, timeout=60)
+
+    def test_the_bot_is_off_for_one_repo_and_on_for_a_second(self):
+        # fails on origin/main: the machine-wide github.review_bot decided for every repo, so o/r waited for a verdict
+        (self.tmp / "ws" / ".context" / "reference" / "env" / "config.json").write_text(json.dumps(
+            {"github": {"review_bot": "test-review-bot", "review_bots": {"o/r": ""}, "sandbox_token_prefix": ""}}))
+        approval = [self.review("ann", "APPROVED", "2026-01-01T10:00:00Z")]
+        off = self.run_merge("APPROVED", approval)
+        self.assert_merged(off)
+        self.assertIn("no-bot mode", off.stdout)
+        self.assertNotIn("test-review-bot", off.stdout)
+        green = {"user": {"login": "test-review-bot"}, "commit_id": FULL, "body": "### Assessment: 🟢 fine"}
+        on = self.run_merge("APPROVED", approval + [green], repo="o/second")
+        self.assert_merged(on)
+        self.assertIn("bot mode — gating on test-review-bot", on.stdout)
+
+    def test_a_bad_review_bots_entry_is_an_error_line_never_no_bot_mode(self):
+        (self.tmp / "ws" / ".context" / "reference" / "env" / "config.json").write_text(json.dumps(
+            {"github": {"review_bot": "", "review_bots": {"o/r": 5}, "sandbox_token_prefix": ""}}))
+        r = self.run_merge("APPROVED", [self.review("ann", "APPROVED", "2026-01-01T10:00:00Z")])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("ERROR o/r#7", r.stdout)
+        self.assertNotIn("no-bot mode", r.stdout)
+        self.assertNotIn("pr merge", self.calls())
+
+    def test_a_repo_with_no_entry_uses_the_machine_wide_bot(self):
+        (self.tmp / "ws" / ".context" / "reference" / "env" / "config.json").write_text(json.dumps(
+            {"github": {"review_bot": "test-review-bot", "review_bots": {"o/other": ""}, "sandbox_token_prefix": ""}}))
+        green = {"user": {"login": "test-review-bot"}, "commit_id": FULL, "body": "### Assessment: 🟢 fine"}
+        r = self.run_merge("APPROVED", [self.review("ann", "APPROVED", "2026-01-01T10:00:00Z"), green])
+        self.assert_merged(r)
+        self.assertIn("bot mode — gating on test-review-bot", r.stdout)
 
     @staticmethod
     def review(user: str, state: str, at: str, commit: str = FULL) -> dict:

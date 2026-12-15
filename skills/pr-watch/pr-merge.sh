@@ -1,7 +1,7 @@
 #!/bin/bash
 # pr-merge.sh <owner/repo> <pr> [<expected_head_sha>] — run the merge gates (bot review + approval + 0 open threads) and squash-merge when they hold.
 #   phase 1: wait for the review bot's Assessment on the CURRENT head (review object, via bot-verdict.sh) — skipped
-#     entirely when github.review_bot is empty (no-bot mode gates on CI + human review only; one line at start says which)
+#     entirely when the repo's review bot is empty (github.review_bots, else github.review_bot; no-bot mode gates on CI + human review only; one line at start says which)
 #   phase 2: if BEHIND, update-branch (with expected_head_sha), force a full bot review on the merge head by
 #     removing and re-adding the bot as a requested reviewer when in bot mode, wait again
 #   phase 3: squash-merge once state is CLEAN, reviewDecision APPROVED, 0 unresolved threads
@@ -30,14 +30,14 @@ eval "$(python3 "$KIT/context-db/bin/kit_profile.py" gh-env)"  # github.sandbox_
 on_exit(){ local rc=$?; rm -f "$ERRF"; [ $rc -eq 0 ] || echo "pr-merge: watch ends (exit $rc) — re-arm pr-watch"; }
 ERRF=$(mktemp); trap on_exit EXIT
 err_line(){ echo "ERROR $R#$PR $(head -1 "$ERRF" 2>/dev/null | tr -d '\r')"; }
-# The review bot's login comes from the env config (github.review_bot); PR_WATCH_BOT_LOGIN overrides (skips the
+# The review bot's login comes from the env config, resolved for THIS repo (kit_profile.py review-bot: github.review_bots, else github.review_bot); PR_WATCH_BOT_LOGIN overrides (skips the
 # lookup). `kit_profile.py get` exits 1 when the key is ABSENT (a real failure) and exits 0 printing an empty
 # line when the value is merely "" — capture the exit status separately: a failed lookup is an error (this
 # opens the merge gate the no-bot branch skips), never read the same as "no bot configured".
 if [ -n "${PR_WATCH_BOT_LOGIN:-}" ]; then
   bot=$PR_WATCH_BOT_LOGIN
 else
-  bot=$(python3 "$KIT/context-db/bin/kit_profile.py" get github.review_bot 2>"$ERRF"); botrc=$?
+  bot=$(python3 "$KIT/context-db/bin/kit_profile.py" review-bot "$R" 2>"$ERRF"); botrc=$?
   [ $botrc -eq 0 ] || { [ -s "$ERRF" ] || echo "key absent from the env store — run kb.py config-set github.review_bot '' (or the bot login)" >"$ERRF"; err_line; exit 1; }
 fi
 
@@ -147,7 +147,7 @@ if [ -n "$PIN" ]; then
   echo "pr-merge: pinned to head $H — no update-branch, merge with --match-head-commit"
 fi
 if [ -n "$bot" ]; then echo "pr-merge: bot mode — gating on $bot Assessment + CI + human review"
-else echo "pr-merge: no-bot mode (github.review_bot empty) — gating on CI + human review only"; fi
+else echo "pr-merge: no-bot mode (no review bot for this repo) — gating on CI + human review only"; fi
 echo "pr-merge: watching $R#$PR until merge — no separate pr-watch needed"  # this run IS the PR's watch (session-register step 4)
 echo "phase 1: head $H"
 if [ -n "$bot" ]; then wait_verdict "$H"; wvrc=$?; [ $wvrc -eq 0 ] || { [ $wvrc -eq 3 ] && exit 3; exit 1; }; fi
