@@ -23,10 +23,14 @@ echo "$*" >> "$STUB_LOG"
 case "$*" in
   *"--json headRefOid,mergeStateStatus,reviewDecision"*)  # join with the separator the -q filter asks for, as gh would
     case "$*" in *'join("|")'*) sep='|' ;; *) sep=' ' ;; esac
-    printf '%s%s%s%s%s\n' "${FULL:0:9}" "$sep" CLEAN "$sep" "$STUB_RD" ;;
+    printf '%s%s%s%s%s\n' "${FULL:0:9}" "$sep" "${STUB_STATE:-CLEAN}" "$sep" "$STUB_RD" ;;
   *"--json headRefOid -q .headRefOid[0:9]"*) echo "${FULL:0:9}" ;;
   *"--json headRefOid -q .headRefOid"*) echo "$FULL" ;;
-  *"--json mergeStateStatus"*) echo CLEAN ;;
+  *"--json mergeStateStatus"*) echo "${STUB_STATE:-CLEAN}" ;;
+  "pr checks"*"--required"*)
+    [ -n "${STUB_REQ_FAIL:-}" ] && { echo "$STUB_REQ_FAIL" >&2; exit 1; }
+    echo "$STUB_REQ"; [ -n "${STUB_CHECKS_RC:-}" ] && exit "$STUB_CHECKS_RC"; exit 0 ;;
+  "pr checks"*) echo "$STUB_ALL"; [ -n "${STUB_CHECKS_RC:-}" ] && exit "$STUB_CHECKS_RC"; exit 0 ;;
   *"api graphql"*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}' ;;
   *"--jq .merged_at"*) echo "${STUB_MERGED_AT:-null}" ;;
   *"/reviews"*) echo "$STUB_REVIEWS" ;;
@@ -83,12 +87,45 @@ class EmptyReviewDecision(unittest.TestCase):
         self.log = self.tmp / "gh.log"
 
     def run_merge(self, rd: str, reviews: list | None = None, *, merge_fail: bool = False,
-                  merged_at: str | None = "2026-01-01T12:00:00Z") -> subprocess.CompletedProcess:
+                  extra: dict | None = None, merged_at: str | None = "2026-01-01T12:00:00Z",
+                  repo: str = "o/r") -> subprocess.CompletedProcess:
         env = {k: v for k, v in os.environ.items() if k not in ("PR_WATCH_BOT_LOGIN", "GH_TOKEN")}
         env.update(PATH=f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}", CONTEXT_ROOT=str(self.tmp / "ws" / ".context"),
                    STUB_LOG=str(self.log), STUB_RD=rd, STUB_REVIEWS=json.dumps(reviews or []), FULL=FULL,
                    STUB_MERGED_AT=merged_at or "null", STUB_MERGE_FAIL="1" if merge_fail else "")
-        return subprocess.run(["bash", str(SCRIPT), "o/r", "7"], env=env, capture_output=True, text=True, timeout=60)
+        env.update(extra or {})
+        return subprocess.run(["bash", str(SCRIPT), repo, "7"], env=env, capture_output=True, text=True, timeout=60)
+
+    def test_the_bot_is_off_for_one_repo_and_on_for_a_second(self):
+        # fails on origin/main: the machine-wide github.review_bot decided for every repo, so o/r waited for a verdict
+        (self.tmp / "ws" / ".context" / "reference" / "env" / "config.json").write_text(json.dumps(
+            {"github": {"review_bot": "test-review-bot", "review_bots": {"o/r": ""}, "sandbox_token_prefix": ""}}))
+        approval = [self.review("ann", "APPROVED", "2026-01-01T10:00:00Z")]
+        off = self.run_merge("APPROVED", approval)
+        self.assert_merged(off)
+        self.assertIn("no-bot mode", off.stdout)
+        self.assertNotIn("test-review-bot", off.stdout)
+        green = {"user": {"login": "test-review-bot"}, "commit_id": FULL, "body": "### Assessment: 🟢 fine"}
+        on = self.run_merge("APPROVED", approval + [green], repo="o/second")
+        self.assert_merged(on)
+        self.assertIn("bot mode — gating on test-review-bot", on.stdout)
+
+    def test_a_bad_review_bots_entry_is_an_error_line_never_no_bot_mode(self):
+        (self.tmp / "ws" / ".context" / "reference" / "env" / "config.json").write_text(json.dumps(
+            {"github": {"review_bot": "", "review_bots": {"o/r": 5}, "sandbox_token_prefix": ""}}))
+        r = self.run_merge("APPROVED", [self.review("ann", "APPROVED", "2026-01-01T10:00:00Z")])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("ERROR o/r#7", r.stdout)
+        self.assertNotIn("no-bot mode", r.stdout)
+        self.assertNotIn("pr merge", self.calls())
+
+    def test_a_repo_with_no_entry_uses_the_machine_wide_bot(self):
+        (self.tmp / "ws" / ".context" / "reference" / "env" / "config.json").write_text(json.dumps(
+            {"github": {"review_bot": "test-review-bot", "review_bots": {"o/other": ""}, "sandbox_token_prefix": ""}}))
+        green = {"user": {"login": "test-review-bot"}, "commit_id": FULL, "body": "### Assessment: 🟢 fine"}
+        r = self.run_merge("APPROVED", [self.review("ann", "APPROVED", "2026-01-01T10:00:00Z"), green])
+        self.assert_merged(r)
+        self.assertIn("bot mode — gating on test-review-bot", r.stdout)
 
     @staticmethod
     def review(user: str, state: str, at: str, commit: str = FULL) -> dict:
@@ -126,6 +163,50 @@ class EmptyReviewDecision(unittest.TestCase):
                                 self.review("ann", "CHANGES_REQUESTED", "2026-01-01T11:00:00Z"),
                                 self.review("bob", "APPROVED", "2026-01-01T12:00:00Z")])
         self.assert_stopped(r, "CHANGES_REQUESTED")
+
+    # #950: UNSTABLE + APPROVED merges on the required checks alone. `gh pr checks` exits 8 while a check is pending,
+    # so the stub does too: the JSON decides, not the exit status. Each test below fails on the script before #950.
+    def unstable(self, req, allc, **kw):
+        self.no_wait()
+        return self.run_merge("APPROVED", extra=dict(
+            STUB_STATE="UNSTABLE", STUB_REQ=json.dumps(req), STUB_ALL=json.dumps(allc), STUB_CHECKS_RC="8", **kw))
+
+    def no_wait(self):
+        no_wait(self.tmp / "bin")
+
+    def test_unstable_with_green_required_checks_merges_and_names_the_rest(self):
+        req = [{"name": "ci", "bucket": "pass"}]
+        r = self.unstable(req, req + [{"name": "visual-review", "bucket": "pending"}, {"name": "lint", "bucket": "pass"}])
+        self.assert_merged(r)
+        self.assertIn("visual-review (pending)", r.stdout)
+        self.assertNotIn("lint", r.stdout)
+
+    def test_unstable_with_a_failed_required_check_does_not_merge(self):
+        req = [{"name": "ci", "bucket": "fail"}]
+        r = self.unstable(req, req)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("required check failed", r.stdout)
+        self.assertNotIn("pr merge", self.calls())
+
+    def test_unstable_with_a_pending_required_check_keeps_waiting_and_does_not_merge(self):
+        req = [{"name": "ci", "bucket": "pending"}]
+        r = self.unstable(req, req)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.count("not green yet"), 1)  # once, not on each of the 60 passes
+        self.assertNotIn("pr merge", self.calls())
+
+    def test_unstable_with_a_failed_read_says_so_and_does_not_merge(self):
+        r = self.unstable([], [], STUB_REQ_FAIL="gh: unknown flag: --json")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)  # polls on to the deadline, as before
+        self.assertEqual(r.stdout.count("required-checks read failed"), 1)  # printed once, not per pass
+        self.assertIn("unknown flag", r.stdout)
+        self.assertNotIn("pr merge", self.calls())
+
+    def test_unstable_without_required_checks_waits_for_clean_and_never_merges(self):
+        r = self.unstable([], [], STUB_REQ_FAIL="no required checks reported on the 'b' branch")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.count("no required checks are configured: waiting for CLEAN"), 1)
+        self.assertNotIn("pr merge", self.calls())
 
     def test_it_states_that_it_counts_as_the_watch_for_the_pr(self):
         # #351: session-register step 4 skips the separate watcher for a PR driven to merge here

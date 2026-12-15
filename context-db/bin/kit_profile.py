@@ -63,6 +63,10 @@ Usage from shell:       python3 kit_profile.py                # environment name
                                                                #   {login, owner, bots, owner_teams, review_bot}: the login
                                                                #   from identity, the rest from github.* in the store; exit 1
                                                                #   + one stderr line per --need fact that is empty
+                        python3 kit_profile.py review-bot <owner/repo>  # the review bot's login for that repo: its entry in
+                                                               #   github.review_bots (a login, or "" = off there), else github.review_bot;
+                                                               #   prints it (empty line = no bot); exit 1 when neither key is in
+                                                               #   the store, 2 on a bad repo or a non-string entry
                         python3 kit_profile.py scratch [--stable] [sub]  # scratch dir, created: per session (0700, $XDG_RUNTIME_DIR/ai-baton-kit/ or <tmp>/ai-baton-kit-<uid>/; KIT_SCRATCH overrides; exit 2 on a symlinked/foreign root), or --stable per user (survives logout)
                         python3 kit_profile.py scratch --sweep-orphan-pr-review  # remove pr-review/ subtrees of dead owners (a gone pid-<n>; or no live recorded pid, no live registry row, and no file modified for 24 h); exit 2 on a bad scratch root
                         python3 kit_profile.py scratch --sweep-pr-review  # wind-down: remove this session's own pr-review/ scratch subtree only (next.md, session-name stay); exit 2 on a symlinked/escaping one
@@ -498,6 +502,31 @@ def review_facts(environ: dict | None = None) -> dict:
             bots.append(b)
     return {"login": identity("WORKSPACE_GITHUB_LOGIN", environ), "owner": str(get("github.org") or "").strip(),
             "bots": bots, "owner_teams": strs(get("github.owner_teams")), "review_bot": bot}
+
+
+def review_bot_for(repo: str) -> str | None:
+    """The review bot's login for `repo` (`owner/name`): its entry in `github.review_bots` (a login, or "" = the bot is
+    off there), else the machine-wide `github.review_bot`. `None` when the repo has no entry and `github.review_bot`
+    itself is absent from the store. The repo compares case-insensitively; a non-string entry or machine value, or two
+    keys that differ only by case, raise ValueError."""
+    entries = get("github.review_bots")
+    if isinstance(entries, dict):
+        want = repo.strip().lower()
+        spelled = [str(k).strip().lower() for k in entries]
+        dup = sorted({k for k in spelled if spelled.count(k) > 1})
+        if dup:
+            raise ValueError(f"github.review_bots has keys that differ only by case ({', '.join(dup)}): keep one")
+        for k, v in entries.items():
+            if str(k).strip().lower() == want:
+                if not isinstance(v, str):
+                    raise ValueError(f"github.review_bots[{k}] must be a login string or \"\" (off), not {type(v).__name__}")
+                return v.strip()
+    elif entries is not None:
+        raise ValueError(f"github.review_bots must be an object of <owner/repo> → login, not {type(entries).__name__}")
+    machine = get("github.review_bot")
+    if machine is not None and not isinstance(machine, str):
+        raise ValueError(f"github.review_bot must be a login string or \"\", not {type(machine).__name__}")
+    return None if machine is None else machine.strip()
 
 
 def review_facts_missing(facts: dict, need: list[str]) -> list[str]:
@@ -1356,7 +1385,7 @@ def public_text_check(path: str, repo: str, *, public: bool | None = None) -> in
     return 1
 
 
-NEEDS_ARG = {"template": "<type>", "identity-source": "<WORKSPACE_* variable>", "get": "<dotted.config.key>"}
+NEEDS_ARG = {"review-bot": "<owner/repo>", "template": "<type>", "identity-source": "<WORKSPACE_* variable>", "get": "<dotted.config.key>"}
 
 
 def main(argv: list[str]) -> int:
@@ -1500,6 +1529,20 @@ def main(argv: list[str]) -> int:
         for line in missing:
             print(f"kit_profile: review-facts: {line}", file=sys.stderr)
         return 1 if missing else 0
+    elif cmd == "review-bot":
+        # one resolver for the review bot of a repo (pr-watch scripts, pr-event-brief, pr-open): exit 1 = no value anywhere
+        if len(argv) != 3 or not re.fullmatch(r"[\w.-]+/[\w.-]+", argv[2]):
+            print("kit_profile: `review-bot` needs one <owner/repo> — kit_profile.py review-bot <owner/repo>", file=sys.stderr)
+            return 2
+        try:
+            bot = review_bot_for(argv[2])
+        except ValueError as e:
+            print(f"kit_profile: review-bot: {e}", file=sys.stderr)
+            return 2
+        if bot is None:
+            print("kit_profile: review-bot: neither github.review_bots nor github.review_bot is in the env store", file=sys.stderr)
+            return 1
+        print(bot)
     elif cmd == "get":
         rest = argv[2:]
         nonempty = "--nonempty" in rest

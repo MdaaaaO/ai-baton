@@ -101,7 +101,7 @@ edited — if you already have a root `CLAUDE.md` or `Makefile`, add the two imp
    - `tracker`: `kind` = `jira` | `github` | `none` (the kinds the `ticket-*` skills have adapters for);
      `key_regex` with exactly one capture group; `url_template`; Jira adds site/project/sprint
      fields/transitions/`mcp_tools`, GitHub adds `repos` + `close_reasons`.
-   - `github`: `org`, `review_bot` (empty = none), `bots`, `owner_teams`,
+   - `github`: `org`, `review_bot` (empty = none), `review_bots` (optional `<owner/repo>` → login, `""` = no bot in that repo), `bots`, `owner_teams`,
      `display_names` (login → first name, used by `pr-scan`), `sandbox_token_prefix`.
    - `slack`: `domain`; whether skills use Slack at all is `systems.slack`, not a `slack.*` key.
    - `labels` (per-repo label names for `pr-open`), `diagrams` (per-repo diagram overlays),

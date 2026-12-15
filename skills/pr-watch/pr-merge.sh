@@ -1,7 +1,7 @@
 #!/bin/bash
 # pr-merge.sh <owner/repo> <pr> [<expected_head_sha>] — run the merge gates (bot review + approval + 0 open threads) and squash-merge when they hold.
 #   phase 1: wait for the review bot's Assessment on the CURRENT head (review object, via bot-verdict.sh) — skipped
-#     entirely when github.review_bot is empty (no-bot mode gates on CI + human review only; one line at start says which)
+#     entirely when the repo's review bot is empty (github.review_bots, else github.review_bot; no-bot mode gates on CI + human review only; one line at start says which)
 #   phase 2: if BEHIND, update-branch (with expected_head_sha), force a full bot review on the merge head by
 #     removing and re-adding the bot as a requested reviewer when in bot mode, wait again
 #   phase 3: squash-merge once state is CLEAN, reviewDecision APPROVED, 0 unresolved threads
@@ -16,6 +16,8 @@
 # Exit 0 = the squash-merge call succeeded AND the PR's merged_at came back set (confirmed merged).
 # Exit 1 = a gate failed, the merge call itself failed, or merged_at was still unset after a call that reported
 #   success (verify by hand — never read exit 0 elsewhere as "merged", only this script's own exit 0).
+# UNSTABLE + APPROVED: the required checks are read (`gh pr checks --required`); all green merges, naming the other
+#   items that are not green; a failed required check exits 1; a pending one, a failed read or no required checks keep polling (never a merge).
 # Exit 3 = gave up: CLEAN + APPROVED never held within the deadline (a bot verdict wait or the final poll loop).
 set -u
 R=$1; PR=$2; PIN=${3:-}; PINNED=0; [ $# -ge 3 ] && PINNED=1   # a present but empty third argument is a pin that failed to expand
@@ -28,14 +30,14 @@ eval "$(python3 "$KIT/context-db/bin/kit_profile.py" gh-env)"  # github.sandbox_
 on_exit(){ local rc=$?; rm -f "$ERRF"; [ $rc -eq 0 ] || echo "pr-merge: watch ends (exit $rc) — re-arm pr-watch"; }
 ERRF=$(mktemp); trap on_exit EXIT
 err_line(){ echo "ERROR $R#$PR $(head -1 "$ERRF" 2>/dev/null | tr -d '\r')"; }
-# The review bot's login comes from the env config (github.review_bot); PR_WATCH_BOT_LOGIN overrides (skips the
+# The review bot's login comes from the env config, resolved for THIS repo (kit_profile.py review-bot: github.review_bots, else github.review_bot); PR_WATCH_BOT_LOGIN overrides (skips the
 # lookup). `kit_profile.py get` exits 1 when the key is ABSENT (a real failure) and exits 0 printing an empty
 # line when the value is merely "" — capture the exit status separately: a failed lookup is an error (this
 # opens the merge gate the no-bot branch skips), never read the same as "no bot configured".
 if [ -n "${PR_WATCH_BOT_LOGIN:-}" ]; then
   bot=$PR_WATCH_BOT_LOGIN
 else
-  bot=$(python3 "$KIT/context-db/bin/kit_profile.py" get github.review_bot 2>"$ERRF"); botrc=$?
+  bot=$(python3 "$KIT/context-db/bin/kit_profile.py" review-bot "$R" 2>"$ERRF"); botrc=$?
   [ $botrc -eq 0 ] || { [ -s "$ERRF" ] || echo "key absent from the env store — run kb.py config-set github.review_bot '' (or the bot login)" >"$ERRF"; err_line; exit 1; }
 fi
 
@@ -88,6 +90,31 @@ review_gate_on_head(){
 }
 update_branch(){ gh api -X PUT "repos/$R/pulls/$PR/update-branch" -f expected_head_sha="$1" 2>"$ERRF" >/dev/null; }
 
+# UNSTABLE means a check or status is not green; only the REQUIRED ones gate the merge. `gh pr checks` exits non-zero
+# while any listed check is pending or failed, so the JSON on stdout decides (not the exit status). Returns 0 = required
+# all green (merge), 1 = a required check still pending, 2 = a required check failed (needs a human), 3 = the read
+# failed or `gh` has no `--json` here, 4 = no required checks are configured. For 1, 3 and 4 the caller polls on as
+# before (waits for CLEAN, exit 3 at the deadline) and never merges on UNSTABLE; each note prints once per change.
+UG_LAST=''   # script state, set here so nothing inherited from the caller's environment can mute the first line
+ug_say(){ [ "$1" = "$UG_LAST" ] || { echo "$1"; UG_LAST=$1; }; }
+unstable_gate(){
+  local req all bad other
+  req=$(gh pr checks "$PR" --repo "$R" --required --json name,bucket 2>"$ERRF")
+  all=$(gh pr checks "$PR" --repo "$R" --json name,bucket 2>>"$ERRF")
+  if grep -q "no required checks" "$ERRF" 2>/dev/null || jq -e 'type=="array" and length==0' <<<"$req" >/dev/null 2>&1; then
+    ug_say "UNSTABLE on $H: no required checks are configured: waiting for CLEAN"; return 4
+  fi
+  if ! jq -e 'type=="array"' <<<"$req" >/dev/null 2>&1 || ! jq -e 'type=="array"' <<<"$all" >/dev/null 2>&1; then
+    ug_say "required-checks read failed on $H (UNSTABLE) — not merging, waiting for CLEAN: $(head -1 "$ERRF" 2>/dev/null | tr -d '\r')"; return 3
+  fi
+  bad=$(jq -r '[.[] | select(.bucket=="fail" or .bucket=="cancel") | .name] | join(", ")' <<<"$req")
+  [ -z "$bad" ] || { echo "UNSTABLE: required check failed on $H: $bad — not merging, needs a human"; return 2; }
+  bad=$(jq -r '[.[] | select(.bucket!="pass" and .bucket!="skipping") | .name] | join(", ")' <<<"$req")
+  [ -z "$bad" ] || { ug_say "UNSTABLE: required check not green yet on $H: $bad"; return 1; }
+  other=$(jq -nr --argjson a "$all" --argjson r "$req" '($r | map(.name)) as $n | [$a[] | select((.name | IN($n[])) | not) | select(.bucket!="pass" and .bucket!="skipping") | "\(.name) (\(.bucket))"] | join(", ")')
+  echo "UNSTABLE with every required check green on $H — merging; not green, not required: ${other:-none}"; return 0
+}
+
 wait_verdict(){
   local h=$1 v rc
   for _ in $(seq 1 40); do
@@ -120,7 +147,7 @@ if [ -n "$PIN" ]; then
   echo "pr-merge: pinned to head $H — no update-branch, merge with --match-head-commit"
 fi
 if [ -n "$bot" ]; then echo "pr-merge: bot mode — gating on $bot Assessment + CI + human review"
-else echo "pr-merge: no-bot mode (github.review_bot empty) — gating on CI + human review only"; fi
+else echo "pr-merge: no-bot mode (no review bot for this repo) — gating on CI + human review only"; fi
 echo "pr-merge: watching $R#$PR until merge — no separate pr-watch needed"  # this run IS the PR's watch (session-register step 4)
 echo "phase 1: head $H"
 if [ -n "$bot" ]; then wait_verdict "$H"; wvrc=$?; [ $wvrc -eq 0 ] || { [ $wvrc -eq 3 ] && exit 3; exit 1; }; fi
@@ -156,6 +183,10 @@ EOF_RESP
   if [ -z "$rd" ]; then  # no required review: the gate is still a review — each reviewer's latest, approved on this head
     rd=$(review_gate_on_head) && [ -n "$rd" ] || { err_line; exit 1; }
   fi
+  if [ "$st $rd" = "UNSTABLE APPROVED" ]; then
+    unstable_gate; ug=$?
+    case $ug in 0) st=CLEAN;; 2) exit 1;; *) sleep 60; continue;; esac
+  fi
   case "$st $rd" in
     "CLEAN APPROVED")
       # `gh pr merge`'s own exit status, not the exit status of the `tail` that used to trail it in a pipe —
@@ -168,7 +199,7 @@ EOF_RESP
       else err_line; echo "gh pr merge reported success but merged_at is still unset on $H — verify by hand"; exit 1
       fi
       ;;
-    "BLOCKED APPROVED"|"UNSTABLE APPROVED"|"UNKNOWN APPROVED") sleep 60;;   # required checks still running
+    "BLOCKED APPROVED"|"UNKNOWN APPROVED") sleep 60;;   # required checks still running (UNSTABLE is read above)
     "BEHIND APPROVED") echo "BEHIND again (main moved) — rerun"; exit 1;;
     *) echo "state '$st' decision '$rd' — needs a human (approval missing or checks red; NONE = no required review and no approval on this head)"; exit 1;;
   esac

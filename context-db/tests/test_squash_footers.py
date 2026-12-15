@@ -125,6 +125,14 @@ class CheckPrFooters(unittest.TestCase):
         p = self.run_check("fix(x): y", body)
         self.assertEqual(p.returncode, 0, p.stderr)
 
+    def test_the_template_keeps_a_footer_appended_under_machines(self):
+        body = (KIT / ".github" / "pull_request_template.md").read_text(encoding="utf-8").replace("Closes #", "Closes #1")
+        end = body.index("-->", body.index("## Machines")) + len("-->")  # the § Machines hint ends here
+        body = body[:end] + "\n\nBREAKING CHANGE: run x\n" + body[end:]
+        p = self.run_check("feat(x)!: y", body)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout, "BREAKING CHANGE: run x\n")
+
     def test_release_and_dependabot_are_exempt(self):
         self.assertEqual(self.run_check("chore(release): 1.0.0", "BREAKING CHANGE: a\n\nnotes").returncode, 0)
         self.assertEqual(self.run_check("build(deps)!: bump", "BREAKING CHANGE: upstream\n\nx", "dependabot[bot]").returncode, 0)
