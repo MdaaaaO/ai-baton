@@ -28,7 +28,7 @@ reads the end of the final reply (a line ending in a question mark or an offer p
 the last fifteen) and skips code. A flagged turn is blocked once (owner decision, 2026-12-05, #805): the hook
 answers `decision: block` with one line that names the breach, and the model moves the ask into a carousel in the
 same turn — the user sees one extra turn. The stop after that block carries `stop_hook_active` and is never blocked,
-so it cannot loop; an input the check cannot judge blocks nothing and, on a plugin install, leaves one line in
+so it cannot loop; an input the check cannot judge blocks nothing and, on either install, leaves one line in
 the session's `hooks.log` (`hooks/log-fail.sh`). It stays silent when the turn called the carousel and when the
 reply ends with the numbered `Decisions` block of § No tool; a prose line after the block counts as a
 prose ask. `carousel_stats.py` counts carousel calls and prose asks per session, before and after a compaction;
