@@ -8,6 +8,7 @@ turn walker the stats script shares, and the wiring of the hook in hooks.json an
 Stdlib unittest. Run: make -C .claude/context-db test T=test_carousel_check."""
 from __future__ import annotations
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -47,13 +48,14 @@ def hook(recs, **extra):
     return hook_run(recs, **extra)[:2]
 
 
-def hook_run(recs, **extra):
-    """Run the hook on a transcript made of `recs`; return (exit code, stdout, stderr)."""
+def hook_run(recs, env=None, **extra):
+    """Run the hook on a transcript made of `recs`; return (exit code, stdout, stderr). `env` adds to the environment."""
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "t.jsonl"
         path.write_text("".join(json.dumps(r) + "\n" for r in recs), encoding="utf-8")
         payload = {"hook_event_name": "Stop", "transcript_path": str(path), "stop_hook_active": False, **extra}
-        r = subprocess.run([sys.executable, str(SCRIPT), "hook"], input=json.dumps(payload), capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(SCRIPT), "hook"], input=json.dumps(payload), capture_output=True, text=True,
+                           env={**os.environ, **(env or {})} if env else None)
         return r.returncode, r.stdout, r.stderr
 
 
@@ -125,6 +127,161 @@ class Silent(unittest.TestCase):
     def test_stop_hook_active_is_silent(self):
         self.assert_silent([user(), says("Tell me if you want more.")], stop_hook_active=True)
 
+
+
+class OpenUserActions(unittest.TestCase):
+    """DW-2: an open item of the stopping session (`sessions/<name>/asks.tsv`) with no table row holding its link,
+    or with no link, gives one `systemMessage` warning, once per set of missing items; never a block, and never on a
+    turn the prose-ask check blocks."""
+
+    LINK = "https://ci.example/builds/12"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / ".context"
+        self.scratch = Path(self.tmp.name) / "scratch"
+        sess = self.root / "sessions"
+        (sess / "kit-a").mkdir(parents=True)
+        (sess / "kit-a.md").write_text("---\nsession: kit-a\nsession_id: sid-1\nstatus: active\n---\n", encoding="utf-8")
+        self.asks = sess / "kit-a" / "asks.tsv"
+        self.write(("kit-a:1", "accept build 12", self.LINK, "2026-12-01T10:00:00Z", "now", "check status", "", ""),
+                   ("kit-a:2", "send the draft", "https://chat.example/d/7", "2026-12-02T10:00:00Z", "optional", "user",
+                    "2026-12-03T10:00:00Z", "moot: answered in the thread"))
+        self.env = {"CONTEXT_ROOT": str(self.root), "KIT_SCRATCH": str(self.scratch)}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, *rows, header="id\taction\tlink\tsince\tstate\trecheck\tclosed\treason"):
+        self.asks.write_text(header + "\n" + "".join("\t".join(r) + "\n" for r in rows), encoding="utf-8")
+
+    def forget(self):
+        """Drop the record of the last warning, so the next stop judges afresh."""
+        (self.scratch / carousel_check.WARNED_FILE).unlink(missing_ok=True)
+
+    def run_hook(self, text, **extra):
+        return hook([user(), says(text)], env=self.env, **{"session_id": "sid-1", **extra})
+
+    def table(self, *links):
+        return "Done.\n\n| id | action | link | since | state |\n|---|---|---|---|---|\n" + "".join(
+            f"| kit-a:{i} | step | {ln} | 2026-12-01 10:00 UTC (9d) | now |\n" for i, ln in enumerate(links, 1))
+
+    def warning(self, text, **extra):
+        code, out = self.run_hook(text, **extra)
+        self.assertEqual(code, 0)
+        msg = json.loads(out)
+        self.assertEqual(sorted(msg), ["systemMessage"])  # no `decision`: a warning, never a block
+        self.assertNotIn("\n", msg["systemMessage"])
+        return msg["systemMessage"]
+
+    def test_a_reply_whose_closing_table_holds_each_open_link_is_silent(self):
+        self.assertEqual(self.run_hook(self.table(self.LINK)), (0, ""))  # the closed kit-a:2 needs no row
+        self.assertEqual(self.run_hook(f"Done.\n\n| kit-a:1 | [build 12]({self.LINK}) |\n"), (0, ""))  # a markdown link
+
+    def test_an_open_item_with_no_table_row_warns_and_never_blocks(self):
+        for text in ("Done, the suite is green.", self.table("https://other.example/x"),
+                     f"Done; accept it at {self.LINK} when you can."):  # a link in prose is not a table row
+            with self.subTest(text=text):
+                self.forget()
+                msg = self.warning(text)
+                self.assertIn("user actions: 1 open item(s) of kit-a", msg)
+                self.assertIn("kit-a:1 accept build 12", msg)
+                self.assertIn("`user_asks.py list --session kit-a`", msg)
+                self.assertNotIn("kit-a:2", msg)
+
+    def test_a_link_is_matched_as_a_whole_cell_or_token_never_as_a_substring(self):
+        self.write(("kit-a:1", "merge word on #1", "https://git.example/pull/1", "2026-12-01T10:00:00Z", "now", "user", "", ""),
+                   ("kit-a:2", "answer the carousel", "pane w2", "2026-12-01T10:00:00Z", "now", "user", "", ""))
+        msg = self.warning(self.table("https://git.example/pull/12", "pane w20"))
+        self.assertIn("2 open item(s)", msg)
+        self.assertEqual(self.run_hook(self.table("https://git.example/pull/1", "pane w2")), (0, ""))
+
+    def test_a_link_with_a_pipe_is_found_in_the_table_as_printed(self):
+        import user_asks
+        self.write(("kit-a:1", "run the command", "make a|b", "2026-12-01T10:00:00Z", "now", "user", "", ""))
+        rows = user_asks.read("kit-a", str(self.root / "sessions"))
+        printed = user_asks.render_table(rows)
+        self.assertIn("| make a\\|b |", printed)
+        self.assertEqual(self.run_hook("Done.\n\n" + printed), (0, ""))
+
+    def test_the_same_missing_set_warns_once_and_a_new_item_warns_again(self):
+        self.warning("Done.")
+        self.assertEqual(self.run_hook("Done."), (0, ""))  # the same set: said already
+        self.assertEqual(self.run_hook("Still done."), (0, ""))
+        self.write(("kit-a:1", "accept build 12", self.LINK, "2026-12-01T10:00:00Z", "now", "check status", "", ""),
+                   ("kit-a:3", "paste the starter", "pane w3", "2026-12-04T10:00:00Z", "now", "user", "", ""))
+        self.assertIn("2 open item(s)", self.warning("Done."))  # a new missing item: said again
+        self.assertEqual(self.run_hook(self.table(self.LINK, "pane w3")), (0, ""))  # all shown: silent, the record clears
+        self.assertIn("2 open item(s)", self.warning("Done."))  # missing again after a clean stop: said again
+
+    def test_an_unwritable_record_fails_open_toward_the_warning(self):
+        self.scratch.mkdir()
+        (self.scratch / carousel_check.WARNED_FILE).mkdir()  # a directory where the record goes: cannot read or write it
+        self.warning("Done.")
+        self.warning("Done.")
+
+    def test_an_open_item_with_no_link_warns_even_with_a_table(self):
+        self.write(("kit-a:1", "paste the starter", "-", "2026-12-01T10:00:00Z", "optional", "user", "", ""))
+        self.assertIn("kit-a:1 paste the starter (no link)", self.warning(self.table("-")))
+
+    def test_a_file_whose_line_one_is_not_the_header_fails_open(self):
+        for header in ("﻿id\taction\tlink\tsince\tstate\trecheck\tclosed\treason",
+                       "action\tid\tlink\tsince\tstate\trecheck\tclosed\treason"):
+            with self.subTest(header=header[:8]):
+                self.write(("kit-a:1", "accept build 12", self.LINK, "2026-12-01T10:00:00Z", "now", "user", "", ""),
+                           header=header)
+                self.assertEqual(self.run_hook("Done."), (0, ""))  # no phantom item from the header
+
+    def test_two_live_rows_on_one_session_id_get_one_command_each(self):
+        sess = self.root / "sessions"
+        (sess / "kit-b").mkdir()
+        (sess / "kit-b.md").write_text("---\nsession: kit-b\nsession_id: sid-1\nstatus: active\n---\n", encoding="utf-8")
+        (sess / "kit-b" / "asks.tsv").write_text(
+            "id\taction\tlink\tsince\tstate\trecheck\tclosed\treason\n"
+            "kit-b:1\tsend the draft\thttps://chat.example/d/9\t2026-12-01T10:00:00Z\tnow\tuser\t\t\n", encoding="utf-8")
+        msg = self.warning("Done.")
+        self.assertIn("`user_asks.py list --session kit-a` / `user_asks.py list --session kit-b`", msg)
+        self.assertNotIn("kit-a,kit-b", msg)
+
+    def test_a_blocked_prose_ask_takes_the_turn_and_the_stop_after_it_gets_the_warning(self):
+        code, out = self.run_hook("Done.\nTell me if you want the long version.")
+        self.assertEqual(sorted(json.loads(out)), ["decision", "reason"])  # #805's block, unchanged
+        self.warning("Done.\nTell me if you want the long version.", stop_hook_active=True)
+
+    def test_no_session_id_no_row_or_no_file_gives_no_warning(self):
+        self.assertEqual(hook([user(), says("Done.")], env=self.env), (0, ""))
+        self.assertEqual(self.run_hook("Done.", session_id="sid-other"), (0, ""))
+        self.asks.unlink()  # an old session with no asks.tsv has no item
+        self.assertEqual(self.run_hook("Done."), (0, ""))
+
+    def test_an_ended_row_is_not_the_stopping_session(self):
+        (self.root / "sessions" / "kit-a.md").write_text("---\nsession: kit-a\nsession_id: sid-1\nstatus: ended\n---\n",
+                                                         encoding="utf-8")
+        self.assertEqual(self.run_hook("Done."), (0, ""))
+
+    def test_missing_rows_reads_table_cells_only(self):
+        items = [{"id": "a:1", "link": "https://x.example/1"}, {"id": "a:2", "link": "-"}, {"id": "a:3", "link": "pane w2"},
+                 {"id": "a:4", "link": "https://x.example/4"}]
+        text = "see https://x.example/1\n| a | pane w2 |\n| b | <https://x.example/4> |\n"
+        self.assertEqual([i["id"] for i in carousel_check.missing_rows(items, text)], ["a:1", "a:2"])
+
+
+class ClosingTableIsNoProseAsk(unittest.TestCase):
+    """The closing table of user actions never trips #805's prose-ask block; a prose ask above it still does."""
+
+    TABLE = ("| id | action | link | since | state |\n|---|---|---|---|---|\n"
+             "| kit-a:1 | merge word awaits your go | https://git.example/pull/4 | 2026-12-01 10:00 UTC (9d) | now |\n"
+             "| kit-a:2 | the deploy, waiting for you | https://ci.example/d/2 | 2026-12-01 10:00 UTC (9d) | now |\n"
+             "| kit-a:3 | send it? | pane w3 | 2026-12-01 10:00 UTC (9d) | optional |\n")
+
+    def test_a_table_with_ask_wording_is_no_prose_ask(self):
+        self.assertEqual(carousel_check.kind("Merged the change.\n\n" + self.TABLE), "")
+        self.assertEqual(hook([user(), says("Merged the change.\n\n" + self.TABLE)]), (0, ""))
+
+    def test_a_prose_ask_above_the_table_still_blocks(self):
+        self.assertEqual(carousel_check.kind("Merged.\nWhich tag should the release use?\n\n" + self.TABLE), "question")
+        code, out = hook([user(), says("Merged.\nLet me know if you want it shipped.\n\n" + self.TABLE)])
+        self.assertEqual(sorted(json.loads(out)), ["decision", "reason"])
 
 
 class BlocksOnce(unittest.TestCase):
