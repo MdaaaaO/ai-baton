@@ -41,6 +41,10 @@ class BotVerdict(unittest.TestCase):
         (self.env_dir / "config.json").write_text(
             json.dumps({"github": {"review_bot": review_bot, "sandbox_token_prefix": ""}}), encoding="utf-8")
 
+    def write_per_repo(self, machine: str, entries: dict) -> None:
+        (self.env_dir / "config.json").write_text(json.dumps(
+            {"github": {"review_bot": machine, "review_bots": entries, "sandbox_token_prefix": ""}}), encoding="utf-8")
+
     def run_verdict(self, reviews: list | None = None, *extra_args: str,
                      routes: dict | None = None) -> subprocess.CompletedProcess:
         r = routes if routes is not None else {f"pulls/{PR}/reviews": json.dumps(reviews or [])}
@@ -77,6 +81,19 @@ class BotVerdict(unittest.TestCase):
         self.write_config("")
         r = self.run_verdict([])
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+    def test_a_repo_whose_bot_is_off_exits_two_while_a_second_repo_keeps_the_machine_bot(self):
+        # fails on origin/main: the script read the machine-wide key only, so o/r got the bot too
+        self.write_per_repo(BOT, {REPO: ""})
+        self.assertEqual(self.run_verdict([self.review("🟢")]).returncode, 2)
+        write_gh_stub(self.bin, {f"pulls/{PR}/reviews": json.dumps([self.review("🟢")])}, self.log)
+        env = {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "CONTEXT_ROOT": str(self.tmp / "ws" / ".context")}
+        r = subprocess.run(["bash", str(SCRIPT), "o/second", PR, FULL], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.stdout.strip(), "green", r.stderr)
+
+    def test_a_repo_entry_names_its_own_bot_over_the_machine_wide_one(self):
+        self.write_per_repo("other-bot[bot]", {REPO: BOT})
+        self.assertEqual(self.run_verdict([self.review("🔴")]).stdout.strip(), "red")
 
     def test_gh_api_failure_exits_one_never_read_as_no_change(self):
         r = self.run_verdict(routes={f"pulls/{PR}/reviews": (1, "", "gh: simulated failure")})

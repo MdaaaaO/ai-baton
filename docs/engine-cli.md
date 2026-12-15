@@ -66,7 +66,7 @@ Kit / config (env fact store .context/reference/env/):
   make -C $BATON/context-db review-gate [BASE=origin/main] [SKIP_BUMP=1]  # tier 0 of the review: leak shapes on added lines, bumps
   make -C $BATON/context-db review-gate-tree                                # leak shapes over EVERY tracked file (#95), not the diff
   make -C $BATON/context-db review-evidence [BASE=origin/main]           # the evidence file the reviewer reads (.review/evidence.md)
-  make -C $BATON/context-db test [T=test_kb] [JOBS=N] # the engine's stdlib unittest suite (context-db/tests/) on a throw-away store; T= runs one file, JOBS= caps the parallel modules
+  make -C $BATON/context-db test [T=test_kb] [JOBS=N] [TEST_SHARD=1/3] # the engine's stdlib unittest suite (context-db/tests/) on a throw-away store; T= runs one file, JOBS= caps the parallel modules, TEST_SHARD=I/N one balanced part of the modules
   make -C $BATON/context-db eval-check                # static check of evals/ (no tokens): case format, trigger suites
   make -C $BATON/context-db eval [SKILL=pr-open] [MODEL=sonnet] [RUNS=3] [JOBS=4] [JSON_DIR=<dir>]  # run the eval suite (SPENDS TOKENS)
   make -C $BATON/context-db sync-check                # warn when the kit checkout is ahead of origin or the last sync errored
@@ -229,6 +229,10 @@ Usage from shell:       python3 kit_profile.py                # environment name
                                                                #   {login, owner, bots, owner_teams, review_bot}: the login
                                                                #   from identity, the rest from github.* in the store; exit 1
                                                                #   + one stderr line per --need fact that is empty
+                        python3 kit_profile.py review-bot <owner/repo>  # the review bot's login for that repo: its entry in
+                                                               #   github.review_bots (a login, or "" = off there), else github.review_bot;
+                                                               #   prints it (empty line = no bot); exit 1 when neither key is in
+                                                               #   the store, 2 on a bad repo or a non-string entry
                         python3 kit_profile.py scratch [--stable] [sub]  # scratch dir, created: per session (0700, $XDG_RUNTIME_DIR/ai-baton-kit/ or <tmp>/ai-baton-kit-<uid>/; KIT_SCRATCH overrides; exit 2 on a symlinked/foreign root), or --stable per user (survives logout)
                         python3 kit_profile.py scratch --sweep-orphan-pr-review  # remove pr-review/ subtrees of dead owners (a gone pid-<n>; or no live recorded pid, no live registry row, and no file modified for 24 h); exit 2 on a bad scratch root
                         python3 kit_profile.py scratch --sweep-pr-review  # wind-down: remove this session's own pr-review/ scratch subtree only (next.md, session-name stay); exit 2 on a symlinked/escaping one
