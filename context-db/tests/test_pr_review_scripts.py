@@ -770,6 +770,11 @@ class BodyMode(unittest.TestCase):
                 self.assertEqual(r.returncode, 2, r.stderr)
                 self.assertIn(cause, r.stderr)
 
+    def test_an_empty_body_is_refused_for_an_approve_too(self):
+        r = self.run_body("", "APPROVE")  # the approve gate can refuse (exit 8): the post then falls back to a COMMENT of this body
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("empty COMMENT review", r.stderr)
+
     def test_a_clean_body_and_a_comment_with_approve_only_wording_pass(self):
         self.assertEqual(self.run_body("Checked: a.py.", "APPROVE").returncode, 0)
         self.assertEqual(self.run_body("auto-approved by a bot", "COMMENT").returncode, 0)

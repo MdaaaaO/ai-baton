@@ -517,6 +517,14 @@ class CheckMode(PostBase):
                 self.assertIn(cause, p.stdout + p.stderr)
                 self.assertIn(cause, c.stdout)
 
+    def test_an_empty_body_fails_the_check_for_an_approve_too(self):
+        # not a WORDING case: with a passing gate the post would send this APPROVE; the check cannot know the gate's verdict
+        self.config(approve_on_clean="live")
+        self.bundle(body="")
+        r = self.check()
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("empty COMMENT review", self.one_line(r))
+
     def test_the_wording_rules_that_bind_only_an_approve_do_not_bind_a_comment(self):
         self.config(approve_on_clean="off")
         self.bundle(body="auto-approved by a bot, a\nb\nc\nd")

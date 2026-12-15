@@ -71,7 +71,7 @@
 #   body rules of submit-review.sh: at most 3 lines and 300 characters, no attribution wording ("auto-approved", "by a bot"). For
 #   every draft, whatever event the post builds, it applies the rules it asks of `submit-review.sh body` (the one home the post
 #   path shares): no "Checked and fine", no "Not checked" beside a CI phrase, no body over 300 characters beside inline comments,
-#   and, for a COMMENT, no empty body without inline comments. A COMMENT has none of the APPROVE rules. It reads no
+#   and no empty body without inline comments (an APPROVE the gate refuses falls back to a COMMENT). A COMMENT has none of the APPROVE rules. It reads no
 #   ledger or GitHub, writes nothing and removes nothing: exit 0 with `check ok`, or exit 2 with the one line that names the cause.
 # Interactive (--interactive): the walk of reference/walk.md is unchanged; this builds $CTX/request.json from it: event
 #   and body from walk.json, one inline comment per finding whose decision is `post` (its `comment`, path, line, side, and

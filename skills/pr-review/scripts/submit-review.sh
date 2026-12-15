@@ -168,7 +168,7 @@ body_approve_rules(){
   [ -z "$autobad" ] || { echo "error: $( [ "$2" = 1 ] && echo --auto || echo --auto-comment) refuses the APPROVE: $autobad — an unattended approve is a scope line of at most 3 lines and 300 characters$( [ "$2" = 1 ] && echo ', no inline comment') (review-writing.md § Body)" >&2; return 2; }
   return 0; }
 # body: post.sh's local check of the draft body, the rules the --auto-comment path applies for EVENT (COMMENT or APPROVE), in the
-# post's order; no gh call, no ledger or config read, no write. Exit 0, or 2 with the post's own error line.
+# post's order (the empty-body rule holds for both events: a refused APPROVE posts as a COMMENT); no gh call, no ledger or config read, no write. Exit 0, or 2 with the post's own error line.
 if [ "${1:-}" = body ]; then
   shift; req=""; ev=""
   while [ $# -gt 0 ]; do case $1 in
@@ -178,7 +178,7 @@ if [ "${1:-}" = body ]; then
   [ -f "$req" ] && { [ "$ev" = COMMENT ] || [ "$ev" = APPROVE ]; } || { echo "usage: submit-review.sh body --request FILE --event COMMENT|APPROVE" >&2; exit 2; }
   jq -e 'type=="object" and (.body|type=="string") and (.comments|type=="array")' "$req" >/dev/null 2>&1 \
     || { echo "error: request shape invalid (body, comments)" >&2; exit 2; }
-  body_empty_comment "$req" "$ev" || exit 2
+  body_empty_comment "$req" COMMENT || exit 2  # for either event: an APPROVE the gate refuses (exit 8) falls back to a COMMENT with this body
   body_checked_fine "$req" || exit 2
   bw=$(body_warn "$req")
   [ -z "$bw" ] || { echo "error: --auto-comment refuses the request: $bw — review-writing.md § Body" >&2; exit 2; }
