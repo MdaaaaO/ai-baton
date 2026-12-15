@@ -64,6 +64,29 @@ case "$*" in
 esac
 """
 
+# Bot mode, CLEAN + APPROVED, for phase 1's request: STUB_PENDING is the requested_reviewers listing (one login per line),
+# STUB_PENDING_FAIL fails that read, STUB_POST_FAIL refuses the POST. The verdict comes from STUB_REVIEWS.
+GH_STUB_BOT = r"""#!/bin/bash
+echo "$*" >> "$STUB_LOG"
+case "$*" in
+  *"--json mergeStateStatus"*) echo CLEAN ;;
+  *"--json headRefOid,mergeStateStatus,reviewDecision"*)
+    printf '%s|CLEAN|APPROVED\n' "${FULL:0:9}" ;;
+  *"--json headRefOid -q .headRefOid[0:9]"*) echo "${FULL:0:9}" ;;
+  *"--json headRefOid -q .headRefOid"*) echo "$FULL" ;;
+  *"api graphql"*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}' ;;
+  *"--jq .merged_at"*) echo "2026-01-01T12:00:00Z" ;;
+  *"-X DELETE"*"requested_reviewers"*) exit 0 ;;
+  *"-X POST"*"requested_reviewers"*) if [ -n "${STUB_POST_FAIL:-}" ]; then echo "gh: HTTP 422 simulated" >&2; exit 1; fi; exit 0 ;;
+  *"pulls/7/requested_reviewers"*)
+    [ -n "${STUB_PENDING_FAIL:-}" ] && { echo "gh: HTTP 500 simulated" >&2; exit 1; }
+    printf '%s' "${STUB_PENDING:-}" ;;
+  *"pulls/7/reviews?per_page=100"*) echo "$STUB_REVIEWS" ;;
+  "pr merge"*) echo "merged" ;;
+  *) echo "stub gh: unexpected call: $*" >&2; exit 9 ;;
+esac
+"""
+
 
 # A no-op `sleep` first on the test's PATH keeps every call and its retry or poll, without the wait (the pattern of
 # test_pr_review_voice.py); the shim run that justified it is in the PR body.
@@ -298,9 +321,81 @@ class ForceReviewOnBehind(unittest.TestCase):
         self.assertIn("re-request to test-review-bot failed", r.stdout)
         self.assertNotIn("MERGED", r.stdout)
         calls = self.calls()
-        # phase 1's wait_verdict runs once; a fixed force_review returns before phase 2 ever calls wait_verdict again
-        self.assertEqual(calls.count("pulls/7/reviews?per_page=100"), 1, calls)
+        # phase 1 reads the verdict twice (the request check, then wait_verdict); a fixed force_review returns before
+        # phase 2 ever calls wait_verdict again
+        self.assertEqual(calls.count("pulls/7/reviews?per_page=100"), 2, calls)
         self.assertNotIn("-X POST repos/o/r/pulls/7/requested_reviewers", calls)  # DELETE failed — POST never attempted
+
+
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
+class Phase1BotRequest(unittest.TestCase):
+    """Phase 1 asks for the bot's review once when the head has no verdict and no pending request."""
+    GREEN = [{"user": {"login": "test-review-bot"}, "commit_id": FULL, "body": "### Assessment: 🟢 fine"}]
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kit-prmerge-p1-test."))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        (self.tmp / "bin").mkdir()
+        gh = self.tmp / "bin" / "gh"
+        gh.write_text(GH_STUB_BOT)
+        gh.chmod(0o755)
+        no_wait(self.tmp / "bin")
+        env_dir = self.tmp / "ws" / ".context" / "reference" / "env"
+        env_dir.mkdir(parents=True)
+        (env_dir / "config.json").write_text(json.dumps({"github": {"review_bot": "test-review-bot", "sandbox_token_prefix": ""}}))
+        self.log = self.tmp / "gh.log"
+
+    def run_merge(self, reviews, pin=None, **extra):
+        env = {k: v for k, v in os.environ.items() if k not in ("PR_WATCH_BOT_LOGIN", "GH_TOKEN")}
+        env.update(PATH=f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}", CONTEXT_ROOT=str(self.tmp / "ws" / ".context"),
+                   STUB_LOG=str(self.log), STUB_REVIEWS=json.dumps(reviews), FULL=FULL)
+        env.update(extra)
+        args = ["bash", str(SCRIPT), "o/r", "7"] + ([pin] if pin else [])
+        return subprocess.run(args, env=env, capture_output=True, text=True, timeout=60)
+
+    def calls(self) -> str:
+        return self.log.read_text() if self.log.exists() else ""
+
+    def test_dw1_no_verdict_and_no_pending_request_requests_the_bot_once(self):
+        # fails on origin/main: phase 1 only waited, so no DELETE/POST was ever sent and the wait ran its 40 tries
+        r = self.run_merge([], STUB_PENDING="")
+        calls = self.calls()
+        self.assertEqual(calls.count("-X DELETE repos/o/r/pulls/7/requested_reviewers"), 1, calls)
+        self.assertEqual(calls.count("-X POST repos/o/r/pulls/7/requested_reviewers"), 1, calls)
+        self.assertEqual(r.stdout.count(f"phase 1: no bot request on {FULL[:9]} — re-requested"), 1, r.stdout)
+        self.assertIn("TIMEOUT", r.stdout)  # the stub never posts a verdict: the wait itself is unchanged
+
+    def test_dw2_a_pending_request_gets_no_re_request_and_the_wait_goes_on(self):
+        r = self.run_merge([], STUB_PENDING="other\nTest-Review-Bot\n")
+        calls = self.calls()
+        self.assertNotIn("-X DELETE", calls)
+        self.assertNotIn("-X POST", calls)
+        self.assertNotIn("re-requested", r.stdout)
+        self.assertIn("TIMEOUT", r.stdout)
+
+    def test_a_verdict_on_the_head_needs_no_request_and_no_read(self):
+        r = self.run_merge(self.GREEN)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("requested_reviewers", self.calls())
+
+    def test_a_failed_read_of_the_pending_requests_is_an_error_line_not_a_wait(self):
+        r = self.run_merge([], STUB_PENDING_FAIL="1")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("ERROR o/r#7", r.stdout)
+        self.assertNotIn("-X DELETE", self.calls())
+
+    def test_a_refused_request_is_printed_and_the_wait_goes_on(self):
+        # Decided: some bots review by a workflow and cannot be requested; the refusal must not end a run that waited before
+        r = self.run_merge([], STUB_POST_FAIL="1")
+        self.assertIn("ERROR o/r#7", r.stdout)
+        self.assertIn("was refused — waiting for a review as before", r.stdout)
+        self.assertIn("TIMEOUT", r.stdout)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+
+    def test_a_pinned_head_allows_the_request(self):
+        r = self.run_merge([], pin=FULL[:12], STUB_PENDING="")
+        self.assertIn("re-requested", r.stdout)
+        self.assertEqual(self.calls().count("-X POST"), 1)
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")

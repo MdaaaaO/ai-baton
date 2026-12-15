@@ -2,8 +2,8 @@
 name: pr-watch
 description: "Low-noise PR watch: one Monitor per repo/session surfaces only actionable events, triages via `pr-event-brief`, keeps branches synced, merges via `pr-merge.sh` once gates hold. Use when your session owns an open PR."
 metadata:
-  version: "40"
-  updated: "2026-12-10"
+  version: "41"
+  updated: "2026-12-15"
   reviewed: "2026-11-04"
 ---
 
@@ -109,7 +109,7 @@ Monitor({
 })
 ```
 
-It waits for the bot's Assessment on the current head, syncs a BEHIND branch and forces a re-review, then
+It waits for the bot's Assessment on the current head (requesting the bot once when the head has no verdict and no pending request), syncs a BEHIND branch and forces a re-review, then
 squash-merges on `CLEAN` (or `UNSTABLE` with every required check green: other checks may still be pending or red,
 and the output names them) + `reviewDecision APPROVED` + zero unresolved threads, confirmed by re-reading `merged_at`.
 Exit 0 = merged; 1 = a gate or the merge failed, or a required check failed (one-line reason — act, then rerun);

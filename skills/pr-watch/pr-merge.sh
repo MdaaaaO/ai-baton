@@ -1,6 +1,6 @@
 #!/bin/bash
 # pr-merge.sh <owner/repo> <pr> [<expected_head_sha>] — run the merge gates (bot review + approval + 0 open threads) and squash-merge when they hold.
-#   phase 1: wait for the review bot's Assessment on the CURRENT head (review object, via bot-verdict.sh) — skipped
+#   phase 1: wait for the review bot's Assessment on the CURRENT head (review object, via bot-verdict.sh); a head with no verdict and no pending bot request is requested once first — skipped
 #     entirely when the repo's review bot is empty (github.review_bots, else github.review_bot; no-bot mode gates on CI + human review only; one line at start says which)
 #   phase 2: if BEHIND, update-branch (with expected_head_sha), force a full bot review on the merge head by
 #     removing and re-adding the bot as a requested reviewer when in bot mode, wait again
@@ -9,6 +9,7 @@
 #   refuses at start when the PR's head differs, stops (exit 1) on a BEHIND PR instead of running update-branch — a
 #   moved head needs a new READY — and merges with `--match-head-commit <full sha>`. Without the pin nothing changes:
 #   a BEHIND PR is updated (phase 2) and the squash-merge carries no head match.
+# Phase 1 requests the bot once when the head has no verdict and no pending request (a pinned head allows it: no head moves).
 # Every gh listing is paginated (per_page=100 + --paginate, reviewThreads cursor-looped): a PR with >30 reviews
 # or >100 threads otherwise hides the newest verdict / an open thread and the wait never ends.
 # Every gh/graphql call below checks its own exit status: a failed query is an ERROR line (to stdout — the
@@ -115,6 +116,22 @@ unstable_gate(){
   echo "UNSTABLE with every required check green on $H — merging; not green, not required: ${other:-none}"; return 0
 }
 
+# Phase 1 only, before the first wait: a head with no verdict AND no pending bot request is waiting for a review nobody
+# asked for (a review workflow that does not run on push), so request it once. A verdict already there, or the bot in
+# requested_reviewers, means no request. Returns 0 to go on to wait_verdict, 1 when a read failed (ERROR line printed).
+# A refused request is printed and the wait goes on as before: some bots review by a workflow and cannot be requested.
+request_if_unasked(){
+  local h=$1 v rc pend
+  v=$(verdict_on "$h"); rc=$?
+  [ $rc -eq 0 ] || { [ $rc -ne 1 ] || err_line; return 1; }
+  [ "$v" = none ] || return 0
+  pend=$(gh api --paginate "repos/$R/pulls/$PR/requested_reviewers" --jq '.users[].login' 2>"$ERRF") || { err_line; return 1; }
+  if printf '%s\n' "$pend" | grep -qixF -- "$bot"; then return 0; fi
+  echo "phase 1: no bot request on $h — re-requested"
+  force_review || echo "phase 1: the request to $bot was refused — waiting for a review as before"
+  return 0
+}
+
 wait_verdict(){
   local h=$1 v rc
   for _ in $(seq 1 40); do
@@ -150,7 +167,7 @@ if [ -n "$bot" ]; then echo "pr-merge: bot mode — gating on $bot Assessment + 
 else echo "pr-merge: no-bot mode (no review bot for this repo) — gating on CI + human review only"; fi
 echo "pr-merge: watching $R#$PR until merge — no separate pr-watch needed"  # this run IS the PR's watch (session-register step 4)
 echo "phase 1: head $H"
-if [ -n "$bot" ]; then wait_verdict "$H"; wvrc=$?; [ $wvrc -eq 0 ] || { [ $wvrc -eq 3 ] && exit 3; exit 1; }; fi
+if [ -n "$bot" ]; then request_if_unasked "$H" || exit 1; wait_verdict "$H"; wvrc=$?; [ $wvrc -eq 0 ] || { [ $wvrc -eq 3 ] && exit 3; exit 1; }; fi
 ot=$(open_threads); [ $? -eq 0 ] || { err_line; exit 1; }
 [ "$ot" = "0" ] || { echo "open threads after verdict — resolve them, then rerun"; exit 1; }
 st=$(merge_state); [ -n "$st" ] || { err_line; exit 1; }
