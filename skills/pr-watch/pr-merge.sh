@@ -126,7 +126,7 @@ unstable_gate(){
 # A refusal is an expected outcome for a bot that reviews by a workflow: one line, no ERROR, and the wait goes on.
 GRACE_POLLS=10
 wait_verdict(){
-  local h=$1 ask=${2:-} v rc n pend msg asked=0
+  local h=$1 ask=${2:-} v rc n pend asked=0
   for n in $(seq 1 40); do
     v=$(verdict_on "$h"); rc=$?
     case $rc in
