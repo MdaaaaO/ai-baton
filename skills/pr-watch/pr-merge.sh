@@ -1,7 +1,7 @@
 #!/bin/bash
 # pr-merge.sh <owner/repo> <pr> [<expected_head_sha>] — run the merge gates (bot review + approval + 0 open threads) and squash-merge when they hold.
-#   phase 1: wait for the review bot's Assessment on the CURRENT head (review object, via bot-verdict.sh); a head with no verdict and no pending bot request is requested once first — skipped
-#     entirely when the repo's review bot is empty (github.review_bots, else github.review_bot; no-bot mode gates on CI + human review only; one line at start says which)
+#   phase 1: wait for the review bot's Assessment on the CURRENT head (review object, via bot-verdict.sh) — skipped
+#     entirely when the repo's review bot is empty (github.review_bots, else github.review_bot; no-bot mode gates on CI + human review only; one line at start says which). In bot mode a head with no verdict and no pending bot request is requested once first (a pinned head allows it: no head moves).
 #   phase 2: if BEHIND, update-branch (with expected_head_sha), force a full bot review on the merge head by
 #     removing and re-adding the bot as a requested reviewer when in bot mode, wait again
 #   phase 3: squash-merge once state is CLEAN, reviewDecision APPROVED, 0 unresolved threads
@@ -9,7 +9,6 @@
 #   refuses at start when the PR's head differs, stops (exit 1) on a BEHIND PR instead of running update-branch — a
 #   moved head needs a new READY — and merges with `--match-head-commit <full sha>`. Without the pin nothing changes:
 #   a BEHIND PR is updated (phase 2) and the squash-merge carries no head match.
-# Phase 1 requests the bot once when the head has no verdict and no pending request (a pinned head allows it: no head moves).
 # Every gh listing is paginated (per_page=100 + --paginate, reviewThreads cursor-looped): a PR with >30 reviews
 # or >100 threads otherwise hides the newest verdict / an open thread and the wait never ends.
 # Every gh/graphql call below checks its own exit status: a failed query is an ERROR line (to stdout — the
@@ -127,8 +126,8 @@ request_if_unasked(){
   [ "$v" = none ] || return 0
   pend=$(gh api --paginate "repos/$R/pulls/$PR/requested_reviewers" --jq '.users[].login' 2>"$ERRF") || { err_line; return 1; }
   if printf '%s\n' "$pend" | grep -qixF -- "$bot"; then return 0; fi
-  echo "phase 1: no bot request on $h — re-requested"
-  force_review || echo "phase 1: the request to $bot was refused — waiting for a review as before"
+  if force_review; then echo "phase 1: no bot request on $h — re-requested"
+  else echo "phase 1: the request to $bot was refused — waiting for a review as before"; fi
   return 0
 }
 

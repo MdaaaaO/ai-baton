@@ -389,6 +389,7 @@ class Phase1BotRequest(unittest.TestCase):
         r = self.run_merge([], STUB_POST_FAIL="1")
         self.assertIn("ERROR o/r#7", r.stdout)
         self.assertIn("was refused — waiting for a review as before", r.stdout)
+        self.assertNotIn("re-requested", r.stdout)
         self.assertIn("TIMEOUT", r.stdout)
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
 
