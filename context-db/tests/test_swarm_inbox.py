@@ -145,6 +145,78 @@ class Local(Case):
         self.assertIn("ref=aaa1", self.out("local", KEY))
 
 
+    def test_acks_give_no_item_and_a_repeated_id_gives_one_but_the_mark_counts_all(self):
+        """DW-1: two ACK records and a READY present twice give one item; READ-TO counts every record read."""
+        ready = self.rec("READY", "7", "2026-11-01T09:00:00Z", "bbb1")
+        self.box("lane-7", "out", self.rec("CLAIMED", "7", "2026-11-01T08:00:00Z", "bbb0"), ready,
+                 dict(ready, resent=True, at="2026-11-01T09:30:00Z"))
+        self.box("orchestrator", "in", self.rec("ACK", "5", "2026-11-01T10:00:00Z", "ccc1"),
+                 self.rec("ACK", "5", "2026-11-01T10:01:00Z", "ccc2"))
+        out = self.out("local", KEY).splitlines()
+        items = [x for x in out if x.startswith("ITEM")]
+        self.assertEqual(len([x for x in items if "ref=bbb1" in x]), 1, items)
+        self.assertFalse([x for x in items if "ACK" in x or "ref=ccc" in x], items)
+        self.assertEqual(out[-1], "READ-TO lane-7/out=3 orchestrator/in=2")
+
+    def test_a_legacy_box_with_two_lines_on_one_id_yields_both_the_second_marked(self):
+        """A box written before `send` refused it: CLAIMED and READY on one id. Neither is lost."""
+        c = self.rec("CLAIMED", "7", "2026-11-01T08:00:00Z", "bbb1")
+        r = self.rec("READY", "7", "2026-11-01T09:00:00Z", "bbb1")
+        self.box("lane-7", "out", c, r, dict(r, resent=True))
+        out = self.out("local", KEY).splitlines()
+        items = [x for x in out if x.startswith("ITEM")]
+        self.assertEqual(len(items), 2, items)
+        self.assertIn("ref=bbb1 ", items[0])
+        self.assertIn("ref=bbb1!conflict", items[1])
+        self.assertIn("READY 7", items[1])
+        self.assertEqual(out[-1], "READ-TO lane-7/out=3")
+
+    A = 'READY 811 a1b2c3d v=1 id=bbb222 from=lane-7 note="x y"'
+    B = "READY  811 a1b2c3d from=lane-7 v=1 id=bbb222 note='x y'"
+
+    def send_cli(self, line: str) -> None:
+        bin_ = HERE.parent / "bin" / "swarm_msg.py"
+        p = subprocess.run([sys.executable, str(bin_), "send", "--key", KEY, "lane-7", line], capture_output=True,
+                           text=True, env=self.env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_a_respelled_copy_after_the_mark_is_no_item_and_no_conflict(self):
+        self.send_cli(self.A)
+        self.assertIn("ref=bbb222 ", self.out("local", KEY))
+        self.out("mark", KEY, "lane-7/out=1")
+        self.send_cli(self.B)
+        out = self.out("local", KEY)
+        self.assertNotIn("bbb222", out)
+        self.assertNotIn("conflict", out)
+
+    def test_a_respelled_copy_unread_in_one_sweep_is_one_item_both_orders(self):
+        for first, second in ((self.A, self.B), (self.B, self.A)):
+            (self.dir / "lane-7" / "out.ndjson").unlink(missing_ok=True)
+            self.send_cli(first)
+            self.send_cli(second)
+            items = [x for x in self.out("local", KEY).splitlines() if x.startswith("ITEM")]
+            self.assertEqual(len(items), 1, items)
+            self.assertNotIn("conflict", items[0])
+
+    def test_a_legacy_box_with_two_spellings_gives_one_item(self):
+        recs = [{"word": "READY", "ticket": "811", "line": ln, "id": "bbb222", "from": "lane-7", "at": "2026-11-01T09:00:00Z"}
+                for ln in (self.A, self.B)]
+        self.box("lane-7", "out", *recs)
+        items = [x for x in self.out("local", KEY).splitlines() if x.startswith("ITEM")]
+        self.assertEqual(len(items), 1, items)
+
+    def test_only_acks_unread_is_no_op_but_the_mark_still_moves(self):
+        self.box("orchestrator", "in", self.rec("ACK", "5", "2026-11-01T10:00:00Z", "ccc1"))
+        out = self.out("local", KEY).splitlines()
+        self.assertEqual(out, ["NO-OP", "READ-TO orchestrator/in=1"])
+
+    def test_a_line_over_300_characters_already_in_a_box_is_still_read(self):
+        long = "BLOCKED 7 input orchestrator v=1 id=ddd1 from=lane-7 note=" + "x" * 400
+        self.box("lane-7", "out", {"word": "BLOCKED", "ticket": "7", "line": long, "id": "ddd1", "from": "lane-7",
+                                   "at": "2026-11-01T09:00:00Z"})
+        self.assertIn("x" * 400, self.out("local", KEY))
+
+
 class Since(Case):
     def test_none_then_moves_forward_only(self):
         self.assertEqual(self.out("since", KEY).strip(), "none")

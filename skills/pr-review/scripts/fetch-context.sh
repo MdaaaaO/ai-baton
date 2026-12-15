@@ -714,8 +714,9 @@ head=$(jq -r .head.sha "$out/pr.json"); base=$(jq -r .base.sha "$out/pr.json"); 
 # approve_on_clean gate (submit-review.sh) can never read an old clean sheet as this head's
 if [ "$prev_head" != "$head" ]; then
   # post.log is NOT in the list: it is the record post.sh's exit 15 sends a person to read (post.sh header); a head move appends one separator line to it
+  # replies.json is the walk's reply decisions, drafted on one head: a reply loop resumed on a new head must re-draft, never post them
   # trivial.json and auto.json are the auto-runner's (agents/auto-runner.md), written again after every fetch: no reader needs them across a head move
-  HEADFILES="request.draft.json replies.draft.json walk.json kb.json request.json request.json.tmp trivial.json auto.json"
+  HEADFILES="request.draft.json replies.draft.json replies.json walk.json kb.json request.json request.json.tmp trivial.json auto.json"
   stale=$(cd "$out" && ls triage.json sheet.json traps.json ff.json impact.json $HEADFILES 2>/dev/null | tr '\n' ' ')
   # the bundle belongs to a head too: a bundle.json is the mark of a COMPLETE bundle, so it goes first
   rm -f "$out/bundle.json" "$out/bundle.json.tmp"; rm -rf "$out/head" "$out/base" "$out/diffs" "$out/repo-rules"

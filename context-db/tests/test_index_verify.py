@@ -37,6 +37,11 @@ def run(root: Path, script: str, *args: str, **extra: str) -> subprocess.Complet
                           capture_output=True, text=True)
 
 
+def pwned_markers(*dirs):
+    """Names of PWNED* entries directly in the given directories (os.listdir cannot recurse or touch a sibling)."""
+    return sorted(n for d in dirs for n in os.listdir(d) if n.startswith("PWNED"))
+
+
 class ContextRoot(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -766,7 +771,19 @@ class NewSh(ContextRoot):
                             f"TITLE={title}"], env=env_for(self.root), cwd=self.root, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(f"title: {title}\n", (self.root / "repos" / "mk-title.md").read_text(encoding="utf-8"))
-        self.assertEqual([p.name for p in self.root.parent.rglob("PWNED*")] + [p.name for p in BIN.parent.rglob("PWNED*")], [])
+        # a marker such a command makes lands in the cwd of the make call (self.root), in the dir `make -C` enters
+        # (BIN.parent) or in BIN (the `index` recipe runs `cd $(BIN)`)
+        self.assertEqual(pwned_markers(self.root, BIN.parent, BIN), [])
+
+    def test_pwned_markers_reads_only_the_named_directories(self):
+        a, b, sibling = (Path(tempfile.mkdtemp(dir=self.root)) for _ in range(3))
+        (a / "PWNED-x").write_text("", encoding="utf-8")
+        (a / "keep").write_text("", encoding="utf-8")
+        (b / "sub").mkdir()
+        (b / "sub" / "PWNED-deep").write_text("", encoding="utf-8")
+        (sibling / "PWNED-sib").write_text("", encoding="utf-8")
+        self.assertEqual(pwned_markers(a, b), ["PWNED-x"])
+        self.assertEqual(pwned_markers(b), [])
 
     def test_env_store_template_override_wins(self):
         tdir = self.root / "reference" / "env" / "_templates"

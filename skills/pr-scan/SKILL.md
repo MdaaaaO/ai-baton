@@ -2,8 +2,8 @@
 name: pr-scan
 description: "Review-queue sweep: direct and team requests, then open PRs minus bots, drafts and seen heads. A script renders the <=8-row brief or NO-OP in one call, no fork; hand a row to `pr-review`. Use when sweeping the queue, often armed with `/loop 2h /pr-scan` (`--monitor`, `--fork` options)."
 metadata:
-  version: "44"
-  updated: "2026-12-05"
+  version: "46"
+  updated: "2026-12-06"
   reviewed: "2026-12-03"
   facts: "github.display_names"
 argument-hint: "[--monitor [--every SECONDS] | --fork] [--days N] [--limit N (enrich cap, not row count — max_rows caps rows)] [--repo owner/name] [--pr owner/name#n]... [--no-cache]"
@@ -35,7 +35,7 @@ bash $BATON/skills/pr-scan/pr-scan.sh --brief --mark <arguments>
 
 The sweep keeps each candidate's fetched inputs in `enrich-cache.json` in the pr-review state dir, keyed by PR and `updatedAt`. An unchanged PR skips its pull and reviews calls. Four cases still call `gh`: a trivial-PR (A) row re-runs its trivial check; so does a direct/team row that failed only on transient reasons (CI, unresolved threads, a human changes-request) or that has no cached result (first seen as a sweep row); and a row you already reviewed on this head, or with your open thread, re-reads its threads. `--no-cache` forces a full enrichment.
 
-Decide **NO-OP vs brief**: if it prints `NO-OP` and exits 0 (the summary says `new=0` **and** `pending_auto=0`, with `hidden_new=0`: `reference/answer-format.md` § NO-OP holds the rule), answer with the single word `NO-OP` and nothing else. Then by exit code:
+Decide **NO-OP vs brief**: if it prints `NO-OP` and exits 0 (the summary says `new=0` **and** `pending_auto=0`, with `hidden_new=0` and `dead_new=0`: `reference/answer-format.md` § NO-OP holds the rule), answer with the single word `NO-OP` and nothing else. Then by exit code:
 
 - `NO-OP` with exit 1: a `gh` call failed, and a failed call is not an empty queue. Run `head -20 <run>/errors.txt`
   (`out=` in the stderr summary line) and tell the user in one line.
@@ -70,13 +70,13 @@ Cost: one billed wake per 30-minute expiry, so on a quiet session this costs mor
 
 **A single-PR watch** (`pr-review` step 8, `skills/pr-review/reference/walk.md` § 5c): `--every 1800 --pr <owner/repo>#<n>` (repeatable) sweeps only the named PRs. Both unattended gates are closed in that run (no AUTO lines), `latest` is not
 repointed, the other PRs' cache entries stay, and a typed key may name an org repo outside `sweep_repos` (a foreign owner or a malformed key is exit 2). It shares `.scan-monitor.lock` with the queue loop (one loop per workspace)
-but keeps its own tick stamp (`.scan-monitor.pr-<n>.stamp`). A row the watch announced counts as seen in the queue: the loop marks it `surfaced`, as a full tick does.
+but keeps its own tick stamp (`.scan-monitor.pr-<cksum>.stamp`, the checksum of its sorted `--pr` keys). A row the watch announced counts as seen in the queue: the loop marks it `surfaced`, as a full tick does.
 
 Each tick runs `pr-scan.sh --brief`, then prints at most one line, then marks the run it announced:
 
 | Line | What the session does |
 |---|---|
-| `PR QUEUE: <n> new · pending_auto=<k> · errors=<e> — read the brief: cat '<run>/brief.md'` | Read that file and show it to the user as it is. The loop marks the run after this line, so its `MARK` trailer is already done. Rows on the `**AUTO-COMMENT**` line go to `pr-review`'s unattended path. |
+| `PR QUEUE: <n> new · pending_auto=<k> [· runner_died=<d>] · errors=<e> — read the brief: cat '<run>/brief.md'` | Read that file and show it to the user as it is. The loop marks the run after this line, so its `MARK` trailer is already done. Rows on the `**AUTO-COMMENT**` line go to `pr-review`'s unattended path. |
 | `PR SCAN MARK FAILED rc=<n>: … run: bash … --mark-only --run '<run>'` | The brief was announced but not marked. Run that command once. |
 | `PR SCAN ERRORS: <first errors.txt line> — …` | The brief was NO-OP but a `gh` call failed. `head -20 <run>/errors.txt`, tell the user in one line. A failed call is not an empty queue. |
 | `PR SCAN FAILED rc=<n>: <last line>` | The sweep did not finish (exits below). Tell the user; fix the config or ledger the line names. |

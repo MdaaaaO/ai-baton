@@ -95,6 +95,13 @@ MATCHING_THREAD_GRAPHQL = json.dumps({"data": {"repository": {"pullRequest": {"r
                "comments": {"nodes": [{"author": {"login": "author"}, "body": "orig"}]}}]}}}}})
 
 
+# A no-op `sleep` first on the test's PATH keeps every call and its retry or poll, without the wait (the pattern of
+# test_pr_review_voice.py); the shim run that justified it is in the PR body.
+def no_wait(bin_dir: Path) -> None:
+    (bin_dir / "sleep").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "sleep").chmod(0o755)
+
+
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
 class FetchContextStub(unittest.TestCase):
     def setUp(self):
@@ -104,6 +111,7 @@ class FetchContextStub(unittest.TestCase):
         gh = self.tmp / "bin" / "gh"
         gh.write_text(GH_STUB)
         gh.chmod(0o755)
+        no_wait(self.tmp / "bin")
         self.env_dir = self.tmp / "ws" / ".context" / "reference" / "env"
         self.env_dir.mkdir(parents=True)
         self.env_dir.joinpath("config.json").write_text(json.dumps(
@@ -116,7 +124,7 @@ class FetchContextStub(unittest.TestCase):
         self.counters = self.tmp / "counters"
         self.counters.mkdir()
 
-    def run_fetch(self, files, kb_content=None, extra_env=None):
+    def run_fetch(self, files, kb_content=None, extra_env=None, timeout=60):
         if kb_content is not None:
             kb_dir = self.tmp / "ws" / ".context" / "pr-reviews"
             kb_dir.mkdir(parents=True, exist_ok=True)
@@ -136,7 +144,7 @@ class FetchContextStub(unittest.TestCase):
             env.update(extra_env)
         out = self.tmp / "out"
         r = subprocess.run(["bash", str(FETCH), REPO, PR, "--out", str(out)],
-                            env=env, capture_output=True, text=True, timeout=60)
+                            env=env, capture_output=True, text=True, timeout=timeout)
         return r, out
 
     # --- #505: the runner's sheet is bound to a head — a re-fetch on a new head must not leave the old one

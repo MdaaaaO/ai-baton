@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -194,6 +195,17 @@ class Hook(unittest.TestCase):
         lines = self.log_lines()
         self.assertEqual(len(lines), 1, lines)
         self.assertIn("not checked", lines[0])
+
+    def test_a_text_past_the_size_limit_is_denied_on_a_token_and_names_the_checks_it_skipped(self):
+        body = self.t / "big.md"
+        line = "an ordinary line of prose\n"
+        body.write_text(line * (ol.LINT_MAX // len(line) + 1) + f"the key is {TOKEN}\n", encoding="utf-8")
+        reason = self.denied(bash(f"gh pr comment 5 -F {body}"))
+        self.assertIn("GitHub token", reason)
+        self.assertIn("skipped in the body: local-path", reason)  # the warning rides along with the deny
+        self.assertNotIn(TOKEN, reason)
+        body.write_text(line * (ol.LINT_MAX // len(line) + 1), encoding="utf-8")
+        self.assertIn("skipped in the body: local-path", self.passes(bash(f"gh pr comment 5 -F {body}")))
 
     def test_a_missing_or_broken_env_store_still_denies_a_token(self):
         self.assertFalse(self.env_dir.exists())
@@ -383,8 +395,53 @@ class Hook(unittest.TestCase):
 
     def test_the_fast_path_pattern_is_outbound_lints(self):
         mod = self.load()
-        self.assertEqual(mod._POST_RE, ol.POST_CANDIDATE_RE.pattern)
+        self.assertEqual(mod._POST_RE, ol.POST_CANDIDATE_RE.pattern)  # the linear reading, one pattern in both
         self.assertEqual(mod._MCP_WRITE, ol.MCP_WRITE_RE.pattern)
+
+    def test_the_fast_path_answers_as_the_plain_pattern_it_replaced(self):
+        """The fast path's linear pattern gives origin/main's plain pattern's answer on random commands made of the
+        pieces it reads (a fixed seed, so a failure repeats)."""
+        import random
+        import re
+        mod = self.load()
+        plain = re.compile(
+            r"(?<![\w.-])gh\s+(?:api\b[^\n]*?(?:\s-[fFX]|\s--(?:field|raw-field|input|method)\b|\bgraphql\b)"
+            r"|(?:pr|issue)\s+(?:[^\n;&|]*\s)?(?:create|comment|edit|review|merge|close|reopen)\b"
+            r"|release\s+(?:create|edit)\b)"
+            r"|(?<![\w.-])git\b[^\n]*?\bcommit\b")
+        rnd = random.Random(931)
+        parts = ["gh", " ", "  ", "\n", "\\\n", "api", "pr", "issue", "release", "create", "comment", "edit", "-f",
+                 " -f", " --field", "graphql", "git", "commit", ";", "&", "|", "x", ".", "-", "review", "\t", "--input"]
+        for _ in range(3000):
+            cmd = "".join(rnd.choice(parts) for _ in range(rnd.randint(0, 40)))
+            self.assertEqual(mod._post_candidate(bash(cmd)), bool(plain.search(cmd.replace("\\\n", ""))), cmd)
+
+    def test_the_fast_path_stays_fast_on_a_run_of_git_words(self):
+        """DW-4: the hook's own candidate test once scanned a line of `git ` words to its end once per word (64 KB:
+        9 s, past half of the 10 s limit). A call that is no post, and one that posts after the run."""
+        for n in (65536, 1 << 20):
+            run = ("git " * (n // 4 + 1))[:n]
+            for cmd, posts in ((f"echo '{run}'", False), (f"echo '{run}'; gh pr comment 5 --body ok", True)):
+                with self.subTest(size=n, posts=posts):
+                    start = time.perf_counter()
+                    r = self.run_hook(bash(cmd))
+                    secs = time.perf_counter() - start
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertLess(secs, 5, f"{n} characters of git words took {secs:.2f} s")
+                    if not posts:
+                        self.assertEqual(r.stdout, "")
+
+    def test_a_body_past_body_max_is_denied_and_names_the_size(self):
+        """Past BODY_MAX nothing in the body is read, so the hook denies the call instead of failing open."""
+        big = self.t / "big.md"
+        with open(big, "w", encoding="utf-8") as f:
+            f.write("x" * (ol.BODY_MAX + 10))
+        reason = self.denied(bash(f"gh pr comment 5 --body-file {big}"))
+        self.assertIn("too-large", reason)
+        self.assertIn(str(ol.BODY_MAX + 10), reason)
+        self.assertIn(str(ol.BODY_MAX), reason)
+        big.write_text("x" * 100, encoding="utf-8")
+        self.assertNotIn("too-large", self.passes(bash(f"gh pr comment 5 --body-file {big}")))
 
 
 

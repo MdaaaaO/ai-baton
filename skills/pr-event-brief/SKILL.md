@@ -2,10 +2,10 @@
 name: pr-event-brief
 description: "Forked triage of one pr-watch event: reads reviews, threads, checks and mergeability; returns a ≤10-line brief with one ACTION. Invoke when a pr-watch Monitor emits an actionable event line."
 metadata:
-  version: "20"
-  updated: "2026-12-03"
-  reviewed: "2026-11-04"
-  facts: "github.review_bot"
+  version: "21"
+  updated: "2026-12-10"
+  reviewed: "2026-12-10"
+  facts: "github.review_bot,github.review_bots"
 argument-hint: <owner/repo> <pr_number> "<event line>"
 arguments: [repo, pr, event]
 context: fork
@@ -31,16 +31,20 @@ re-request or merge anything — the main session does that.
 ## Gather
 
 1. `repos/$repo/pulls/$pr` → `head.sha`, `mergeable_state`, `draft`, `requested_reviewers[].login`.
-2. Bot verdict — resolve the login exactly like the watcher does (`PR_WATCH_BOT_LOGIN` if set, else
-   `kit_profile.py get github.review_bot`), **checking its exit status apart from its value** (a failed
-   `kit_profile.py get` must never read the same as "no bot configured"), then pick one of three cases:
-   - **No bot on this machine**: the resolved login is empty **and** `$event` is not a `BOT REVIEW …`
-     line. Write `BOT: n/a` and skip straight to step 3 — most machines have no review bot; that is the
+2. Bot verdict — resolve the login for `$repo` exactly like the watcher does (`PR_WATCH_BOT_LOGIN` if set, else
+   `kit_profile.py review-bot $repo`: the repo's entry in `github.review_bots`, else `github.review_bot`), **checking
+   its exit status apart from its value** (a failed `kit_profile.py review-bot` must never read the same as "no bot
+   configured"), then pick one of four cases:
+   - **Resolve failed**: `kit_profile.py review-bot` exited non-zero (1: neither key is in the store; 2: a bad
+     entry) — it prints no login either, so this is never the next case. Write
+     `BOT: unverified (resolve failed: <first stderr line>)`, never `BOT: n/a`, and carry on with steps 3–6; never `RE-REQUEST-BOT`.
+   - **No bot for this repo**: the command exited 0, the resolved login is empty **and** `$event` is not a `BOT REVIEW …`
+     line. Write `BOT: n/a` and skip straight to step 3 — a repo with no review bot (or a machine with none) is the
      default, not a missing fact, and `NEEDS github.review_bot` would be the wrong story here.
-   - **Fork resolution failure**: the resolved login is empty **and** `$event` IS a `BOT REVIEW …` line —
+   - **Fork resolution failure**: the command exited 0, the resolved login is empty **and** `$event` IS a `BOT REVIEW …` line —
      the event only exists because the watcher itself matched a bot login, so an empty value here means
      *this fork* could not resolve it (the env var was set in the watcher's shell only, or a failed
-     `kit_profile.py get` read as empty), never "no bot on this machine". Write
+     `kit_profile.py review-bot` read as empty), never "no bot for this repo". Write
      `BOT: unverified (event says: <the event's green/yellow/red>)` and carry on with steps 3–6. Never
      `NEEDS github.review_bot`: that line is reserved for a missing row (`triage` agent rules), and
      `/env-init` would leave the key empty and re-spawn the fork in a loop.
@@ -62,7 +66,7 @@ re-request or merge anything — the main session does that.
    thread to check if any are bot-authored: a thread is bot-authored when its `author.login` matches that
    login either exactly or after adding/stripping a trailing `[bot]` (REST logins for an App bot are
    usually `name[bot]`; GraphQL `login` usually drops the suffix — check both spellings), **or** its
-   `author.__typename` is `Bot`. When step 2 instead landed on "No bot on this machine" or "Fork resolution
+   `author.__typename` is `Bot`. When step 2 instead landed on "No bot for this repo", "Resolve failed" or "Fork resolution
    failure" (no login to compare against), this check simply does not apply — no thread counts as
    bot-authored, whatever its `__typename` says. `first:100` is one page (gh-cli's own pagination trap,
    here on a GraphQL cursor rather than a REST offset): if `pageInfo.hasNextPage` comes back true, the
@@ -127,7 +131,7 @@ asked for a code change; `REDRAW` whenever `DIAGRAMS:` reads `DRIFT` on a real `
 this overrides every other rule above for that event (`docs/diagrams.md`'s contract), and `WHY` then
 names the check's own `<old> → <new>` (or `<bad> → <new>` on a malformed marker) rather than a fresh
 sentence. If a fact could not be fetched, write `unverified` in that slot. A `BOT: n/a`
-slot means this machine has no review bot at all — never `RE-REQUEST-BOT`, the merge gate is CI + human
+slot means this repo has no review bot (off in `github.review_bots`, or none configured) — never `RE-REQUEST-BOT`, the merge gate is CI + human
 review only. An `unverified` BOT slot
 on a `BOT REVIEW on <sha>` event whose `<sha>` (the watcher's short prefix) is a prefix of step 1's `head.sha` —
 `startswith`, the way the watcher compares heads — means the bot *has* reviewed this head

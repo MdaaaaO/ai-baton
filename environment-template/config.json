@@ -44,6 +44,7 @@
   "github": {
     "org": "<github org or user the team's repos live under>",
     "review_bot": "<login of the AI review bot that posts a verdict on PRs, or empty>",
+    "review_bots": {},
     "bots": [
       "dependabot[bot]",
       "renovate[bot]",
@@ -190,6 +191,8 @@
       "worker_forks": 4,
       "worker_minutes": null,
       "split_turns": 10,
+      "tokens": 4000000,
+      "cache_read": 50000000,
       "hard_stop": false
     }
   },

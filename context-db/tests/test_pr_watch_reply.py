@@ -210,6 +210,29 @@ class ReplyStub(unittest.TestCase):
         r = self.run_reply("Fixed in abc1234.", comment=True, issue_logins="tester", flags=("--again",))
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def write_bots(self, **github) -> None:
+        (self.tmp / "ws" / ".context" / "reference" / "env" / "config.json").write_text(json.dumps({
+            "github": {"sandbox_token_prefix": "", "bots": [], **github}, "tracker": {"repos": ["o/r"]}}))
+
+    def test_the_review_bot_is_skipped_only_in_a_repo_where_it_is_on(self):
+        # reply.sh resolves the bot for THIS repo: off for o/r, `rbot` is a person's login and its comment is the last one
+        self.write_bots(review_bot="rbot", review_bots={"o/r": ""})
+        r = self.run_reply("Fixed in abc1234.", comment=True, issue_logins="tester\nrbot")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.write_bots(review_bot="rbot", review_bots={"o/other": ""})  # no entry for o/r: the machine bot, skipped as before
+        r = self.run_reply("Fixed in abc1234.", comment=True, issue_logins="tester\nrbot")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.write_bots(review_bot="", review_bots={"o/r": "rbot"})
+        r = self.run_reply("Fixed in abc1234.", comment=True, issue_logins="tester\nrbot")
+        self.assertEqual(r.returncode, 1, r.stderr)
+
+    def test_a_bad_review_bots_entry_is_exit_2_not_no_bot(self):
+        self.write_bots(review_bot="", review_bots={"o/r": 5})
+        r = self.run_reply("Fixed in abc1234.", comment=True, issue_logins="tester\nrbot")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("cannot read the review bot", r.stderr)
+        self.assertFalse(self.posted.exists())
+
     def test_comment_mode_refuses_long_body(self):
         r = self.run_reply(" ".join(["w"] * 61), comment=True)
         self.assertEqual(r.returncode, 1, r.stderr)

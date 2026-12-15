@@ -14,7 +14,22 @@
     "**/_templates/**",
     "handoff/**",
     "on-call/handoff/**",
-    "state/**"
+    "state/**",
+    "sessions/archive/*/*",
+    "sessions/[!a]*/*",
+    "sessions/a[!r]*/*",
+    "sessions/a/*",
+    "sessions/ar[!c]*/*",
+    "sessions/ar/*",
+    "sessions/arc[!h]*/*",
+    "sessions/arc/*",
+    "sessions/arch[!i]*/*",
+    "sessions/arch/*",
+    "sessions/archi[!v]*/*",
+    "sessions/archi/*",
+    "sessions/archiv[!e]*/*",
+    "sessions/archiv/*",
+    "sessions/archive?*/*"
   ],
   "resolve": {
     "key_regex": "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+",

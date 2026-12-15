@@ -218,7 +218,10 @@ class BundleCoverage(unittest.TestCase):
         listed.write_text(json.dumps(files))
         gh = self.h.tmp / "bin" / "gh"
         gh.write_text(gh.read_text().replace("""printf '%s\\n' "$STUB_FILES_JSON";""", f"cat '{listed}';", 1))
-        r, out = self.run_fetch([], extra_env=self.pr_with_changed(3000))
+        # 3000 files is the script's own cap (FILES_CAP), so the list cannot shrink; the one call gets 360 s: its slowest hosted
+        # time is at most the whole module's 107.3 s (macOS leg of this PR's run; main's was 90.5 s, one run passed 60 s there), and
+        # 360 s is over three times that
+        r, out = self.run_fetch([], extra_env=self.pr_with_changed(3000), timeout=360)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         cov = json.loads((out / "bundle.json").read_text())["coverage"]
         self.assertEqual((cov["files_listed"], cov["files_complete"]), (3000, False))

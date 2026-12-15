@@ -72,7 +72,7 @@ sweep_tick() {
     tmo=""; command -v timeout >/dev/null 2>&1 && tmo="timeout 600"
     command -v gtimeout >/dev/null 2>&1 && [ -z "$tmo" ] && tmo="gtimeout 600"
     # shellcheck disable=SC2086
-    $tmo bash "$SWEEP_SCRIPT" --kill --min-ended-minutes 30 2>&1 | sed 's/^/sweep: /'
+    $tmo bash "$SWEEP_SCRIPT" --kill --min-ended-minutes 30 --caller heartbeat 2>&1 | sed 's/^/sweep: /'
     exit 0
   ) </dev/null &
   return 0

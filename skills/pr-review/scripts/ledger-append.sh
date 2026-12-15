@@ -5,6 +5,7 @@
 # the unattended path of `reference/runner.md`) or a script that marks rows (`pr-scan.sh --mark-only --run <dir>`) never
 # hand-rolls its own `flock`/`jq` append again. `submit-review.sh` and `reply-threads.sh` still append
 # their own ledger rows inline (their own `flock`/`jq`, not this script) — not callers of this one.
+# `/pr-review --self` ends its run with one `self_reviewed` row (repo, pr, head, fixed, skipped) through this script.
 #
 # Rows come from stdin: one or more lines, each a single-line, compact JSON object (JSONL) — exactly the
 # shape every row in the ledger already has (`{"repo","pr","head","status","ts",...}`; this script

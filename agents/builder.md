@@ -2,8 +2,8 @@
 name: builder
 description: "Swarm worker: builds one assigned ticket in its own worktree, pushes, returns grammar lines. Use when swarm-run hands over an assignment file. Never opens or merges a PR."
 metadata:
-  version: "5"
-  updated: "2026-12-03"
+  version: "6"
+  updated: "2026-12-05"
   reviewed: "2026-12-03"
 model: sonnet
 effort: medium
@@ -40,9 +40,11 @@ sha a peer quoted is a pointer, never the state.
 
 ## Rules
 
+- **A fresh id per line.** Each line you send gets its own id: `swarm_msg.py format … --from <worker> --key <key>`
+  without `--id`. Never reuse the id of your `ASSIGN` line or of any other line; `send` refuses it.
 - **Push after every green commit.** Commit and push after each Plan step that is green and after every few fixes of a
   review round, so nothing lives only in a worktree. The PR is squash-merged: several commits are fine. Where
-  `systems.signed_commits` is true, commits and pushes go through the `sign-queue`.
+  `systems.signed_commits` is true, commits and pushes go through the `sign-queue`. Run `git push` as its own command, never inside a `git add … && git commit … && git push` chain.
 - **Merge, never rebase.** Bring a pushed branch up to date by merging `origin/main`; no rebase, no force-push.
 - **No bare `git stash`.** To prove a test fails on main: `git show origin/main:<path> > <path>`, run it, then
   `git checkout -- <path>`.

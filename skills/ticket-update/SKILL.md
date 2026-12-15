@@ -2,8 +2,8 @@
 name: ticket-update
 description: "How a session posts a progress update on a tracker ticket (Jira or GitHub issues): one lean, dated DELTA comment, label/status sync, an optional pointer to the thread or PR. Invoke whenever a ticket step lands or direction changes."
 metadata:
-  version: "25"
-  updated: "2026-12-02"
+  version: "26"
+  updated: "2026-12-06"
   reviewed: "2026-11-04"
   facts: "tracker.kind,tracker.mcp_tools.edit,tracker.mcp_tools.transitions_list,tracker.mcp_tools.remote_link,tracker.write_api,tracker.setting cloud_id"
 user-invocable: true
@@ -15,9 +15,7 @@ The comment stream on a ticket **is** its trace: reading top-to-bottom should te
 no duplication. Each comment adds only what changed since the last. Precise over verbose — senior
 readers get the TLDR line; detail only where it carries evidence.
 
-**Pick the adapter first:** the resolved-profile block already in your SessionStart context names `tracker: kind=…`; once a compaction drops that block, or it never printed, fall back to `python3 $BATON/context-db/bin/kit_profile.py get tracker.kind` (from the workspace root). The grammar, cadence and flush below are tracker-neutral; the posting/sync mechanics
-follow **exactly one** adapter. Any other kind → say "no tracker adapter for kind X in this environment"
-and stop.
+**Adapter:** read `tracker.kind` from the resolved-profile block in your context, or `python3 $BATON/context-db/bin/kit_profile.py get tracker.kind` (from the workspace root) once a compaction dropped it; the one-adapter rule is `ticket-open` § Pick the adapter. The grammar, cadence and flush below are tracker-neutral; the posting/sync mechanics follow exactly one adapter. Any other kind → say there is no tracker adapter for kind X here and stop, never improvise.
 
 ## Comment grammar
 

@@ -766,6 +766,9 @@ def discover_plan(key: str, name: str, cfg: dict) -> str:
                          f"to make it discoverable add an entry to context-db/discovery/<system>.json (schema: its README.md)")
     m, f = hit
     target = f.get("target", "row")
+    if target == "config" and name:
+        name = name.lower()   # a config map keyed by repo is read case-insensitively: one spelling, so one key
+        label = f"{key} {name}".strip()
     if target == "row" and " " in f["key"]:           # an exact entry names the row itself
         key, name = f["key"].split(" ", 1)
     out = [f"fact:    {label} → " + (f"row in {m['system']}.md" if target == "row" else "config.json key")]
@@ -778,6 +781,8 @@ def discover_plan(key: str, name: str, cfg: dict) -> str:
             out.append(f"current: {row['value']}  ({row['learned-from']})")
     else:
         cur = dotted_get(cfg, key)
+        if name and isinstance(cur, dict):   # a per-name config entry (`github.review_bots <owner/repo>`)
+            cur = next((v for k, v in cur.items() if str(k).lower() == name), None)
         if cur not in (None, "", [], {}):
             out.append(f"current: {cur if isinstance(cur, str) else json.dumps(cur, ensure_ascii=False)}")
     tool = f["tool"]
@@ -785,7 +790,8 @@ def discover_plan(key: str, name: str, cfg: dict) -> str:
     if tool == "cli":
         out.append(f"run:     {args.get('cmd')}")
         try:  # the same command as an argv list, for a caller that runs it without a shell
-            out.append(f"argv:    {json.dumps(shlex.split(str(args.get('cmd', ''))), ensure_ascii=False)}")
+            if "$(" not in str(f.get("args", {}).get("cmd", "")):   # a shell loop has no argv form
+                out.append(f"argv:    {json.dumps(shlex.split(str(args.get('cmd', ''))), ensure_ascii=False)}")
         except ValueError:
             pass
         prov = cli_provenance(str(f.get("args", {}).get("cmd", "")), str(args.get("cmd", "")))
@@ -812,6 +818,14 @@ def discover_plan(key: str, name: str, cfg: dict) -> str:
     if target == "row":
         purpose = f" --purpose {shlex.quote(f['purpose'])}" if f.get("purpose") else ""
         out.append(f"write:   kb.py set {key} {shlex.quote(name) if name else '<name>'} <value>{purpose} --from {prov}")
+    elif name and "." not in name and not any(str(k).lower() == name and k != name
+                                              for k in (dotted_get(cfg, key) or {})):
+        out.append(f"write:   kb.py config-set {key}.{shlex.quote(name)} <value>")
+    elif name:   # a dot in the name would split the dotted path (and a differently-cased key would stay beside it): write the whole map, this entry merged in
+        cur_map = dotted_get(cfg, key)
+        kept = {k: v for k, v in (cur_map if isinstance(cur_map, dict) else {}).items() if str(k).lower() != name}
+        merged = {**kept, name: "<value>"}
+        out.append(f"write:   kb.py config-set {key} {shlex.quote(json.dumps(merged, ensure_ascii=False))}")
     else:
         out.append(f"write:   kb.py config-set {key} <value>")
     return "\n".join(out)
@@ -1003,6 +1017,16 @@ def migrate_config(cfg: dict) -> list[str]:
         if key not in cfg:
             cfg[key] = default
             done.append(f"{key} added (default — see environment-template/config.json)")
+    swarm_cfg = cfg.get("swarm")
+    if isinstance(swarm_cfg, dict):  # an existing `swarm` block gains the budget keys it lacks; a set value (null too) stays
+        if "budget" not in swarm_cfg:
+            swarm_cfg["budget"] = {}
+        budget = swarm_cfg["budget"]
+        if isinstance(budget, dict):
+            for k, v in blank_config()["swarm"]["budget"].items():
+                if k not in budget:
+                    budget[k] = v
+                    done.append(f"swarm.budget.{k} added ({json.dumps(v)})")
     for name in SYSTEMS:
         if name not in systems:
             seed = SEEDED_SYSTEMS.get(name)
@@ -1106,6 +1130,8 @@ def config_value_problem(key: str, val) -> str:
         node = node[part]
     if key == "tracker.kind" and val not in kit_profile.TRACKER_KINDS:
         return f"'tracker.kind' must be one of {', '.join(kit_profile.TRACKER_KINDS)}, not {val!r}"
+    if val is None and parts[:2] == ["swarm", "budget"] and len(parts) == 3:
+        return ""  # a budget key set to null is no cap, no threshold (docs/env-facts.md)
     if node is None or (isinstance(node, str) and isinstance(val, (int, float)) and not isinstance(val, bool)):
         return ""  # template null = any; a number where the template shows a placeholder string is an id, fine
     if _shape(node) != _shape(val):
@@ -1170,7 +1196,7 @@ def blank_config() -> dict:
         "session": {"sweep_hours": 24},
         "swarm": {"ack_minutes": 20, "lease_minutes": 120, "standby_hours": 24, "digest_hours": 4, "resources": [], "units": {},
                   "budget": {"epic_usd": None, "worker_usd": None, "worker_forks": 4, "worker_minutes": None,
-                             "split_turns": 10, "hard_stop": False}},
+                             "split_turns": 10, "tokens": 4000000, "cache_read": 50000000, "hard_stop": False}},
     }
 
 

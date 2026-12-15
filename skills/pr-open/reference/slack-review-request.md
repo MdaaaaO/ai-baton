@@ -20,7 +20,7 @@ One `<team>` review please on [<r>/pull/<n>](https://github.com/<o>/<r>/pull/<n>
 
 No emoji opener (`:pray:` retired 2026-09-24 — "it looks ugly"), no ticket key, no "what it does" clause,
 no CI/bot status — the PR carries all of that; the ask names only the approval needed (the code-owner
-team), the link and the touched scope, and cc's the people who can give it. The MCP tool takes standard
+team), the link and the touched scope, and cc's the people who can give it (`<@ID>` from `codeowners.py slack-cc`, step 6; a typed `@name` notifies nobody). The MCP tool takes standard
 markdown and stores it as the mrkdwn link `<url|label>`; the mrkdwn form typed directly is stored
 identically (verified 2026-09-10, self-DM round-trip), so either works, but never a bare URL and never
 `repo#n`. Several PRs going up together: "Two reviews please:" + one `[<r>/pull/<n>](url), \`<scope>\`

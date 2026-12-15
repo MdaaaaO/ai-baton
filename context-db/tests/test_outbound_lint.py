@@ -8,10 +8,13 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import random
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -79,7 +82,19 @@ PATH_CASES = [
     ("a span `src" + SL + "Users" + SL + "x.ts`", False),
     ("github.com" + SL + "users" + SL + "foo", False),
     ("from " + SL + "users" + SL + "someone", False),
+    # #899: the spellings GitHub renders as the path — an emphasis underscore, an escaped slash, an entity, a case
+    ("see _." + "claude" + SL + "x_", True),
+    ("see ." + "claude\\" + SL + "x", True),
+    ("see &#46;" + "claude" + SL + "x", True),
+    ("see ." + "Claude" + SL + "x", True),
 ]
+# #899: the four spellings of the ticket, assembled like every path here
+SPELLINGS = {
+    "an underscore before it": "_." + "claude" + SL + "x_",
+    "an escaped slash": "." + "claude\\" + SL + "x",
+    "an entity for the dot": "&#46;" + "claude" + SL + "x",
+    "another case": "." + "Claude" + SL + "x",
+}
 GH_STUB = r"""#!/usr/bin/env bash
 echo "$*" >> "$STUB_LOG"
 [ "$1" = api ] || exit 9
@@ -550,6 +565,698 @@ class PrFilesExemption(unittest.TestCase):
         post = ol.extract("Bash", {"command": f"gh pr comment 1 --body 'see {self.OWN}'"}, str(self.tmp))
         verdict = ol.check_post(post, tracker=False)
         self.assertIn(f"local-path in the body line 1: .{'claude'}{SL}", " ".join(verdict["warn"]))
+
+
+class RenderedSpellings(unittest.TestCase):
+    """#899: a local path spelled so that GitHub renders it as the path (an entity, a backslash escape, an HTML tag,
+    emphasis touching it, a percent-encoded dot, a zero-width character, another case) is the same hit."""
+
+    OWN = "." + "claude" + SL + "settings.json"
+
+    def verdicts(self, text, surface="review", pr_paths=None):
+        return [(h["cls"], h["match"]) for h in ol.lint_text(text, surface, None, pr_paths)]
+
+    def test_dw1_each_spelling_of_the_ticket_exits_2_on_review(self):
+        for what, text in SPELLINGS.items():
+            with self.subTest(what=what):
+                r = run_lint(f"see {text} here", "--surface", "review")
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("block local-path line 1: .", r.stdout)
+
+    def test_dw2_the_exemption_passes_the_plain_path_and_refuses_each_spelling(self):
+        tmp = Path(tempfile.mkdtemp(prefix="kit-spelling-test."))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        files = tmp / "files.json"
+        files.write_text(json.dumps([{"filename": self.OWN}]))
+        r = run_lint(f"`{self.OWN}` changes", "--surface", "review", "--pr-files", str(files))
+        self.assertEqual((r.returncode, r.stdout), (0, f"exempt local-path line 1: {self.OWN}\n"), r.stderr)
+        tail = self.OWN.split(SL, 1)[1]
+        forms = ["_" + self.OWN + "_", "." + "claude\\" + SL + tail, "&#46;" + "claude" + SL + tail,
+                 "." + "Claude" + SL + tail, "&#x2E;" + "claude" + SL + tail, "<b>." + "claude</b>" + SL + tail]
+        r = run_lint(json.dumps([f"see {f} here" for f in forms]), "--surface", "review", "--items",
+                     "--pr-files", str(files))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        for i in range(len(forms)):
+            with self.subTest(form=forms[i]):
+                self.assertIn(f"block local-path [{i}] line 1: .", r.stdout)
+        self.assertNotIn("exempt", r.stdout)
+        # one plain listed path and one spelled form on the same line: the plain one passes, the spelled one blocks
+        self.assertEqual(self.verdicts(f"see {self.OWN} and {forms[2]} here", pr_paths=frozenset({self.OWN})),
+                         [("exempt", self.OWN), ("block", "." + "claude" + SL)])
+
+    def test_the_neighbours_of_the_class(self):
+        dot, ctx, home = "." + "claude" + SL, "." + "context" + SL, SL + "home" + SL
+        refused = {
+            "a named entity": "&period;" + "claude" + SL + "x",
+            "a hex entity": "&#x2E;" + "claude" + SL + "x",
+            "a zero-padded entity": "&#046;" + "claude" + SL + "x",
+            "an escaped dot": "\\." + "claude" + SL + "x",
+            "a star": "*" + dot + "x*", "two stars": "**" + dot + "x**", "a strike": "~~" + dot + "x~~",
+            "intraword stars": ".cla**" + "ude**" + SL + "x", "an intraword star": ".cla*" + "ude*" + SL + "x",
+            "an intraword strike": ".cla~~" + "ude~~" + SL + "x",
+            "an HTML tag around a part": "<b>." + "claude</b>" + SL + "x",
+            "an HTML comment inside the name": ".cla<!-- -->" + "ude" + SL + "x",
+            "an empty tag pair inside the name": ".cla<b></b>" + "ude" + SL + "x",
+            "a word-break tag inside the name": ".cla<wbr>" + "ude" + SL + "x",
+            "a percent-encoded dot in a link target": "[a](%2E" + "claude" + SL + "x)",
+            "a percent-encoded slash in a link target": "[a](." + "claude%2F" + "x)",
+            "an entity for a zero-width space": ".cla&#" + "8203;ude" + SL + "x",
+            "a named zero-width space": ".cla&Zero" + "WidthSpace;ude" + SL + "x",
+            "a named soft hyphen": ".cla&s" + "hy;ude" + SL + "x",
+            "an entity for a byte-order mark": ".cla&#x" + "FEFF;ude" + SL + "x",
+            "a closing underscore before the slash": "_." + "claude_" + SL + "x",
+            "underscores around the name": "._" + "claude_" + SL + "x",
+            "a single tilde pair": "~." + "claude~" + SL + "x",
+            "an entity in the store": "&#46;" + "context" + SL + "x",
+            "a home dir of entities": "&#" + "47;home&#" + "47;u&#" + "47;x",
+            "a home dir in emphasis": "_" + home + "u" + SL + "x_",
+            "an upper-case store": "." + "CONTEXT" + SL + "x",
+            "an escaped path outside a code span": "\\." + "claude\\" + SL + "x",
+        }
+        # every Default_Ignorable_Code_Point range GitHub shows as nothing, inside the name and before the slash
+        for ch in ("\u00ad", "\u034f", "\u061c", "\u115f", "\u17b4", "\u180e", "\u200b", "\u200d", "\u200f",
+                   "\u202a", "\u202e", "\u2060", "\u2066", "\u2069", "\u206f", "\u3164", "\ufe00", "\ufe0f",
+                   "\ufeff", "\uffa0", "\ufff0", "\U0001bca0", "\U0001d173", "\U000e0001", "\U000e0fff"):
+            refused[f"U+{ord(ch):04X} inside the name"] = ".cla" + ch + "ude" + SL + "x"
+            refused[f"U+{ord(ch):04X} before the slash"] = "." + "claude" + ch + SL + "x"
+        for what, text in refused.items():
+            with self.subTest(what=what):
+                self.assertIn("block", [c for c, _ in self.verdicts(f"see {text} here")])
+        passes = {
+            # a doubly encoded entity renders as the entity text, not as the path
+            "a doubly encoded entity": "&amp;#46;" + "claude" + SL + "x",
+            "an entity without its semicolon": "&#46" + "claude" + SL + "x",  # GitHub shows it as typed
+            "an escaped ampersand": "\\&#46;" + "claude" + SL + "x",
+            "a name glued to a word": "foo&#46;" + "claude" + SL + "x",
+            "an underscore inside a word": "my_" + dot + "x",
+            "intraword underscores": ".cla_" + "ude_" + SL + "x",  # `_` is no emphasis inside a word
+            "a dunder name": "__init__.py",
+            "an entity that is no path": "a &amp; b &lt;c&gt; 50%2E",
+            "an accent is visible": ".cla\u0301" + "ude" + SL + "x",  # a combining mark (Mn) renders
+            # a code span and a fenced block show their text as typed: an escape or entity there is no path
+            "an escaped regex in a code span": "`\\." + "claude\\" + SL + "`",
+            "an entity in a code span": "`&#46;" + "claude" + SL + "x`",
+            "an entity in a double-backtick span": "``&#46;" + "claude" + SL + "x``",
+            # GitHub shows a percent-encoded character in prose as typed; only a link target is decoded
+            "a percent-encoded dot in prose": "%2E" + "claude" + SL + "x",
+            # a closer with no opener is a literal character
+            "a lone underscore before the slash": "." + "claude_" + SL + "x",
+            "a lone tilde before the slash": "x~" + SL + "y",
+        }
+        for what, text in passes.items():
+            with self.subTest(what=what):
+                self.assertEqual(self.verdicts(f"see {text} here"), [])
+        fenced = "```\nsee &#46;" + "claude" + SL + "x\n```\nthen &#46;" + "context" + SL + "y"
+        self.assertEqual(self.verdicts(fenced), [("block", ctx)])  # line 4 only, outside the fence
+        # CommonMark's fence rule: four spaces of indent or a backtick in a backtick fence's info string open no
+        # block, so the next line is rendered; a tilde fence closes only on tildes
+        ent = "&#46;" + "claude" + SL + "x"
+        for opener in ("    ```", "``` a`b"):
+            with self.subTest(opener=opener):
+                self.assertEqual(self.verdicts(f"{opener}\n{ent}"), [("block", dot)])
+        self.assertEqual([h for h in ol.lint_text(f"~~~~\n```\n{ent}\n~~~~\n{ent}", "review")
+                          if h["cls"] == "block"][0]["line"], 5)
+        # one rule for code: an invisible character is dropped in a fenced block as in a code span, since both
+        # show it as nothing; entities and escapes stay as typed in both
+        zw = "." + "claude\u200b" + SL + "x"
+        self.assertEqual(self.verdicts(f"```\n{zw}\n```"), [("block", dot)])
+        self.assertEqual(self.verdicts(f"see `{zw}`"), [("block", dot)])
+        # an unclosed backtick is literal text, not a span: the rendered path after it still counts
+        self.assertEqual(self.verdicts("a ` then &#46;" + "claude" + SL + "x"), [("block", dot)])
+        # a path the typed line already shows is reported once, not again for its rendered twin
+        self.assertEqual(self.verdicts(f"see *{ctx}x*"), [("block", ctx)])
+
+    def test_every_caller_reads_the_spellings(self):
+        for what, text in SPELLINGS.items():
+            with self.subTest(what=what):
+                self.assertTrue(ol.path_hit(f"see {text}"))  # the retro and the self-assessment check
+                self.assertEqual([c for c, _ in self.verdicts(text, "comment")], ["warn"])  # warn off review
+                post = ol.extract("Bash", {"command": f"gh pr comment 1 --body 'see {text}'"}, "")
+                self.assertTrue(ol.check_post(post, tracker=False)["warn"])  # the hook: a warning, as before
+
+
+TRAILER_START = "Co-" + "Authored-By:"
+TOKEN = "gh" + "p_" + "Ab3" * 12  # the GitHub token shape, assembled
+TRAILER = TRAILER_START + " Claude <noreply@" + "anthropic.com>"
+# origin/main's candidate pattern, before it was made linear: the reference `POST_CANDIDATE_RE` is held to
+PLAIN_POST_CANDIDATE_RE = re.compile(
+    r"(?<![\w.-])gh\s+(?:api\b[^\n]*?(?:\s-[fFX]|\s--(?:field|raw-field|input|method)\b|\bgraphql\b)"
+    r"|(?:pr|issue)\s+(?:[^\n;&|]*\s)?(?:create|comment|edit|review|merge|close|reopen)\b"
+    r"|release\s+(?:create|edit)\b)"
+    r"|(?<![\w.-])git\b[^\n]*?\bcommit\b")
+
+
+class LinearInTheText(unittest.TestCase):
+    """The pre-tool hook lints every outgoing text inside a 10 s limit and fails open, so no check may cost
+    more than a bounded multiple of an ordinary text of the same size, however the text is built."""
+
+    # Each run, repeated to the size on one line (a line break is a marker too). The first block is #899's (the render
+    # steps and what feeds the path shapes); then the shapes later found quadratic: a home dir between web URLs, a
+    # `[` or `<https://` run (the tracker rule's link strip), runs of attribution openings, a line per character.
+    MARKERS = ["*", "_", "~", "\\", "&", "&#", "&#x", "&a", "<", "<a", "<a ", "<!--", "-->", "%", "%2", "`",
+               "_*~", "*_", "\\*", "~/", "*.", "_.", "~.", "&#46", "<b>", "​", "`*", "\\&", "<!--*",
+               "a/", "a-%2F", "](a%2F", "a-&#47;", "a&sol;", "a\\/", "</b>", "</", "a*/", "-/", "a_/", "a~/",
+               "_a_/", "```\n", "    ```\n", "&#8203;",
+               "/", "[", "(", "``", "https://", "https://" + "/" * 40, "https://x " + SL + "home" + SL + "u" + SL + " ",
+               SL + "tmp" + SL, "." + "claude" + SL, "\n", "[a](", "<https://", "[<", TRAILER_START,
+               TRAILER_START + " Claude <", "Generated with [Claude " + "Code]", "gh" + "p_", "sk-", "-----BEGIN ", "|",
+               "@", "#", "\t", " "]
+    SMALL, LARGE = 32768, 102400  # 3.125 times apart
+    # A linear shape grows about 3.1 times from 32 KB to 100 KB, a quadratic one about 9.8 times: the bound sits
+    # between. Time is this process's CPU time (`process_time`), so another process's load on a shared runner does
+    # not count. The two sizes are timed in turn (small, large, small, large, small, large) and the growth is the
+    # best large over the best small; a shape over the bound is judged once more on three fresh rounds and fails
+    # only when both judgements are over it. A quadratic shape is over the bound in both.
+    GROWTH_BOUND = 6
+    # A shape cheaper than 4 times the floor at the small size is repeated inside one timing (both sizes the same
+    # number of times, so the ratio is unchanged), doubling until it is 6 times the floor (the best of three then stays over 4): a faster
+    # runner then never reads the floor instead of the time. `growth.small` keeps that small timing.
+    # The floor is 1 ms: `process_time` ticks in microseconds on the Linux and macOS runners, so 1 ms still keeps a
+    # tick from inflating the ratio, and repetition engages only for a shape under 4 ms (a faster runner than today's).
+    FLOOR = 0.001
+    GROWTH_SRC = (
+        f"def growth(fn, small, large, bound, floor={FLOOR}, rounds=3, judgements=2):\n"
+        "    def t(x, reps):\n"
+        "        s = time.process_time()\n"
+        "        for _ in range(reps): fn(x)\n"
+        "        return time.process_time() - s\n"
+        "    reps = 1\n"
+        "    while t(small, reps) < 6 * floor and reps < 4096: reps *= 2\n"
+        "    best = float('inf')\n"
+        "    for _ in range(judgements):\n"
+        "        while True:\n"
+        "            a, b = [], []\n"
+        "            for _ in range(rounds):\n"
+        "                a.append(t(small, reps)); b.append(t(large, reps))\n"
+        "            if min(a) >= 4 * floor or reps >= 4096: break\n"
+        "            reps *= 2\n"
+        "        growth.small = min(a)\n"
+        "        best = min(best, min(b) / max(min(a), floor))\n"
+        "        if best < bound:\n"
+        "            break\n"
+        "    return best\n")  # the floor only keeps a timer tick from inflating the ratio
+
+    def slowness(self):
+        """How many times slower than the reference this runner is, from a baseline timed in this run (never
+        under 1): the hang guards of the children below grow with it. The guards are wall-clock timeouts, so the
+        baseline is wall-clock too (`perf_counter`, best of 3), and a loaded runner raises it."""
+        best = float("inf")
+        for _ in range(3):
+            began = time.perf_counter()
+            sum(1 for _ in range(1_000_000))
+            best = min(best, time.perf_counter() - began)
+        return max(1.0, best / 0.04)
+
+    def test_dw1_a_quadratic_shape_fails_the_growth_check(self):
+        """The check itself, with the real bound, floor and retry: a made-up function whose cost grows with the
+        square of the text is over the bound in both judgements, a linear one under it."""
+        ns = {"time": time}
+        exec(self.GROWTH_SRC, ns)
+        small, large = "x" * 600, "x" * 1860  # the same 3.1 times as 32 KB to 100 KB, at a cost that stays small
+
+        def quadratic(x):
+            return sum(1 for _ in range(len(x)) for _ in range(len(x)))  # about 15 ms for 600, over the floor
+
+        def linear(x):
+            return sum(1 for _ in range(len(x) * 300))
+        self.assertGreaterEqual(ns["growth"](quadratic, small, large, self.GROWTH_BOUND), self.GROWTH_BOUND)
+        self.assertGreaterEqual(ns["growth"].small, 4 * self.FLOOR)
+        self.assertLess(ns["growth"](linear, small, large, self.GROWTH_BOUND), self.GROWTH_BOUND)
+        self.assertGreaterEqual(ns["growth"].small, 4 * self.FLOOR)
+
+    def test_dw1_a_cheap_shape_is_repeated_to_four_times_the_floor_and_a_quadratic_one_still_fails(self):
+        """A shape that costs far less than the floor at the small size (a faster runner than today's) is repeated
+        until one timing is 4 times the floor; the quadratic made-up one, as cheap as that, is still over the bound
+        and a linear one under it."""
+        ns = {"time": time}
+        exec(self.GROWTH_SRC, ns)
+        small, large = "x" * 60, "x" * 186
+
+        def quadratic(x):
+            return sum(1 for _ in range(len(x)) for _ in range(len(x)))
+
+        def linear(x):
+            return sum(1 for _ in range(len(x) * 30))
+        self.assertGreaterEqual(ns["growth"](quadratic, small, large, self.GROWTH_BOUND), self.GROWTH_BOUND)
+        self.assertGreaterEqual(ns["growth"].small, 4 * self.FLOOR)
+        self.assertLess(ns["growth"](linear, small, large, self.GROWTH_BOUND), self.GROWTH_BOUND)
+        self.assertGreaterEqual(ns["growth"].small, 4 * self.FLOOR)
+
+    def test_dw1_a_quadratic_path_fails_the_relative_bound(self):
+        """The relative bound of the size tests, against a baseline of about the same cost as the path it judges:
+        a path that costs 12 times the baseline is over a bound of 3 times, one that costs the same is under."""
+        n = 1_000_000
+        base = best_time(lambda: sum(1 for _ in range(n)), 2)
+        while base < 0.1:  # a baseline of 0.1 s or more: 12 times it is 1.2 s against a bound of 0.55 s, 2.2 times
+            n *= 2         # over, on any CPU, so the constant 0.25 s of the bound cannot flip the two cases
+            base = best_time(lambda: sum(1 for _ in range(n)), 2)
+        self.assertGreater(best_time(lambda: sum(1 for _ in range(n * 12)), 1), relative_bound(base, 3))
+        self.assertLess(best_time(lambda: sum(1 for _ in range(n)), 2), relative_bound(base, 3))
+
+    def test_dw1_every_shape_grows_in_proportion_to_the_text(self):
+        """Every rule: review with a tracker rule and a PR file list runs the deny checks, the path shapes in
+        both views, the exemption and the tracker key, at 32 KB and 100 KB; the chat surface adds its own rules,
+        too. Each shape is judged by how its time grows between the two sizes, review and chat each on their own
+        (the same rules at both sizes). In a child, so a quadratic shape fails on its timeout and never
+        hangs the suite."""
+        prog = (
+            "import json, re, sys, time\n"
+            f"sys.path.insert(0, {str(BIN)!r})\n"
+            "import outbound_lint as ol\n"
+            f"{self.GROWTH_SRC}"
+            "trk = (re.compile(r'\\b[A-Z]{2,}-\\d+\\b'), 'https://t/{key}')\n"
+            f"pr = frozenset({{{('.' + 'claude' + SL + 'x')!r}}})\n"
+            "def review(x): ol.lint_text(x, 'review', trk, pr)\n"
+            "def chat(x): ol.lint_text(x, 'chat')\n"
+            "def fill(m, n): return (m * (n // len(m) + 1))[:n]\n"
+            "def judged(m, f):\n"
+            f"    g = growth(f, fill(m, {self.SMALL}), fill(m, {self.LARGE}), {self.GROWTH_BOUND})\n"
+            "    return [g, growth.small]\n"
+            f"print(json.dumps({{f'{{m}} {{f.__name__}}': judged(m, f) for m in {self.MARKERS!r} for f in (review, chat)}}))\n")
+        # a hang guard, scaled by a baseline timed in this run
+        r = subprocess.run([sys.executable, "-c", prog], capture_output=True, text=True,
+                           timeout=480 * self.slowness())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for m, (ratio, small) in json.loads(r.stdout).items():
+            with self.subTest(marker_and_surface=m):
+                self.assertGreaterEqual(small, 4 * self.FLOOR, f"{m!r} timed {small:.4f} s at 32 KB")
+                self.assertLess(ratio, self.GROWTH_BOUND, f"{m!r} grew {ratio:.1f} times from 32 KB to 100 KB")
+
+    def test_dw1_the_command_reader_stays_within_ten_times_an_ordinary_command(self):
+        """The hook reads the command before it lints the post: the heredoc and `$(cat <<…)` openings without a
+        closing line, the candidate test on a run of `git ` or `gh api ` words, a blank-line run in a
+        `$(cat <<…)` value, a long quoted word. 64 KB each, against an ordinary inline body of the same size.
+        Not judged by growth: a long quoted word costs the standard library's `shlex` the square of its length
+        (about 8.5 times from 64 KB to 200 KB, on the lint as on any caller), so a growth bound would fail
+        the shapes that are fine at the 64 KB the hook meets. A shape over the bound is timed again (twice at
+        most, keeping the best) so a busy runner's one slow run does not fail it."""
+        n = 65536
+
+        def fill(m):
+            return (m * (n // len(m) + 1))[:n]
+        cmds = {
+            "heredoc openings": "gh pr comment 1 --body x\n" + fill("x <<A\n"),
+            "distinct heredoc openings": "gh pr comment 1 --body x\n" + "".join(f"x <<A{i}\n" for i in range(n // 9)),
+            "cat substitutions": 'gh pr comment 1 --body "' + fill("$(cat <<A\n") + '"',
+            "git words in a backtick word": "gh pr comment 1 --body \"`x` " + fill("git ") + '"',
+            "gh api words": "echo '" + fill("gh api ") + "'; gh pr comment 1 --body x",
+            "gh pr words": "echo '" + fill("gh pr x ") + "'; gh pr comment 1 --body x",
+            "a blank-line run in a value": "gh pr comment 1 --body \"$(cat <<A\nx" + "\n" * n + 'y)"',
+            "continuations": "gh pr comment 1 --body x " + fill("\\\n"),
+        }
+        prog = (
+            "import json, sys, time\n"
+            f"sys.path.insert(0, {str(BIN)!r})\n"
+            "import outbound_lint as ol\n"
+            "def t(c):\n"
+            "    s = time.process_time(); p = ol.extract('Bash', {'command': c}, '')\n"
+            "    p and ol.check_post(p, tracker=False, chat_send='deny'); return time.process_time() - s\n"
+            f"src = open({str(LINT)!r}, encoding='utf-8').read().replace(chr(39), '')[:{n}]\n"
+            "base = min(t('gh pr comment 1 --body ' + chr(39) + src + chr(39)) for _ in range(2))\n"
+            "cmds = json.load(sys.stdin)\n"
+            "def best(c):\n"
+            "    b = t(c)\n"
+            "    for _ in range(2):\n"
+            "        if b < 10 * base + 0.25: break\n"
+            "        b = min(b, t(c))\n"
+            "    return b\n"
+            "print(json.dumps({'base': base, 'runs': {k: best(c) for k, c in cmds.items()}}))\n")
+        r = subprocess.run([sys.executable, "-c", prog], input=json.dumps(cmds), capture_output=True, text=True,
+                           timeout=240 * self.slowness())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        for k, secs in got["runs"].items():
+            with self.subTest(command=k):
+                self.assertLess(secs, 10 * got["base"] + 0.25, f"{k} took {secs:.2f} s, ordinary {got['base']:.3f} s")
+
+    def test_the_linear_readers_give_the_answers_of_the_patterns_they_replace(self):
+        """Each reader that replaced a pattern scan answers as the pattern does, on random texts made of the
+        pieces the pattern reads (a fixed seed, so a failure repeats)."""
+        rnd = random.Random(930)
+
+        def gen(parts, k=40):
+            return "".join(rnd.choice(parts) for _ in range(rnd.randint(0, k)))
+        attr = [TRAILER_START, TRAILER_START.lower(), " Claude", "Claude", " Opus 4.5", " Code", "-4", " ", "\t", "<",
+                ">", "x", "noreply@" + "anthropic.com", "<noreply@" + "anthropic.com>", "Generated with [Claude " + "Code]",
+                ":", "\r", "\v", "\n"]
+        link = ["[", "]", "(", ")", "<", ">", "https://", "http://", "a", " ", "x]", "](", "<https://", "\t"]
+        cand = ["gh", " ", "  ", "\n", "api", "pr", "issue", "release", "create", "comment", "edit", "-f", " -f",
+                " --field", "graphql", "git", "commit", ";", "&", "|", "x", ".", "-", "review", "\t", "--input"]
+        shell = ["'", '"', "\\", "\n", "\\\n", "a", " ", "$", "`"]
+        here = ["<<", "<<-", "'", '"', "EOF", "EO", "E", "A", "\n", " ", "\t", "x", "$(cat ", ")", "cat > f ", "$(",
+                "<<'EOF'", "EOFX"]
+        unheredoc = re.compile(r"\s*\$\(\s*cat\s*<<-?\s*['\"]?(\w+)['\"]?\n(.*?)\n\s*\1\s*\n?\s*\)\s*$", re.S)
+        with unittest.mock.patch.object(ol, "_ATTR_DIRECT", 0):  # the windowed reading on every line
+            for _ in range(3000):
+                x = gen(attr)
+                line = x.replace("\n", "")
+                self.assertEqual(ol._attribution(line), [m.group(0) for m in ol.ATTRIBUTION_RE.finditer(line)], x)
+                lines = x.splitlines() or [""]
+                want: dict = {}
+                for n, ln in enumerate(lines, 1):
+                    want.setdefault(n, []).extend(("secret", what) for rx, what in ol.SECRET_RES if rx.search(ln))
+                    want.setdefault(n, []).extend(("attribution", m.group(0)) for m in ol.ATTRIBUTION_RE.finditer(ln))
+                self.assertEqual(ol._deny_hits(x, lines), {n: v for n, v in want.items() if v}, x)
+        for _ in range(3000):
+            x = gen(link)
+            self.assertEqual(ol._strip_links(x), ol.LINK_RE.sub("", x), x)
+            x = gen(cand)
+            self.assertEqual(ol.post_candidate(x), bool(PLAIN_POST_CANDIDATE_RE.search(x)), x)
+            x = gen(shell)
+            self.assertEqual(ol.join_continuations(x), join_continuations_by_character(x), x)
+            x = gen(here)
+            self.assertEqual([(m.start(), m.end(), m.group(1), m.group(2), m.group(3), m.group(4)) for m in ol._heredocs(x)],
+                             [(m.start(), m.end(), m.group(1), m.group(2), m.group(3), m.group(4))
+                              for m in ol.HEREDOC_RE.finditer(x)], x)
+            f = lambda m: f"<{m.group(1)}|{m.group(2)}|{m.group(3)}>"  # noqa: E731
+            self.assertEqual(ol._cut_substs(x, f), ol.SUBST_RE.sub(f, x), x)
+            m = unheredoc.match(x)
+            self.assertEqual(ol._unheredoc(x), m.group(2) if m else x, x)
+        words = ["a", "b", " ", "  ", "\t", "\r", "\n", "'", '"', "\\", "#", "(", ")", ";", "<", ">", "|", "&", "x y", "$",
+                 "`", "''", '""', "\\\n", "=", "-", "\\\\", '\\"', "\x0b", "\u2028", "\xa0", "a#b", "'#'", '"a\\$b"']
+
+        def split(f, x):
+            try:
+                return f(x)
+            except ValueError:
+                return "unbalanced"
+        for _ in range(20000):
+            x = gen(words, 16)
+            self.assertEqual(split(ol._fast_tokens, x), split(ol._raw_tokens, x), x)
+
+    def test_a_heredoc_tag_closes_on_a_prefix_only_up_to_64_characters(self):
+        """The one place a linear reader differs from its pattern (`_TAG_PREFIX_MAX`): an unquoted tag also closes
+        on a line that holds a prefix of it, as `HEREDOC_RE` backtracks into `(\\w+)`, but only on a prefix of up
+        to 64 characters. No shell closes a heredoc on a prefix of its tag, so a longer one is not looked for."""
+        tag = "T" * 80
+        for k, same in ((10, True), (ol._TAG_PREFIX_MAX, True), (ol._TAG_PREFIX_MAX + 1, False)):
+            cmd = f"cat <<{tag}\nbody\n{tag[:k]}\nrest\n"
+            with self.subTest(prefix=k):
+                got = [(m.start(), m.end()) for m in ol._heredocs(cmd)]
+                want = [(m.start(), m.end()) for m in ol.HEREDOC_RE.finditer(cmd)]
+                self.assertEqual(len(want), 1)
+                self.assertEqual(got == want, same, (got, want))
+                self.assertEqual(got, want if same else [])
+        quoted = f"cat <<'{tag}'\nbody\n{tag[:10]}\n"  # a quoted tag closes on the whole tag only, in both
+        self.assertEqual(list(ol._heredocs(quoted)), [])
+        self.assertEqual(list(ol.HEREDOC_RE.finditer(quoted)), [])
+
+    def test_the_attribution_reading_was_worked_out_on_this_pattern(self):
+        """`_attribution` reads the shape of commit_style.py's pattern (where each alternative opens and ends): a
+        change there must come back to it, and this test says so."""
+        self.assertEqual(ol.ATTRIBUTION_RE.pattern,
+                         r"Generated with \[Claude Code\]"
+                         r"|Co-Authored-By:\s*Claude(?:\s+(?:Code|Opus|Sonnet|Haiku|Fable)(?:[\s-]?\d+(?:\.\d+)*)?)?\s*<[^>\n]*>"
+                         r"|Co-Authored-By:[^\n<]*<noreply@anthropic\.com>")
+        self.assertEqual(ol.ATTRIBUTION_RE.flags & re.I, re.I)
+
+
+def join_continuations_by_character(cmd: str) -> str:
+    """origin/main's `join_continuations`, one character at a time: the reference the chunked one is held to."""
+    out, i, n, sq, dq = [], 0, len(cmd), False, False
+    while i < n:
+        c = cmd[i]
+        if sq:
+            out.append(c)
+            sq = c != "'"
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            if cmd[i + 1] == "\n":
+                i += 2
+                continue
+            out.append(cmd[i:i + 2])
+            i += 2
+            continue
+        if c == "'" and not dq:
+            sq = True
+        elif c == '"':
+            dq = not dq
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def best_time(fn, tries=3, limit=None):
+    """The best of up to `tries` timings of `fn()`; stops early once one is under `limit`. A busy runner stretches a
+    timing, never the best of several, and a bound is judged against a baseline timed in the same run."""
+    best = float("inf")
+    for _ in range(tries):
+        began = time.process_time()
+        fn()
+        best = min(best, time.process_time() - began)
+        if limit is not None and best < limit:
+            break
+    return best
+
+
+def relative_bound(base, factor):
+    """What a timing may cost against a baseline of the same size timed in the same run (the constant absorbs
+    timer noise on a small baseline)."""
+    return factor * base + 0.25
+
+
+class SizePolicy(unittest.TestCase):
+    """The owner's decision of 2026-12-05: past `LINT_MAX` the secret and attribution checks still read all of
+    the text and the result names the checks it skipped; nothing a GitHub body can hold is ever skipped."""
+
+    def big(self, *inserts: str) -> str:
+        filler = "an ordinary line of prose here\n"
+        n = ol.LINT_MAX // len(filler) + 10
+        lines = [filler.rstrip("\n")] * n
+        for i, x in enumerate(inserts):
+            lines[(i + 1) * n // (len(inserts) + 1)] = x
+        return "\n".join(lines) + "\n"
+
+    def test_dw2_past_the_size_the_deny_checks_read_all_of_it_and_the_result_names_what_it_skipped(self):
+        home = SL + "home" + SL + "someone" + SL + "x"
+        text = self.big(f"see {home}", TRAILER, f"key {TOKEN}") + f"the last line holds {TOKEN}"
+        self.assertGreater(len(text), ol.LINT_MAX)
+        n_last = len(text.splitlines())
+        hits = ol.lint_text(text, "comment")
+        rules = [(h["rule"], h["cls"]) for h in hits]
+        self.assertIn(("attribution", "block"), rules)
+        self.assertEqual([h["line"] for h in hits if h["rule"] == "secret"][-1], n_last)  # the very end is read
+        self.assertNotIn("local-path", [r for r, _ in rules])
+        skipped = [h for h in hits if h["rule"] == "skipped"]
+        self.assertEqual(len(skipped), 1)
+        self.assertEqual((skipped[0]["cls"], skipped[0]["line"]), ("warn", 0))
+        self.assertIn("local-path", skipped[0]["match"])
+        self.assertIn(str(ol.LINT_MAX), skipped[0]["match"])
+        self.assertNotIn(TOKEN, json.dumps(hits))
+        # the names follow the rules that would have run: the tracker key with a tracker, the chat rules on chat
+        trk = (re.compile(r"KEY-\d+"), "")
+        self.assertIn("tracker-key", [h for h in ol.lint_text(text, "comment", trk) if h["rule"] == "skipped"][0]["match"])
+        self.assertIn("chat-mention", [h for h in ol.lint_text(text, "chat") if h["rule"] == "skipped"][0]["match"])
+        # on review and reply a local path blocks, so a skipped path check blocks there too
+        self.assertEqual([h["cls"] for h in ol.lint_text(text, "review") if h["rule"] == "skipped"], ["block"])
+        # the hook's verdict: denied for the token and the trailer, the skipped checks named as a warning
+        verdict = ol.check_post({"surface": "comment", "what": "gh pr comment", "texts": [("body", text)],
+                                 "chat": None, "footer": False}, tracker=False)
+        self.assertTrue(any(d.startswith("secret") for d in verdict["deny"]))
+        self.assertTrue(any(d.startswith("attribution") for d in verdict["deny"]))
+        self.assertTrue(any(w.startswith("skipped in the body: local-path") for w in verdict["warn"]), verdict["warn"])
+        r = run_lint(text, "--surface", "comment")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("warn skipped line 0: local-path", r.stdout)
+
+    def test_nothing_a_github_body_holds_is_skipped(self):
+        self.assertGreaterEqual(ol.LINT_MAX, 125_000)  # release notes, the largest body GitHub takes
+        self.assertEqual(ol.SHELL_MAX, ol.LINT_MAX)
+        home = SL + "home" + SL + "someone" + SL + "x"
+        text = ("x" * 99 + "\n") * (ol.LINT_MAX // 100 - 1) + f"see {home}"
+        self.assertLessEqual(len(text), ol.LINT_MAX)
+        self.assertEqual([h["rule"] for h in ol.lint_text(text, "comment")], ["local-path"])
+
+    def test_dw2_a_command_past_the_shell_size_gets_the_verdict_of_a_shorter_one(self):
+        """Past SHELL_MAX the words are split by the linear reader, so the post is read as in a short command: its
+        body is one text (the token denied; past LINT_MAX the skipped checks named), and no post stays no post."""
+        body = self.big(f"key {TOKEN}").replace("'", "")
+        cmd = f"gh pr comment 1 --body '{body}'"
+        self.assertGreater(len(cmd), ol.SHELL_MAX)
+        post = ol.extract("Bash", {"command": cmd}, "")
+        self.assertEqual((post["what"], post["surface"], post["texts"]), ("gh pr comment", "comment", [("body", body)]))
+        verdict = ol.check_post(post, tracker=False)
+        self.assertTrue(any(d.startswith("secret") for d in verdict["deny"]))
+        self.assertTrue(any("skipped" in w for w in verdict["warn"]))
+        self.assertIsNone(ol.extract("Bash", {"command": f"echo '{body}'"}, ""))  # no post candidate: still no post
+
+    def tmp(self) -> Path:
+        d = Path(tempfile.mkdtemp(prefix="kit-size-test."))
+        self.addCleanup(shutil.rmtree, d, True)
+        return d
+
+    def verdict(self, cmd: str, cwd: Path) -> dict:
+        post = ol.extract("Bash", {"command": cmd}, str(cwd))
+        self.assertIsNotNone(post, cmd[:80])
+        return ol.check_post(post, tracker=False, chat_send="deny")
+
+    def test_past_the_shell_size_every_body_source_gets_mains_verdict(self):
+        """Each shape behind 300 KB of padding (before and after it) gets origin/main's verdict, which main reached
+        in about 1.4 s and this reaches in hundredths: a body file named in double quotes, single quotes or with
+        `\\ `, a relative one after `cd`, `--body-file=f`, one a heredoc in the command writes, `cat f |` into
+        `-F -`, `-F - < f`, for `gh pr comment` and `gh pr review` (denied, as on main); one after `cd "$D"` or
+        missing (not checked, a warning, as on main: the file is not found); a clean file (allowed, no warning).
+        `--body "$(cat f)"` is denied where main only warned: the file is read now."""
+        d = self.tmp()
+        (d / "sub").mkdir()
+        for name, text in (("a b.md", TRAILER), ("body.md", TRAILER), ("sub/g", TRAILER), ("clean.md", "fine")):
+            (d / name).write_text(f"hello\n{text}\n", encoding="utf-8")
+        pad = "x" * 300_000
+        shapes = {
+            'gh pr comment 1 --body-file "a b.md"': "deny", "gh pr comment 1 --body-file 'a b.md'": "deny",
+            "gh pr comment 1 --body-file a\\ b.md": "deny", "cd sub && gh pr comment 1 --body-file g": "deny",
+            "gh pr comment 1 --body-file=body.md": "deny", "cat body.md | gh pr comment 1 -F -": "deny",
+            f"cat > w.md <<'EOF'\nhi\n{TRAILER}\nEOF\ngh pr comment 1 --body-file w.md": "deny",
+            "gh pr comment 1 -F - < body.md": "deny", 'gh pr review 1 --comment --body-file "a b.md"': "deny",
+            'gh pr comment 1 --body "$(cat body.md)"': "deny",
+            'cd "$D" && gh pr comment 1 --body-file g': "warn", "gh pr comment 1 --body-file gone.md": "warn",
+            "gh pr comment 1 --body-file clean.md": "allow",
+        }
+        for shape, want in shapes.items():
+            for cmd in (f"echo {pad} && {shape}", f"{shape}; echo {pad}"):
+                with self.subTest(shape=shape, padded="before" if cmd.startswith("echo") else "after"):
+                    post = ol.extract("Bash", {"command": cmd}, str(d))
+                    self.assertEqual(post["what"], "gh pr review" if "review" in shape else "gh pr comment")
+                    v = ol.check_post(post, tracker=False, chat_send="deny")
+                    got = "deny" if v["deny"] else "warn" if v["warn"] else "allow"
+                    self.assertEqual(got, want, v)
+                    if want == "warn":
+                        self.assertTrue(v["unchecked"], v)
+
+    def test_a_path_in_a_command_past_the_shell_size_warns_on_its_line(self):
+        """The words are split past SHELL_MAX too, so a local path in a post's value warns on the value's own line,
+        and the padding beside the post is not linted as the post."""
+        home = SL + "home" + SL + "someone" + SL + "x"
+        cmd = f"echo {'x' * 300_000} && gh pr comment 1 --body 'ok\nsee {home}'"
+        v = ol.check_post(ol.extract("Bash", {"command": cmd}, ""), tracker=False, chat_send="deny")
+        self.assertEqual(v["deny"], [])
+        self.assertEqual([w.split(":")[0] for w in v["warn"]], ["local-path in the body line 2"])
+
+    def test_the_shell_size_is_one_budget_over_every_script_of_a_command(self):
+        """Twelve `bash <<X` scripts, each just under SHELL_MAX, once cost a second each to split; the budget is
+        one count over the whole command, so past it the linear reader splits the rest: within three times the cost of
+        one such script (the split of 12 would cost 12 times), every post read (a token in the last script denied)."""
+        script = "gh pr comment 1 --body ok\necho " + "y" * 261_000 + "\n"  # one long word: what shlex is slow on
+        self.assertLess(len(script), ol.SHELL_MAX)
+        cmd = "".join(f"bash <<'X{i}'\n{script}X{i}\n" for i in range(12))
+        cmd += f"bash <<'Z'\ngh pr comment 1 --body 'key {TOKEN}'\nZ\n"
+        one = f"bash <<'X0'\n{script}X0\n" + "bash <<'Z'\ngh pr comment 1 --body 'ok'\nZ\n"
+        base = best_time(lambda: ol.check_post(ol.extract("Bash", {"command": one}, ""), tracker=False, chat_send="deny"), 2)
+        out = {}
+
+        def run():
+            out["post"] = ol.extract("Bash", {"command": cmd}, "")
+            out["v"] = ol.check_post(out["post"], tracker=False, chat_send="deny")
+        secs = best_time(run, limit=relative_bound(base, 3))
+        post, v = out["post"], out["v"]
+        self.assertLess(secs, relative_bound(base, 3), f"12 scripts {secs:.2f} s, one script {base:.2f} s")
+        self.assertEqual(post["what"], " + ".join(["gh pr comment"] * 13))
+        self.assertTrue(any(x.startswith("secret") for x in v["deny"]), v)
+
+    def test_past_the_shell_size_a_command_with_more_posts_than_posts_max_is_denied(self):
+        """Past SHELL_MAX each post costs a look through the whole command, so more than POSTS_MAX posts there are
+        not read: denied, never a silent pass. Under SHELL_MAX the same posts are all read."""
+        posts = "; ".join(["gh pr comment 1 --body ok"] * (ol.POSTS_MAX + 2))
+        v = ol.check_post(ol.extract("Bash", {"command": f"echo {'x' * 300_000}; {posts}"}, ""), tracker=False)
+        self.assertTrue(any(x.startswith("too-large") and str(ol.POSTS_MAX) in x for x in v["deny"]), v)
+        self.assertEqual(ol.check_post(ol.extract("Bash", {"command": posts}, ""), tracker=False)["deny"], [])
+
+    def test_past_the_shell_size_post_posts_max_plus_one_is_denied_even_in_the_last_segment(self):
+        """Up to POSTS_MAX posts are read past SHELL_MAX: exactly POSTS_MAX pass, one more is denied, also when the
+        extra post is the command's last segment (it was once read as a 65th post)."""
+        pad = f"echo {'x' * 300_000}; "
+        for n, denied in ((ol.POSTS_MAX, False), (ol.POSTS_MAX + 1, True)):
+            with self.subTest(posts=n):
+                post = ol.extract("Bash", {"command": pad + "; ".join(["gh pr comment 1 --body ok"] * n)}, "")
+                v = ol.check_post(post, tracker=False)
+                self.assertEqual(any(x.startswith("too-large") and str(ol.POSTS_MAX) in x for x in v["deny"]), denied, v)
+                self.assertEqual(post["what"].count("gh pr comment"), ol.POSTS_MAX)
+
+    def test_a_cat_substitution_of_a_file_the_command_writes_first_is_not_read_from_disk(self):
+        """`$(cat f)` follows the body-file rule: a file an earlier segment writes is not read from disk (the copy
+        there is stale, so its token is no deny), a heredoc that writes it gives its text (a leak there is denied),
+        and a file the command does not write is read (a leak denied)."""
+        d = self.tmp()
+        (d / "f.md").write_text(f"old {TOKEN}\n", encoding="utf-8")
+        for cmd, want in (
+            ("printf 'fine' > f.md; gh pr comment 1 --body \"$(cat f.md)\"", "warn"),
+            ("echo fine | tee f.md; gh pr comment 1 --body \"$(cat f.md)\"", "warn"),
+            (f"cat > f.md <<'EOF'\nhi\n{TRAILER}\nEOF\ngh pr comment 1 --body \"$(cat f.md)\"", "deny"),
+            ('gh pr comment 1 --body "$(cat f.md)"', "deny"),
+        ):
+            with self.subTest(cmd=cmd[:40]):
+                v = self.verdict(cmd, d)
+                got = "deny" if v["deny"] else "warn" if v["warn"] else "allow"
+                self.assertEqual(got, want, v)
+                if want == "warn":
+                    self.assertTrue(v["unchecked"], v)
+
+    def test_past_the_shell_size_a_command_with_more_words_than_words_max_is_denied(self):
+        """Each word past SHELL_MAX costs a few microseconds (a million `a;` took 3.5 s, eight 28 s), so a long
+        command with more than WORDS_MAX words is not split: denied fast, never a silent pass or a hook timeout.
+        A long command of few words is read, and one that is no post stays none."""
+        many = "gh pr comment 1 --body ok; echo " + "a;" * (ol.WORDS_MAX + 10)
+        self.assertGreater(len(many), ol.SHELL_MAX)
+        ordinary = "gh pr comment 1 --body ok; echo " + "a;" * (ol.WORDS_MAX - 10)  # the same size, words just under the cap
+        base = best_time(lambda: ol.check_post(ol.extract("Bash", {"command": ordinary}, ""), tracker=False), 2)
+        out = {}
+        secs = best_time(lambda: out.update(v=ol.check_post(ol.extract("Bash", {"command": many}, ""), tracker=False)),
+                         limit=relative_bound(base, 3))
+        v = out["v"]
+        self.assertLess(secs, relative_bound(base, 3), f"denied in {secs:.2f} s, ordinary command {base:.3f} s")
+        self.assertTrue(any(x.startswith("too-large") and str(ol.WORDS_MAX) in x for x in v["deny"]), v)
+        self.assertIsNone(ol.extract("Bash", {"command": "echo " + "a;" * (ol.WORDS_MAX + 10)}, ""))
+        few = f"echo {'x' * 300_000} && gh pr comment 1 --body ok"
+        self.assertEqual(ol.check_post(ol.extract("Bash", {"command": few}, ""), tracker=False)["deny"], [])
+        prose = "gh pr comment 1 --body '" + "see it. " * (ol.WORDS_MAX + 10) + "'"  # one quoted word: read
+        self.assertEqual(ol.check_post(ol.extract("Bash", {"command": prose}, ""), tracker=False)["deny"], [])
+
+    def test_past_body_max_a_post_is_denied_for_its_size(self):
+        """Past BODY_MAX nothing is read, so the hook denies the call and names the size instead of letting it
+        through unchecked: a body file, a stdin file, a command, an MCP text. A command that is no post stays none."""
+        d = self.tmp()
+        with open(d / "big.md", "w", encoding="utf-8") as f:
+            f.write("x" * (ol.BODY_MAX + 10))
+        for cmd in ("gh pr comment 1 --body-file big.md", "gh pr comment 1 -F - < big.md",
+                    "cat big.md | gh pr comment 1 -F -", "gh pr comment 1 --body '" + "x" * (ol.BODY_MAX + 5) + "'",
+                    f"gh pr comment 1 --label {'x' * 300_000} --body-file big.md"):
+            with self.subTest(cmd=cmd[:50]):
+                v = self.verdict(cmd, d)
+                self.assertTrue(any(x.startswith("too-large") and str(ol.BODY_MAX) in x for x in v["deny"]), v)
+        post = ol.extract("mcp__github__add_issue_comment", {"body": "x" * (ol.BODY_MAX + 1)}, "")
+        self.assertTrue(any(x.startswith("too-large") for x in ol.check_post(post, tracker=False)["deny"]))
+        self.assertIsNone(ol.extract("Bash", {"command": "python3 - <<'E'\n" + "x" * (ol.BODY_MAX + 5) + "\nE"}, ""))
+
+    def test_dw2_a_body_file_past_the_old_one_mib_bound_is_read(self):
+        tmp = Path(tempfile.mkdtemp(prefix="kit-size-test."))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        f = tmp / "body.md"
+        f.write_text(("prose " * 20 + "\n") * (3 * (1 << 20) // 121) + TOKEN + "\n", encoding="utf-8")
+        verdict = ol.check_post(ol.extract("Bash", {"command": f"gh pr comment 1 --body-file {f}"}, str(tmp)),
+                                tracker=False)
+        self.assertTrue(any(d.startswith("secret") for d in verdict["deny"]), verdict)
+        self.assertEqual(verdict["unchecked"], [])
+
+
+class FencedTextOneReader(unittest.TestCase):
+    """The retro's and the self-assessment's `path_hit` read a fenced block the way `lint_text` does."""
+
+    def test_dw3_path_hit_and_lint_text_agree_on_a_path_inside_a_fenced_block(self):
+        spelled = "&#46;" + "claude" + SL + "x"  # an entity: a fenced block shows it as typed, so no path
+        plain = "." + "claude" + SL + "x"  # a path typed as it is: one inside a fence too
+        cases = {
+            f"```\nsee {spelled}\n```": False,
+            f"~~~\nsee {spelled}\n~~~": False,
+            f"```\nsee {plain}\n```": True,
+            f"see {spelled}": True,
+            f"```\nx\n```\nsee {spelled}": True,  # after the fence closes the line renders again
+            f"    ```\nsee {spelled}": True,  # four spaces of indent open no fence
+        }
+        for text, want in cases.items():
+            with self.subTest(text=text):
+                lint = any(h["rule"] == "local-path" for h in ol.lint_text(text, "comment"))
+                self.assertEqual((bool(ol.path_hit(text)), lint), (want, want))
 
 
 if __name__ == "__main__":

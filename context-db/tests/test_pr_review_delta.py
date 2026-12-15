@@ -172,6 +172,13 @@ TWO = [thread("T1", 10, [(ME, "c is wrong"), (AUTHOR, "fixed")]),
        thread("T2", 30, [(ME, "the second c too")], resolved=True)]
 
 
+# A no-op `sleep` first on the test's PATH keeps every call and its retry or poll, without the wait (the pattern of
+# test_pr_review_voice.py); the shim run that justified it is in the PR body.
+def no_wait(bin_dir: Path) -> None:
+    (bin_dir / "sleep").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "sleep").chmod(0o755)
+
+
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
 class DeltaFetch(unittest.TestCase):
     """One stub workspace for the class; each test fetches into its own --out dir."""
@@ -186,6 +193,7 @@ class DeltaFetch(unittest.TestCase):
         gh = cls.tmp / "bin" / "gh"
         gh.write_text(WRAP)
         gh.chmod(0o755)
+        no_wait(cls.tmp / "bin")
         ctx = cls.tmp / "ws" / ".context"
         (ctx / "reference" / "env").mkdir(parents=True)
         (ctx / "reference" / "env" / "config.json").write_text(json.dumps({"github": {"review_bot": "", "sandbox_token_prefix": ""}}))

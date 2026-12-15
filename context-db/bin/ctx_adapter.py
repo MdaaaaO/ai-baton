@@ -202,7 +202,8 @@ def _post_candidate(data: dict) -> bool:
     or Slack MCP tool whose name says it writes)? A false yes costs the full hook's start; a false no lets a post
     through unlinted, so the test is wide and `outbound_lint.extract` decides: a matched call is a post it reads,
     positively no post, or "not checked". The pattern is outbound_lint's `POST_CANDIDATE_RE` and `MCP_WRITE_RE`
-    (a test holds them equal), copied so a call that is no post imports nothing. `re` is loaded by `json`."""
+    (a test holds them equal), copied so a call that is no post imports nothing; it reads in linear time, so a
+    long command full of `git ` words costs no more here than an ordinary one. `re` is loaded by `json`."""
     import re
     name = data.get("tool_name")
     if not isinstance(name, str):
@@ -217,10 +218,12 @@ def _post_candidate(data: dict) -> bool:
     return isinstance(cmd, str) and bool(re.search(_POST_RE, cmd.replace("\\\n", "")))
 
 
-_POST_RE = (r"(?<![\w.-])gh\s+(?:api\b[^\n]*?(?:\s-[fFX]|\s--(?:field|raw-field|input|method)\b|\bgraphql\b)"
-            r"|(?:pr|issue)\s+(?:[^\n;&|]*\s)?(?:create|comment|edit|review|merge|close|reopen)\b"
-            r"|release\s+(?:create|edit)\b)"
-            r"|(?<![\w.-])git\b[^\n]*?\bcommit\b")
+# outbound_lint's `POST_CANDIDATE_RE` written out: its pieces (`_GH_API_AT`, `_GH_PR_AT`, `_GIT_AT`) have their one
+# home there, and importing it here would load the lint on every call (a test holds the two strings equal).
+_POST_RE = (r"(?<![\w.-])gh\s+(?!\s)(?:api\b(?:(?!(?<![\w.-])gh\s+api\b)[^\n])*?(?:\s-[fFX]|\s--(?:field|"
+            r"raw-field|input|method)\b|\bgraphql\b)|(?:pr|issue)\s+(?!\s)(?:(?:(?!(?<![\w.-])gh\s+(?:pr|"
+            r"issue)\s)[^\n;&|])*\s)?(?:create|comment|edit|review|merge|close|reopen)\b|release\s+(?:create|"
+            r"edit)\b)|(?<![\w.-])git\b(?:(?!(?<![\w.-])git\b)[^\n])*?\bcommit\b")
 _MCP_WRITE = (r"(?:^|_)(?:create|add|update|submit|send|post|reply|push|merge|schedule|comment|edit|"
               r"write|draft|review)(?:_|$)")
 
