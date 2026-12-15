@@ -38,7 +38,9 @@ Source of truth for the scripts: this directory — whichever session improves t
 ## pr-merge.sh phases
 
 1. Wait for the review bot's **Assessment on the current head**, read from the review *object* (a green "PR
-   Review" check is not a review).
+   Review" check is not a review). After 10 one-minute polls, a head with no verdict and no pending bot request gets one DELETE + POST
+   re-request (the line `phase 1: no bot request on <head> — re-requested`); a refused request prints one line (no ERROR)
+   and the wait goes on, since some bots review by a workflow and cannot be requested.
 2. If BEHIND, `update-branch`, then force a full bot review on the merge head with a DELETE + POST re-request of
    the bot as a requested reviewer — a plain `POST` alone is a no-op on a merge-commit head, and the draft-toggle
    fallback (`gh pr ready --undo && gh pr ready`) is visible to every other reviewer and cancels a
