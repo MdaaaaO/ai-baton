@@ -1,7 +1,7 @@
 #!/bin/bash
 # pr-merge.sh <owner/repo> <pr> [<expected_head_sha>] — run the merge gates (bot review + approval + 0 open threads) and squash-merge when they hold.
 #   phase 1: wait for the review bot's Assessment on the CURRENT head (review object, via bot-verdict.sh) — skipped
-#     entirely when the repo's review bot is empty (github.review_bots, else github.review_bot; no-bot mode gates on CI + human review only; one line at start says which). In bot mode a head with no verdict and no pending bot request is requested once first (a pinned head allows it: no head moves).
+#     entirely when the repo's review bot is empty (github.review_bots, else github.review_bot; no-bot mode gates on CI + human review only; one line at start says which). In bot mode a head with no verdict and no pending bot request after 10 polls (a review takes minutes) is requested once (a pinned head allows it: no head moves).
 #   phase 2: if BEHIND, update-branch (with expected_head_sha), force a full bot review on the merge head by
 #     removing and re-adding the bot as a requested reviewer when in bot mode, wait again
 #   phase 3: squash-merge once state is CLEAN, reviewDecision APPROVED, 0 unresolved threads
@@ -55,6 +55,11 @@ verdict_on(){ PR_WATCH_BOT_LOGIN=$bot bash "$KIT/skills/pr-watch/bot-verdict.sh"
 force_review(){
   gh api -X DELETE "repos/$R/pulls/$PR/requested_reviewers" -f "reviewers[]=$bot" >/dev/null 2>"$ERRF" || { err_line; return 1; }
   gh api -X POST "repos/$R/pulls/$PR/requested_reviewers" -f "reviewers[]=$bot" >/dev/null 2>"$ERRF" || { err_line; return 1; }
+}
+# The same two calls for phase 1, where a refusal is expected for some bots: no ERROR line, the message stays in $ERRF.
+force_review_quiet(){
+  gh api -X DELETE "repos/$R/pulls/$PR/requested_reviewers" -f "reviewers[]=$bot" >/dev/null 2>"$ERRF" || return 1
+  gh api -X POST "repos/$R/pulls/$PR/requested_reviewers" -f "reviewers[]=$bot" >/dev/null 2>"$ERRF" || return 1
 }
 # reviewThreads, cursor-paginated (a PR with >100 threads otherwise hides an open one on page 2 forever).
 open_threads(){
@@ -115,25 +120,14 @@ unstable_gate(){
   echo "UNSTABLE with every required check green on $H — merging; not green, not required: ${other:-none}"; return 0
 }
 
-# Phase 1 only, before the first wait: a head with no verdict AND no pending bot request is waiting for a review nobody
-# asked for (a review workflow that does not run on push), so request it once. A verdict already there, or the bot in
-# requested_reviewers, means no request. Returns 0 to go on to wait_verdict, 1 when a read failed (ERROR line printed).
-# A refused request is printed and the wait goes on as before: some bots review by a workflow and cannot be requested.
-request_if_unasked(){
-  local h=$1 v rc pend
-  v=$(verdict_on "$h"); rc=$?
-  [ $rc -eq 0 ] || { [ $rc -ne 1 ] || err_line; return 1; }
-  [ "$v" = none ] || return 0
-  pend=$(gh api --paginate "repos/$R/pulls/$PR/requested_reviewers" --jq '.users[].login' 2>"$ERRF") || { err_line; return 1; }
-  if printf '%s\n' "$pend" | grep -qixF -- "$bot"; then return 0; fi
-  if force_review; then echo "phase 1: no bot request on $h — re-requested"
-  else echo "phase 1: the request to $bot was refused — waiting for a review as before"; fi
-  return 0
-}
-
+# Phase 1 asks for the bot's review itself (`wait_verdict <head> ask`): a review takes several minutes and the Monitor
+# window is 30, so for the first GRACE_POLLS polls (one a minute, inside the 40 tries) it only looks; a verdict on the
+# head, or the bot in requested_reviewers, ends the question with no request. After them, with neither, it requests once.
+# A refusal is an expected outcome for a bot that reviews by a workflow: one line, no ERROR, and the wait goes on.
+GRACE_POLLS=10
 wait_verdict(){
-  local h=$1 v rc
-  for _ in $(seq 1 40); do
+  local h=$1 ask=${2:-} v rc n pend msg asked=0
+  for n in $(seq 1 40); do
     v=$(verdict_on "$h"); rc=$?
     case $rc in
       1) err_line; return 1 ;;
@@ -145,6 +139,15 @@ wait_verdict(){
     fi
     cur=$(head_of); [ -n "$cur" ] || { err_line; return 1; }
     [ "$cur" = "$h" ] || { echo "HEAD MOVED to $cur while waiting on $h — rerun"; return 2; }
+    if [ "$ask" = ask ] && [ $asked -eq 0 ]; then
+      pend=$(gh api --paginate "repos/$R/pulls/$PR/requested_reviewers" --jq '.users[].login' 2>"$ERRF") || { err_line; return 1; }
+      if printf '%s\n' "$pend" | grep -qixF -- "$bot"; then asked=1
+      elif [ "$n" -gt "$GRACE_POLLS" ]; then
+        asked=1
+        if force_review_quiet; then echo "phase 1: no bot request on $h — re-requested"
+        else echo "phase 1: the request to $bot was refused ($(head -1 "$ERRF" | tr -d '\r')) — waiting for a review as before"; fi
+      fi
+    fi
     sleep 60
   done
   echo "TIMEOUT: no bot verdict on $h after 40 min"; return 3
@@ -166,7 +169,7 @@ if [ -n "$bot" ]; then echo "pr-merge: bot mode — gating on $bot Assessment + 
 else echo "pr-merge: no-bot mode (no review bot for this repo) — gating on CI + human review only"; fi
 echo "pr-merge: watching $R#$PR until merge — no separate pr-watch needed"  # this run IS the PR's watch (session-register step 4)
 echo "phase 1: head $H"
-if [ -n "$bot" ]; then request_if_unasked "$H" || exit 1; wait_verdict "$H"; wvrc=$?; [ $wvrc -eq 0 ] || { [ $wvrc -eq 3 ] && exit 3; exit 1; }; fi
+if [ -n "$bot" ]; then wait_verdict "$H" ask; wvrc=$?; [ $wvrc -eq 0 ] || { [ $wvrc -eq 3 ] && exit 3; exit 1; }; fi
 ot=$(open_threads); [ $? -eq 0 ] || { err_line; exit 1; }
 [ "$ot" = "0" ] || { echo "open threads after verdict — resolve them, then rerun"; exit 1; }
 st=$(merge_state); [ -n "$st" ] || { err_line; exit 1; }
