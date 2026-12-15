@@ -67,9 +67,11 @@
 #     the APPROVE (the clean gate); a COMMENT posts whatever it says.
 # Check (--check, the runner's last step before it returns): reads the bundle, kb.json and request.draft.json with the checks the post
 #   makes (the files above, the anchors), and the config values the unattended path reads (a bad one exits 2 as it does there). Where the
-#   post would build an APPROVE (triage.json has no finding, auto_comment.mode and approve_on_clean are live) it applies the body limit
-#   submit-review.sh enforces: at most 3 lines and 300 characters; and the wording rules of the body, which it asks of `submit-review.sh body` (the one home the post path shares): "Checked and fine", a "Not checked" beside a CI phrase,
-#   a body over 300 characters beside inline comments, and on an APPROVE attribution wording; any other draft posts as a COMMENT and has no such limit. It reads no
+#   post would build an APPROVE (triage.json has no finding, auto_comment.mode and approve_on_clean are live) it applies the APPROVE
+#   body rules of submit-review.sh: at most 3 lines and 300 characters, no attribution wording ("auto-approved", "by a bot"). For
+#   every draft, whatever event the post builds, it applies the rules it asks of `submit-review.sh body` (the one home the post
+#   path shares): no "Checked and fine", no "Not checked" beside a CI phrase, no body over 300 characters beside inline comments,
+#   and, for a COMMENT, no empty body without inline comments. A COMMENT has none of the APPROVE rules. It reads no
 #   ledger or GitHub, writes nothing and removes nothing: exit 0 with `check ok`, or exit 2 with the one line that names the cause.
 # Interactive (--interactive): the walk of reference/walk.md is unchanged; this builds $CTX/request.json from it: event
 #   and body from walk.json, one inline comment per finding whose decision is `post` (its `comment`, path, line, side, and

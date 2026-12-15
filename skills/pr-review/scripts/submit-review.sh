@@ -145,6 +145,10 @@ anchor_errors(){ jq -r --argjson pm "$1" '
           else empty end)
        else empty end)] | join("; ")' "$2"; }
 # The body rules (review-writing.md § Body), the one copy: the post path below and `body` (post.sh --check) call these.
+# body_empty_comment REQ EVENT: a COMMENT with no body and no inline comment is never posted (exit code 2 and the error line, or 0)
+body_empty_comment(){
+  if [ "$2" = COMMENT ] && [ "$(jq -r '(.body|length)==0 and (.comments|length)==0' "$1")" = true ]; then
+    echo "error: empty COMMENT review" >&2; return 2; fi; }
 # body_checked_fine REQ: "Checked and fine" is never posted, on any path (exit code 2 and the error line, or 0)
 body_checked_fine(){
   if [ "$(jq -r '(.body | test("checked and fine"; "i"))' "$1")" = true ]; then
@@ -174,6 +178,7 @@ if [ "${1:-}" = body ]; then
   [ -f "$req" ] && { [ "$ev" = COMMENT ] || [ "$ev" = APPROVE ]; } || { echo "usage: submit-review.sh body --request FILE --event COMMENT|APPROVE" >&2; exit 2; }
   jq -e 'type=="object" and (.body|type=="string") and (.comments|type=="array")' "$req" >/dev/null 2>&1 \
     || { echo "error: request shape invalid (body, comments)" >&2; exit 2; }
+  body_empty_comment "$req" "$ev" || exit 2
   body_checked_fine "$req" || exit 2
   bw=$(body_warn "$req")
   [ -z "$bw" ] || { echo "error: --auto-comment refuses the request: $bw — review-writing.md § Body" >&2; exit 2; }
@@ -270,7 +275,7 @@ shape_err=$(jq -r 'def pos: type=="number" and . == floor and . > 0; def sd: . =
          else empty end)) ] | join("; ")' "$req" 2>/dev/null) || shape_err="request shape could not be read"
 shape_err=$(printf '%s' "$shape_err" | tr -d '\000-\037\177')
 [ -z "$shape_err" ] || { echo "error: request shape invalid: $shape_err" >&2; exit 2; }
-if [ "$(jq -r '.event' "$req")" = "COMMENT" ] && [ "$(jq -r '(.body|length)==0 and (.comments|length)==0' "$req")" = "true" ]; then echo "error: empty COMMENT review" >&2; exit 2; fi
+body_empty_comment "$req" "$(jq -r '.event' "$req")" || exit 2
 # 1a. body rule (review-writing.md § Body): "Checked and fine" is never posted, on any path
 body_checked_fine "$req" || exit 2
 # 1a'. body limits (review-writing.md § Body, #777 item 11): a body over 300 characters beside inline comments, or a

@@ -743,7 +743,6 @@ class BodyRule(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
-@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
 class BodyMode(unittest.TestCase):
     """#969: `submit-review.sh body` runs the post's body rules offline (no gh, no config, no write)."""
 
@@ -762,6 +761,7 @@ class BodyMode(unittest.TestCase):
         inline = [{"path": "a.py", "line": 2, "body": "c"}]
         for body, event, comments, cause in (("auto-approved by a bot", "APPROVE", (), "attribution wording"),
                                              ("a\nb\nc\nd", "APPROVE", (), "a body over 3 lines"),
+                                             ("", "COMMENT", (), "empty COMMENT review"),
                                              ("Checked and fine", "COMMENT", (), "Checked and fine"),
                                              ("Not checked: the pipeline", "COMMENT", (), "Not checked"),
                                              ("x" * 301, "COMMENT", inline, "beside 1 inline comment")):
@@ -779,6 +779,7 @@ class BodyMode(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
 
 
+@unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
 class SubmittedDigestGuard(unittest.TestCase):
     """A digest dir left by an earlier submit refuses the same submit again, whether or not that earlier
     submit left a `claimed` file in it — nothing is posted a second time."""

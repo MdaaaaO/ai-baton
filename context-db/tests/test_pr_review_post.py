@@ -490,6 +490,7 @@ class CheckMode(PostBase):
     INLINE = [{"path": "a.py", "line": 2, "side": "RIGHT", "body": "Why `y` here?"}]
     # (name, approve_on_clean, findings, comments, body, a phrase of the one cause line): one case per wording rule (#969)
     WORDING = (("approve_attribution", "live", None, None, "auto-approved by a bot", "attribution wording"),
+               ("empty_comment", "off", None, None, "", "empty COMMENT review"),
                ("checked_and_fine_approve", "live", None, None, "Checked and fine", "Checked and fine"),
                ("checked_and_fine_comment", "off", None, None, "Checked and fine", "Checked and fine"),
                ("not_checked_ci", "off", None, None, "Not checked: CI is still pending", "Not checked"),
