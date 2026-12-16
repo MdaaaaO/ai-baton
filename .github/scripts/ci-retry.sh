@@ -81,8 +81,9 @@ while IFS=$'\t' read -r id name jstatus jconclusion shape; do
   [ "$shape" = bare ] || no "job '$name' concluded $jconclusion after it got a machine"
   get notes "repos/$REPO/check-runs/$id/annotations?per_page=100" \
     'if type != "array" then error("not a list") else [.[] | (.message // "") | gsub("[\\r\\n]"; " ")] | join(" | ") end'
-  # GitHub's wording, any case: a drop; a cancel by a newer push or a person: no; anything else is unknown, so a warning
-  case "${notes,,}" in
+  # GitHub's wording, any case: a drop; a cancel by a newer push or a person: no; anything else is unknown, so a warning.
+  # tr, not ${notes,,}: the suite also runs this under the bash 3.2 of macOS.
+  case "$(printf '%s' "$notes" | tr '[:upper:]' '[:lower:]')" in
     *"not acquired by runner"*) dropped+=("$name") ;;
     *"higher priority waiting request"* | *"canceled by @"*)
       no "job '$name' was cancelled before it got a machine, not dropped ($notes)" ;;
