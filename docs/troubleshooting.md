@@ -1,4 +1,4 @@
-# Troubleshooting — silent hooks, kit-health RED findings, uninstalling
+# Troubleshooting — silent hooks, kit-health RED findings, uninstalling, a dropped CI job
 
 Every kit hook is written to never fail loudly: a broken hook must not break the session. That means a real
 failure produces no error dialog and no non-zero exit — only a line in the transcript, or nothing at all. This
@@ -168,3 +168,13 @@ Two artifacts are common to both modes:
    ctx-store copy lives outside the plugin cache).
 
 Either way, `/kit-health` won't run again once step 1 is done — there is nothing left to check.
+
+## 5. A macOS check is cancelled with no steps
+
+A `macos n/3` check of `ci` that ends `cancelled` with no steps and the annotation "The job was not acquired by Runner
+of type hosted even after multiple attempts" never got a machine: GitHub drops a job its hosted pool cannot serve in
+about 15 minutes, whatever the job's `timeout-minutes` says. Nothing to fix in the change. `ci-retry.yml` re-runs the
+failed jobs of such a run on its own, and the next attempt takes the other macOS pool (`docs/contributing.md`
+§ Where CI runs); its notice in the `ci-retry` run says what it decided. It stops after the fourth attempt, and it
+leaves a run alone when any other job failed, when a newer push or a person cancelled the run, or when the pull
+request's head moved on — re-run such a run by hand (*Re-run failed jobs*) once the real failure is fixed.
