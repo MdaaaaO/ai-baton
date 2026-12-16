@@ -12,7 +12,7 @@
       "args": {
         "cmd": "gh repo view --json nameWithOwner --jq .nameWithOwner"
       },
-      "verify": "run in each repo directory of the workspace that has issues enabled (`gh repo view --json hasIssuesEnabled`)",
+      "verify": "run in each repo directory of the workspace that has issues enabled (`gh repo view --json hasIssuesEnabled`) and whose owner is `github.org` or the user's own login: the kit treats a listed repo as the user's own, so a clone of somebody else's is never listed",
       "ttl_days": 0,
       "purpose": "repos whose issues are the tracker"
     },

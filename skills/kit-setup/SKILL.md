@@ -29,7 +29,7 @@ sh "$BATON/setup.sh" --personal
 ```
 
 `--personal` fills the env store for a GitHub-only machine without a question: identity from `gh`, the tracked repos
-from the clones under the workspace root, the zone from the OS, every `systems.*` flag false. For a machine with a
+from the user's own clones under the workspace root, the zone from the OS, every `systems.*` flag false. For a machine with a
 tracker, chat or warehouse, run it without `--personal` and continue with `env-init` (`docs/new-environment.md`).
 
 ## 3. Report

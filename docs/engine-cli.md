@@ -141,7 +141,7 @@ Usage:
                                                  when pending; --off = only that list
   kb.py init --blank                           → create an empty store (never overwrites anything)
   kb.py init --personal                        → blank store + the zero-config GitHub-only fill: identity
-                                                 from `gh api user`, tracked repos from the workspace clones,
+                                                 from `gh api user`, tracked repos from your own workspace clones,
                                                  tz from the OS, every systems.* false — discovered, never asked
   kb.py path                                   → the store directory
 
@@ -400,8 +400,8 @@ zero-config personal path: discover, never ask
 options:
   -h, --help            show this help message and exit
   --workspace WORKSPACE
-                        the workspace root whose clones are the tracked repos
-                        (default: beside .claude/)
+                        the workspace root; your own clones there are the
+                        tracked repos (default: beside .claude/)
   --settings SETTINGS   .claude/settings.local.json to fill (created from the
                         example when absent)
   --pr-review PR_REVIEW

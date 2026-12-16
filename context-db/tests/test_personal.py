@@ -1,5 +1,6 @@
 """personal.py — the zero-config GitHub-only path: discovered values fill only blank defaults, a run with a fake
-`gh` yields a store kit-verify accepts, a run without gh still completes with a line to fill. Stdlib unittest.
+`gh` yields a store kit-verify accepts, a run without gh still completes with a line to fill, and only the user's own
+clones become tracked repos. Stdlib unittest.
 Run: make -C .claude/context-db test."""
 from __future__ import annotations
 import json
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 KIT = BIN.parents[1]
@@ -109,6 +111,11 @@ class Pure(unittest.TestCase):
             self.assertEqual(personal.workspace_repos(root), ["acme/site.io", "acme/widgets"])
             self.assertEqual(personal.workspace_repos(root / "missing"), [])
 
+    def test_only_the_owners_repos_are_taken(self):
+        repos = ["Octo/widgets", "acme/site.io", "octo-labs/widgets", "octo/tool"]
+        self.assertEqual(personal.by_owner(repos, "octo"), (["Octo/widgets", "octo/tool"], ["acme/site.io", "octo-labs/widgets"]))
+        self.assertEqual(personal.by_owner(repos, ""), ([], repos))
+
 
 class Cli(unittest.TestCase):
     def setUp(self):
@@ -185,16 +192,63 @@ class Cli(unittest.TestCase):
         self.run_personal(FAKE_GH)
         self.assertEqual(json.loads((self.store / "config.json").read_text(encoding="utf-8"))["environment"], "renamed")
 
-    def test_workspace_clones_beat_gh_repo_list(self):
-        d = self.ws / "widgets"
+    def clone(self, slug: str) -> None:
+        d = self.ws / slug.replace("/", "-")
         d.mkdir()
-        subprocess.run(["git", "-C", str(d), "init", "-q"], check=True, env=hermetic_env(self.root))
-        subprocess.run(["git", "-C", str(d), "remote", "add", "origin", "git@github.com:acme/widgets.git"],
-                       check=True, env=hermetic_env(self.root))
+        for args in (("init", "-q"), ("remote", "add", "origin", f"git@github.com:{slug}.git")):
+            subprocess.run(["git", "-C", str(d), *args], check=True, env=hermetic_env(self.root))
+
+    def tracked(self) -> list[str]:
+        return json.loads((self.store / "config.json").read_text(encoding="utf-8"))["tracker"]["repos"]
+
+    def test_workspace_clones_beat_gh_repo_list(self):
+        self.clone(f"{LOGIN}/blog")
         r = self.run_personal(FAKE_GH)
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.tracked(), [f"{LOGIN}/blog"])
+        self.assertNotIn("not recorded as yours", r.stdout)
+
+    def test_a_clone_of_another_owner_is_named_never_recorded(self):
+        for slug in (f"{LOGIN.upper()}/blog", "acme/widgets", "other/tool"):
+            self.clone(slug)
+        prr = self.ctx / "state" / "pr-review" / "config.json"
+        r = self.run_personal(FAKE_GH, "--pr-review", str(prr))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.tracked(), [f"{LOGIN.upper()}/blog"])
+        self.assertEqual(json.loads(prr.read_text(encoding="utf-8"))["sweep_repos"], [f"{LOGIN.upper()}/blog"])
+        [line] = [ln for ln in r.stdout.splitlines() if "not recorded as yours" in ln]
+        self.assertIn("acme/widgets, other/tool", line)
+        self.assertNotIn("already", line)
+        # so a text for that repo is scanned for this environment's private values like any other public post
+        body = self.root / "body.md"
+        body.write_text("a plain sentence\n", encoding="utf-8")
+        for repo, want in (("acme/widgets", "clean"), (f"{LOGIN}/blog", "not scanned")):
+            p = subprocess.run([sys.executable, str(BIN / "kit_profile.py"), "public-text-check", str(body), "--repo", repo,
+                                "--public"], env={**os.environ, "CONTEXT_ROOT": str(self.ctx)}, capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn(want, p.stdout, repo)
+
+    def test_one_recorded_earlier_is_named_as_such(self):
+        self.clone("acme/widgets")
+        self.run_personal(FAKE_GH)
         cfg = json.loads((self.store / "config.json").read_text(encoding="utf-8"))
-        self.assertEqual(cfg["tracker"]["repos"], ["acme/widgets"])
+        self.assertEqual(cfg["tracker"]["repos"], [f"{LOGIN}/site.io", f"{LOGIN}/widgets"])  # none of mine here: gh repo list
+        cfg["tracker"]["repos"] = ["acme/widgets"]
+        (self.store / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+        r = self.run_personal(FAKE_GH)
+        self.assertIn("in tracker.repos already: acme/widgets", r.stdout)
+        self.assertEqual(self.tracked(), ["acme/widgets"])  # a configured store is the user's: told, not changed
+
+    def test_without_gh_the_configured_login_decides_and_with_none_no_clone_is_taken(self):
+        self.clone(f"{LOGIN}/blog")
+        self.clone("acme/widgets")
+        r = self.run_personal(BROKEN_GH, "--dry-run")
+        self.assertNotIn("tracker.repos = ", r.stdout)
+        self.assertIn(f"(no GitHub login known): acme/widgets, {LOGIN}/blog", r.stdout)
+        with mock.patch.dict(os.environ, {"WORKSPACE_GITHUB_LOGIN": LOGIN}):
+            r = self.run_personal(BROKEN_GH)
+        self.assertEqual(self.tracked(), [f"{LOGIN}/blog"])
+        self.assertIn(f"(the owner is not {LOGIN}): acme/widgets", r.stdout)
 
     def test_without_gh_it_still_completes_and_names_the_lines_to_fill(self):
         settings = self.ws / ".claude" / "settings.local.json"

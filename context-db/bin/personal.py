@@ -6,7 +6,9 @@ command and zero questions.
     python3 $BATON/context-db/bin/kb.py init --personal        # the store part alone
 
 Everything is DISCOVERED, nothing asked: identity from `gh api user` (login, display name), the tracked repos from the
-clones under the workspace root (their `origin` remotes; `gh repo list` when there are none), the timezone from the OS.
+user's own clones under the workspace root (an `origin` remote whose owner is that login; `gh repo list` when there are
+none), the timezone from the OS. The kit treats a tracked repo as the user's own, so a clone of somebody else's is never
+recorded: one line names those, for `kb.py config-set tracker.repos` to add what the user works on.
 A store whose `environment` is already named is left untouched (a blank one is filled), a filled `settings.local.json`
 or set pr-review `sweep_repos` are never overwritten, and the one fact row is written only when absent — so the command is
 idempotent and safe on an existing machine. Every
@@ -114,6 +116,12 @@ def workspace_repos(root: Path) -> list[str]:
     return sorted(out)
 
 
+def by_owner(repos: list[str], owner: str) -> tuple[list[str], list[str]]:
+    """(`owner`'s repos, the others'); a GitHub login compares case-insensitively, and with no owner known none is taken."""
+    mine = [r for r in repos if owner and r.split("/", 1)[0].lower() == owner.lower()]
+    return mine, [r for r in repos if r not in mine]
+
+
 def gh_repos(limit: int = 50) -> list[str]:
     out = run(["gh", "repo", "list", "--limit", str(limit), "--json", "nameWithOwner", "--jq", ".[].nameWithOwner"], timeout=60)
     return sorted(set(out.split())) if out else []
@@ -157,7 +165,7 @@ def personalize(cfg: dict, *, login: str, repos: list[str], tz: str) -> list[str
                 done.append(f"tracker.{k} = {json.dumps(v)}  (derived, discovery/tracker-github.json)")
         if not tracker.get("repos") and repos:
             tracker["repos"] = repos
-            done.append(f"tracker.repos = {json.dumps(repos)}  (origin remotes of the workspace clones / gh repo list)")
+            done.append(f"tracker.repos = {json.dumps(repos)}  (your own workspace clones, by their origin remotes / gh repo list)")
     put("tz_default", tz, "the OS timezone", blank["tz_default"])
     return done
 
@@ -167,7 +175,6 @@ def apply_store(workspace: Path, dry_run: bool = False) -> tuple[list[str], dict
     for the identity files."""
     user = gh_user() or {}
     login, name = str(user.get("login") or ""), str(user.get("name") or "")
-    repos = workspace_repos(workspace) or (gh_repos() if login else [])
     tz, tz_src = detect_tz()
     lines: list[str] = []
     if not dry_run:
@@ -175,6 +182,11 @@ def apply_store(workspace: Path, dry_run: bool = False) -> tuple[list[str], dict
         if made:
             lines.append("store created: " + ", ".join(made))
     cfg = kb.load_config() if kb.config_path().is_file() else kb.blank_config()  # reading never writes: dry run plans against the real store
+    # without gh, the login the identity or an earlier run already holds still says which clones are the user's
+    owner = next((v for v in (login, kit_profile.identity("WORKSPACE_GITHUB_LOGIN"), (cfg.get("github") or {}).get("org"))
+                  if not _is_blank(v)), "")
+    mine, others = by_owner(workspace_repos(workspace), owner)
+    repos = mine or (gh_repos() if login else [])
     if is_blank_store(cfg):
         changed = personalize(cfg, login=login, repos=repos, tz=tz)
         lines += changed
@@ -194,6 +206,12 @@ def apply_store(workspace: Path, dry_run: bool = False) -> tuple[list[str], dict
         else:
             r = kb.set_fact("github", "person", login, first, "display name (you)", f"tool:gh {kb.today()}")
             lines.append(f"github.person {login} = {first}  (gh api user, {r})")
+    if others:
+        tracked = {str(r).lower() for r in (cfg.get("tracker") or {}).get("repos") or []}
+        kept = [r for r in others if r.lower() in tracked]  # chosen by hand, or recorded by an older kit
+        lines.append(f"not recorded as yours ({'the owner is not ' + owner if owner else 'no GitHub login known'}): {', '.join(others)}"
+                     + (f"; in tracker.repos already: {', '.join(kept)}" if kept else "")
+                     + " — `kb.py config-set tracker.repos '[…]'` sets the list: the repos you work on, no others")
     if not login:
         lines.append("identity: `gh api user` gave no answer (gh missing, not logged in or offline) — run `gh auth login` "
                      "and re-run, or fill WORKSPACE_USER / WORKSPACE_GITHUB_LOGIN in .claude/settings.local.json by hand")
@@ -260,7 +278,7 @@ def apply_pr_review(path: Path, example: Path, facts: dict, dry_run: bool = Fals
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description="zero-config personal path: discover, never ask")
-    ap.add_argument("--workspace", type=Path, default=kb.ROOT, help="the workspace root whose clones are the tracked repos (default: beside .claude/)")
+    ap.add_argument("--workspace", type=Path, default=kb.ROOT, help="the workspace root; your own clones there are the tracked repos (default: beside .claude/)")
     ap.add_argument("--settings", type=Path, help=".claude/settings.local.json to fill (created from the example when absent)")
     ap.add_argument("--pr-review", type=Path, help=".context/state/pr-review/config.json to fill (created from the example when absent)")
     ap.add_argument("--dry-run", action="store_true", help="print what would be set, write nothing")

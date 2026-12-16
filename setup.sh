@@ -31,7 +31,7 @@
 #      .context/reference/env/ (config.json + per-system fact tables, `context-db/bin/kb.py`),
 #      blank when missing. With
 #      --personal the blank store is FILLED without a question (context-db/bin/personal.py): tracker =
-#      GitHub issues, tracked repos = the clones under the workspace root, identity from `gh api user`
+#      GitHub issues, tracked repos = the user's own clones under the workspace root, identity from `gh api user`
 #      (also written into settings.local.json where still empty; the pr-review config gets its sweep_repos), timezone from
 #      the OS, every systems.* false; a configured value is never overwritten, so it is idempotent. Then
 #      seeds the environment prose .context/reference/environment.md (from

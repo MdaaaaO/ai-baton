@@ -43,7 +43,7 @@ step 3 fills your identity and your repos without a question.
    `$BATON`), which takes the session's project directory as the workspace root (`PROJECTS=/path` overrides it). Without
    a session, the same from a shell: `sh <plugin root>/setup.sh --personal`, where the plugin root is the `installPath`
    of `ai-baton@ai-baton-kit` in `claude plugin list --json`. It creates the env store `.context/reference/env/` (filled for a
-   GitHub-only machine: GitHub issues as the tracker, your clones as the tracked repos, every `systems.*` false),
+   GitHub-only machine: GitHub issues as the tracker, the clones whose owner is you as the tracked repos, every `systems.*` false),
    `.context/` with its README and index, the memory symlink, `.context/state/pr-review/config.json`,
    `<root>/.claude/settings.local.json` and a root `CLAUDE.md` that imports `.context/reference/environment.md`. It
    writes no `Makefile` and no `@.claude/WORKSPACE.md` import. When the pinned ctx-store is not already installed, it
