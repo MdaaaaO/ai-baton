@@ -103,21 +103,18 @@ change on its own row when it changed) — WHERE and RUNS stay unraised, same as
 - **GitHub renders ```` ```mermaid ```` natively** on PR bodies and comments — no images, nothing to upload.
   Jira does **not**: a ticket gets the PR link, never the diagram source.
 - **Validate before publishing.** A syntax error renders as a red box for every reviewer. Deps first, in a
-  scratch dir — module resolution is CWD-relative, so the check must also **run** from that same dir (`cd`
-  back to the repo root before the `node` call is the usual miss):
+  scratch dir; the check loads them from the dir `--deps` names, never from the folder it is run in:
   ```
   D="$(python3 $BATON/context-db/bin/kit_profile.py scratch mm)"
   df -h "$D"    # low free space here is usually a build cache, not this install — clear the largest one
                 # (e.g. a language toolchain's build cache) first, then retry
   cp $BATON/skills/pr-open/package.json $BATON/skills/pr-open/package-lock.json "$D"/
   ( cd "$D" && npm ci --no-audit --no-fund )   # pinned versions, not the day's latest — Dependabot bumps the lockfile
-  S="$BATON/skills/pr-open"
-  B="$(realpath <body.md>)"                   # resolve it before the cd, or the node call can't find it
-  ( cd "$D" && node "$S/mermaid-check.mjs" "$B" )
+  node $BATON/skills/pr-open/mermaid-check.mjs --deps "$D" <body.md>
   ```
   Prints `OK (<type>)` / `FAIL <error>` per block; handles CRLF-terminated fences; exits 1 on any failure, or
   on a file with zero mermaid blocks unless `--allow-none` is passed (a docs/config-only push has none on
-  purpose); exits 2 with its own install hint when the deps above are not on the CWD yet. Or, if all that is
+  purpose); exits 2 with its own install hint when the deps above are not in `--deps` yet. Or, if all that is
   impossible, re-read against these traps: a `;` inside sequence
   text **terminates the statement** (use `—`/`,` or parentheses); one message per line; quote node labels with
   `(`, `)`, `/`, `$`, `·`; `<br/>` for line breaks; edge labels `A -- text --> B` / `A -. text .-> B`.
