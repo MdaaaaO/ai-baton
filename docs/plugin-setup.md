@@ -95,7 +95,7 @@ A plugin installs skills, agents and hooks. The rest of the workspace kit is con
 | root `Makefile` with `include .claude/workspace.mk` (`make claude_sync`, `make sign*`, `make kit_release`) | none; the engine runs as `make -C $BATON/context-db …`, a release as `make -f $BATON/workspace.mk kit_release KIT_CHECKOUT=<kit clone>` |
 | kit git hooks (`pre-push`, `commit-msg`) | none: they guard kit commits, which you make from a kit checkout (`CONTRIBUTING.md`) |
 | `SessionEnd` hook that runs `sync.sh` | none: the plugin update is the sync (§ Updating) |
-| the committed `agents/` files | `setup.sh` (and a session start, when something changed) renders workspace-level copies of `review-runner` and `triage` into `.claude/agents/` with a short `tools:` list (`kit_profile.py render-agents`); such a copy wins over the plugin's for the bare name, and a clone install gets none |
+| the committed `agents/` files | `setup.sh` renders workspace-level copies of `review-runner` and `triage` into `.claude/agents/` (`kit_profile.py render-agents`), with a short `tools:` list where the env store names every tool they need, else inheriting all; a session start refreshes an existing copy; such a copy wins for the bare name, and a clone install gets none |
 
 A file you edit under `$BATON` is lost on the next update; a kit change is a PR from a checkout of the repository.
 

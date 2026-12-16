@@ -17,7 +17,7 @@ Setting up the plugin path, step by step: [`plugin-setup.md`](plugin-setup.md).
 | in the repo | plugin path (`claude plugin install`) | clone path (`git clone … .claude`) |
 |---|---|---|
 | `skills/<name>/` | plugin skills, invoked as `/ai-baton:<name>` (or `/<name>` when unambiguous) | discovered from `.claude/skills/` |
-| `agents/*.md` | plugin agents; `setup.sh` (and a session start, when something changed) also renders workspace-level `review-runner` and `triage` copies into `.claude/agents/` with a short `tools:` list (`kit_profile.py render-agents`), and such a copy wins for the bare name | discovered from `.claude/agents/`; nothing is rendered |
+| `agents/*.md` | plugin agents; `setup.sh` also renders workspace-level `review-runner` and `triage` copies into `.claude/agents/` (`kit_profile.py render-agents`), with a short `tools:` list where the env store names every tool they need, else inheriting all; a session start refreshes an existing copy, and such a copy wins for the bare name | discovered from `.claude/agents/`; nothing is rendered |
 | `bin/` (`kgh`, the `gh` wrapper) | ships inside the plugin root; agents call it by the full path `$BATON/bin/kgh`, nothing relies on it being on `PATH` | `.claude/bin/kgh`, called as `$BATON/bin/kgh` |
 | `evals/` | the eval dir, named by `plugin.json` `"experimental": {"evals": "evals"}` — `claude plugin eval .` (`make -C context-db eval`) | same files, same command |
 | `context-db/` (engine, discovery manifests, templates) | ships inside the plugin root; scripts find the kit from their own location | `.claude/context-db/` |
