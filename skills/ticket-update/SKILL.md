@@ -1,6 +1,6 @@
 ---
 name: ticket-update
-description: "How a session posts a progress update on a tracker ticket (Jira or GitHub issues): one lean, dated DELTA comment, label/status sync, an optional pointer to the thread or PR. Invoke whenever a ticket step lands or direction changes."
+description: "How a session posts a progress update on a tracker ticket (Jira or GitHub issues): one lean, dated DELTA comment, label/status sync, optional pointer to the thread or PR. Invoke whenever a ticket step lands or direction changes."
 metadata:
   version: "26"
   updated: "2026-12-06"

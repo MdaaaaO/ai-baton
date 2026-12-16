@@ -1,6 +1,6 @@
 ---
 name: self-assessment
-description: "Composes the user's weekly self-assessment for a past ISO week or range from `.context/` and the systems of record, never live sessions: the week file plus the report block the env config asks for. Invoke when asked for \"self-assessment for last week\" or \"for W37\"."
+description: "Composes the user's weekly self-assessment for a past ISO week or range from `.context/` and the systems of record, never live sessions: the week file plus the configured report block. Invoke when asked for \"self-assessment for last week\" or \"for W37\"."
 metadata:
   version: "25"
   updated: "2026-12-05"

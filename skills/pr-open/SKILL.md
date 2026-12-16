@@ -1,6 +1,6 @@
 ---
 name: pr-open
-description: "Checklist for opening a PR: sizing gate, commit and push (sign-queue where signed), body with the diagram set, ## For the operator and ## Verified, text and length checks, labels, reviewers, pr-watch, tracker link, Slack review draft where enabled. Use when writing a PR body and right after `gh pr create`."
+description: "Checklist for opening a PR: sizing gate, commit and push (sign-queue if signed), body with the diagram set, ## For the operator and ## Verified, labels, reviewers, pr-watch, tracker link, Slack review draft if enabled. Use when writing a PR body and right after `gh pr create`."
 metadata:
   version: "50"
   updated: "2026-12-10"

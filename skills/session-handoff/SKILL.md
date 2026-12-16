@@ -1,6 +1,6 @@
 ---
 name: session-handoff
-description: "Flushes durable knowledge before a session ends or a ticket/PR/epic step lands: context doc, priorities, indexes, stats, the next-session prompt; then stops monitors, closes the registry row, ends with the close line. Invoke when finishing work, before ending a session, or on \"wrap up / hand off / update context\"."
+description: "Flushes durable knowledge before a session ends or a ticket/PR/epic step lands: context doc, priorities, indexes, stats, next-session prompt; then stops monitors, closes the registry row, ends with the close line. Invoke when finishing work, before ending a session, or on \"wrap up / hand off / update context\"."
 metadata:
   version: "50"
   updated: "2026-12-15"

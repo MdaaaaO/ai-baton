@@ -1,6 +1,6 @@
 ---
 name: notion-page-review
-description: "Reviews a Notion page tree (sub-pages, every thread) against the user's position, walks proposals in batches of 4, posts approved ones as replies or inline comments. Invoke when the user asks to \"go through\", \"catch up on\" or \"comment on\" a Notion page."
+description: "Reviews a Notion page tree (sub-pages, every thread) against the user's position, walks proposals in batches of 4, posts approved ones as replies or comments. Invoke when the user asks to \"go through\", \"catch up on\" or \"comment on\" a Notion page."
 compatibility: "Designed for Claude Code; needs notion (systems.*)"
 metadata:
   version: "16"

@@ -1,6 +1,6 @@
 ---
 name: swarm-inbox
-description: "Forked sweep of every swarm channel: outboxes, orchestrator inbox, peers, tracker comments, PR events, due watches, chat. Returns ITEM lines or NO-OP; never writes. Use when the swarm tick drains its inbox."
+description: "Forked sweep of swarm channels: outboxes, orchestrator inbox, peers, tracker comments, PR events, due watches, chat. Returns ITEM lines or NO-OP; never writes. Use when the swarm tick drains its inbox."
 metadata:
   version: "4"
   updated: "2026-12-05"

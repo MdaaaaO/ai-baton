@@ -1,6 +1,6 @@
 ---
 name: swarm-status
-description: "Posts the swarm digest: what changed in shipped, blocked, decisions open, spend, stalls, next, plus the operator lines, when the ledger changed after swarm.digest_hours and at each wave end. Use when the swarm tick reaches its digest step."
+description: "Posts the swarm digest: shipped, blocked, decisions open, spend, stalls, next and the operator lines, when the ledger changed after swarm.digest_hours and at each wave end. Use when the swarm tick reaches its digest step."
 metadata:
   version: "7"
   updated: "2026-12-06"
