@@ -4,6 +4,88 @@ All notable changes to this project will be documented in this file. Generated b
 [conventional-release](https://github.com/MdaaaaO/conventional-release) from
 [Conventional Commits](https://www.conventionalcommits.org).
 
+## 0.18.0 (2026-12-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* **ctx:** Machines: run `ctx_adapter.py adopt` once per store (`adopt --replace` for a hand-edited ctx-store.json) so the new session work-file ignore list applies
+
+
+### Features
+
+* **pr-open:** review-ask mentions from slack.user (#810) ([#925](https://github.com/MdaaaaO/ai-baton/issues/925)) ([80c4237](https://github.com/MdaaaaO/ai-baton/commit/80c4237ad7509e4b29a315d1cde8ab29016b459f))
+* **session-register:** no confirm round trip when clean (#806) ([#926](https://github.com/MdaaaaO/ai-baton/issues/926)) ([a9f89c5](https://github.com/MdaaaaO/ai-baton/commit/a9f89c59bbb0828149ee00af24a11d22f71974c1))
+* **swarm:** a budget cap is a signal, a stop is a setting (#832) ([#934](https://github.com/MdaaaaO/ai-baton/issues/934)) ([3bb83c5](https://github.com/MdaaaaO/ai-baton/commit/3bb83c5cd4aa897922ed5c68d8a0147a94c2fc86))
+* **pr-review:** --self reviews your own PR, fixes it (#870) ([#945](https://github.com/MdaaaaO/ai-baton/issues/945)) ([0bc4296](https://github.com/MdaaaaO/ai-baton/commit/0bc4296c605261608fe7d8abc984209d3e8f427e))
+* **hooks:** block a prose ask once, log hook failures (#805) ([#922](https://github.com/MdaaaaO/ai-baton/issues/922)) ([f00519e](https://github.com/MdaaaaO/ai-baton/commit/f00519ee77a755ba6ca56f4cbf645602c4199076))
+* **engine:** open user actions per lane, one table per reply (#952) ([#965](https://github.com/MdaaaaO/ai-baton/issues/965)) ([9b87502](https://github.com/MdaaaaO/ai-baton/commit/9b87502cd92384a1603d759ed8fb62dd94a293a1))
+* **release:** bump unit versions at release, never in a PR (#906) ([#915](https://github.com/MdaaaaO/ai-baton/issues/915)) ([7b56996](https://github.com/MdaaaaO/ai-baton/commit/7b56996e758b7a4ad035e9973d1f672d392178e5))
+
+
+### Bug Fixes
+
+* **kit-health:** skip ordinary-word review-venue values (#912) ([#919](https://github.com/MdaaaaO/ai-baton/issues/919)) ([0680761](https://github.com/MdaaaaO/ai-baton/commit/068076111bc569b3c55bb0d215ca0ee01060c63c))
+* **tests:** search only owned dirs for PWNED markers (#923) ([#924](https://github.com/MdaaaaO/ai-baton/issues/924)) ([6ad74eb](https://github.com/MdaaaaO/ai-baton/commit/6ad74eb0e966bdec24c267aa227134e3f584e4ec))
+* **engine:** lint local paths as GitHub renders them (#899) ([#921](https://github.com/MdaaaaO/ai-baton/issues/921)) ([f19a04c](https://github.com/MdaaaaO/ai-baton/commit/f19a04c907158f3c70d57f40ce8bdd699a5c1027))
+* **ctx:** ignore session work files in the store (#913) ([#927](https://github.com/MdaaaaO/ai-baton/issues/927)) ([2731028](https://github.com/MdaaaaO/ai-baton/commit/2731028808fe8d1567b1b435d9ece1c860ceb685))
+* **pr-review:** stale bundle files, last-row order, preview (#909) ([#929](https://github.com/MdaaaaO/ai-baton/issues/929)) ([854d853](https://github.com/MdaaaaO/ai-baton/commit/854d8539fad9022655b2a2268f592f136c2751cf))
+* **pr-scan:** bound a row whose runner dies without a status (#901) ([#928](https://github.com/MdaaaaO/ai-baton/issues/928)) ([aae6a32](https://github.com/MdaaaaO/ai-baton/commit/aae6a32896963d91aa3c6d580312a1eb20500af5))
+* **engine:** keep the outbound lint inside the hook's time limit (#930) ([#931](https://github.com/MdaaaaO/ai-baton/issues/931)) ([58dfd29](https://github.com/MdaaaaO/ai-baton/commit/58dfd297e7911e524af049cf5dd2c9783b92cd28))
+* **kit:** shared adapter rule, bin/ preview, sweep caller (#910) ([#936](https://github.com/MdaaaaO/ai-baton/issues/936)) ([43b8885](https://github.com/MdaaaaO/ai-baton/commit/43b8885f99b8ac8cb226825831740b50f15d3138))
+* **pr-scan:** re-review skipped rows, cache pull check (#908) ([#938](https://github.com/MdaaaaO/ai-baton/issues/938)) ([5aecef0](https://github.com/MdaaaaO/ai-baton/commit/5aecef019530a87b1063c9ace4db0022101a5ed2))
+* **registry:** render keeps every claim row, ledger row wins (#907) ([#939](https://github.com/MdaaaaO/ai-baton/issues/939)) ([40951da](https://github.com/MdaaaaO/ai-baton/commit/40951dae8b5d023f57681267abd5ebca3032f520))
+* **swarm:** budget keys in config, max_workers, claims (#937) ([#946](https://github.com/MdaaaaO/ai-baton/issues/946)) ([5989861](https://github.com/MdaaaaO/ai-baton/commit/5989861ea71a3c73f6e00f43ea2c7901f4dd019a))
+* **swarm:** a late DW on a verified row takes its pass (#944) ([#947](https://github.com/MdaaaaO/ai-baton/issues/947)) ([65c42ef](https://github.com/MdaaaaO/ai-baton/commit/65c42ef3269ad2b6bd57fa1a775ff4412b137e6f))
+* **pr-review:** hold a clean review while a required check runs (#953) ([#957](https://github.com/MdaaaaO/ai-baton/issues/957)) ([5cb99a9](https://github.com/MdaaaaO/ai-baton/commit/5cb99a9403a91bf827960d4de3cf0b39e8fb7acf))
+* **pr-watch:** merge an UNSTABLE approved PR on required checks (#950) ([#956](https://github.com/MdaaaaO/ai-baton/issues/956)) ([e455599](https://github.com/MdaaaaO/ai-baton/commit/e455599df9c28295899ffabe8bf860764e35a71e))
+* **pr-review:** post.sh --check runs the file limits (#954) ([#959](https://github.com/MdaaaaO/ai-baton/issues/959)) ([9d458c6](https://github.com/MdaaaaO/ai-baton/commit/9d458c691dc45546435b8b69a86d59ad2dd35fa5))
+* **pr-watch:** resolve the review bot per repo (#951) ([#961](https://github.com/MdaaaaO/ai-baton/issues/961)) ([7343579](https://github.com/MdaaaaO/ai-baton/commit/7343579cf478db190c60567987658d83cdb6ffa5))
+* **pr-review:** name each unmarked trap hit and why (#955) ([#964](https://github.com/MdaaaaO/ai-baton/issues/964)) ([e13995b](https://github.com/MdaaaaO/ai-baton/commit/e13995bee69882fe6d3d615c97c912bdcf4d2803))
+* **pr-review:** post.sh --check applies body wording rules (#969) ([#970](https://github.com/MdaaaaO/ai-baton/issues/970)) ([8de58ce](https://github.com/MdaaaaO/ai-baton/commit/8de58ce99e1a794b212bce63efbaa499120f49b8))
+* **pr-watch:** request the bot in phase 1 when none is pending (#975) ([#977](https://github.com/MdaaaaO/ai-baton/issues/977)) ([d3e2c4c](https://github.com/MdaaaaO/ai-baton/commit/d3e2c4c5b722a0686dc8aaeac833ba925c799239))
+* **hooks:** a failing clone-install hook leaves a trace (#932) ([#958](https://github.com/MdaaaaO/ai-baton/issues/958)) ([57ffff7](https://github.com/MdaaaaO/ai-baton/commit/57ffff7969d2b9d3c7313244a90b40c368e1bb1d))
+* **engine:** pin ctx-store 0.8.1, test maintain past a bad doc (#976) ([#979](https://github.com/MdaaaaO/ai-baton/issues/979)) ([a727715](https://github.com/MdaaaaO/ai-baton/commit/a727715b96d827ad817902fd8ba4e1f6de6dc63a))
+* **pr-scan:** resolve the review bot per repo in the readers (#963) ([#967](https://github.com/MdaaaaO/ai-baton/issues/967)) ([d46a47b](https://github.com/MdaaaaO/ai-baton/commit/d46a47bcbe27f48a107372ba22d7d0e6028ff636))
+
+
+### Documentation
+
+* **kit:** make the template ask for the pr-open body (#808) ([#918](https://github.com/MdaaaaO/ai-baton/issues/918)) ([fafbb06](https://github.com/MdaaaaO/ai-baton/commit/fafbb066659c8e13e0193bfb32f75eebbba96a4d))
+* **kit:** a key shown to the user carries a TLDR (#974) ([#980](https://github.com/MdaaaaO/ai-baton/issues/980)) ([67a429d](https://github.com/MdaaaaO/ai-baton/commit/67a429d11f1cb619771fefcfa6803cd439192436))
+
+
+### Performance
+
+* **tests:** stub sleep waits in six slow test modules (#905) ([#917](https://github.com/MdaaaaO/ai-baton/issues/917)) ([181ab8c](https://github.com/MdaaaaO/ai-baton/commit/181ab8ca90fdcb60c66963070060bf09d8905d38))
+* **swarm:** read each worker line once, cap free text (#811) ([#920](https://github.com/MdaaaaO/ai-baton/issues/920)) ([263abff](https://github.com/MdaaaaO/ai-baton/commit/263abffdae901c684f0097eb236d9456b69ad9d0))
+* **tests:** stop two tests walking .git, batch preview runs (#933) ([#935](https://github.com/MdaaaaO/ai-baton/issues/935)) ([0f4dcd0](https://github.com/MdaaaaO/ai-baton/commit/0f4dcd0d081263bc5bd7ac47c376de07c9c123ed))
+* **ci:** full suite in three macos shards, no lists (#904) ([#914](https://github.com/MdaaaaO/ai-baton/issues/914)) ([2b514af](https://github.com/MdaaaaO/ai-baton/commit/2b514afb4c01113e4e58bba346350e82779b3594))
+* **kit:** give the always-on rules file room again (#807) ([#962](https://github.com/MdaaaaO/ai-baton/issues/962)) ([9608259](https://github.com/MdaaaaO/ai-baton/commit/9608259b3294f83093f40d199f42714a4682e699))
+* **agents:** render review agents' tools allow-list (#809) ([#966](https://github.com/MdaaaaO/ai-baton/issues/966)) ([06d4ec5](https://github.com/MdaaaaO/ai-baton/commit/06d4ec500a6f7d4b301ab29a893b5bc1a96cd9bf))
+
+
+### Tests
+
+* **portable:** detach tests wait for the child's line (#942) ([#943](https://github.com/MdaaaaO/ai-baton/issues/943)) ([f307635](https://github.com/MdaaaaO/ai-baton/commit/f3076357660d8984de082e88921fdcc717d1a2a0))
+* **engine:** judge outbound lint linearity by growth (#940) ([#941](https://github.com/MdaaaaO/ai-baton/issues/941)) ([821a239](https://github.com/MdaaaaO/ai-baton/commit/821a2390fea1888fb707e5745ff92b27e8314199))
+* **engine:** keep the growth test's margin on any runner (#948) ([#949](https://github.com/MdaaaaO/ai-baton/issues/949)) ([d4b8c0e](https://github.com/MdaaaaO/ai-baton/commit/d4b8c0e3289d5c5a19076a4d6887ed5172fec970))
+
+
+### CI
+
+* **deps:** bump dompurify from 3.4.18 to 3.5.0 in /skills/pr-open ([#774](https://github.com/MdaaaaO/ai-baton/issues/774)) ([b991512](https://github.com/MdaaaaO/ai-baton/commit/b991512e1b3e871cd86b5247a9c36a636d9adedc))
+* **deps:** bump dompurify from 3.5.0 to 3.5.1 in /skills/pr-open ([#973](https://github.com/MdaaaaO/ai-baton/issues/973)) ([41b7fd2](https://github.com/MdaaaaO/ai-baton/commit/41b7fd2188607bd0110acbf27a8db727ab625776))
+* **deps:** bump astral-sh/setup-uv from 10.3.3 to 10.4.2 ([#971](https://github.com/MdaaaaO/ai-baton/issues/971)) ([1d9f374](https://github.com/MdaaaaO/ai-baton/commit/1d9f3742a0fbdbce4fea1325ea468b4b68b7c542))
+* **deps:** bump anthropics/claude-code-action from 1.0.280 to 1.0.296 ([#972](https://github.com/MdaaaaO/ai-baton/issues/972)) ([13d705b](https://github.com/MdaaaaO/ai-baton/commit/13d705b74dcd014811ed6d2d5e949864404abd80))
+
+
+### Chore
+
+* **ci:** drop the bump exemption from claude-review (#916) ([#978](https://github.com/MdaaaaO/ai-baton/issues/978)) ([fe3bdd9](https://github.com/MdaaaaO/ai-baton/commit/fe3bdd9d2732c2ff47d5813f0b68006a67c3a8a2))
+* **ci:** drop the bump exemption and stale job text (#916) ([#960](https://github.com/MdaaaaO/ai-baton/issues/960)) ([299b664](https://github.com/MdaaaaO/ai-baton/commit/299b664b0f2a86a066934ee4b3a9fb7d0eb08b90))
+* **kit:** kit-health reads PR_REVIEW_HOME, trim descriptions (#911) ([#968](https://github.com/MdaaaaO/ai-baton/issues/968)) ([9b84dea](https://github.com/MdaaaaO/ai-baton/commit/9b84dea211e6b7b424f1213c52d0283c1b59e6af))
+
 ## 0.17.0 (2026-12-05)
 
 
