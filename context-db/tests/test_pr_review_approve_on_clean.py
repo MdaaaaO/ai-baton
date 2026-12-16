@@ -725,7 +725,7 @@ TRIVIAL = KIT / "skills" / "pr-review" / "scripts" / "trivial-check.py"
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
 class TrivialCheckResolvesTheBotPerRepo(unittest.TestCase):
-    """#963: the auto-approve gate reads the review bot of the pull's own repository (`kit_profile.py review-bot`), so a
+    """the auto-approve gate reads the review bot of the pull's own repository (`kit_profile.py review-bot`), so a
     repository with the bot off needs no bot verdict, and a resolver that fails is an error, never no-bot mode."""
     QUIET, LOUD, ODD = "acme/quiet", "acme/loud", "acme/odd"
 
