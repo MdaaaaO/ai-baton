@@ -471,6 +471,22 @@ class Adapter(Store):
         self.assertIn("archived: 2 log entries of ops/a", r.stdout)
         self.assertEqual(self.lines("ops/a.md"), entries[2:])
 
+    def test_maintain_warns_on_a_doc_without_frontmatter_and_rotates_the_next(self):
+        # a doc that sorts first, has no frontmatter and a log over the size guard: ctx 0.8.0 stopped the whole pass
+        # (SCHEMA_VIOLATION, exit 3) and rotated nothing after it; the pinned release warns and goes on
+        entries = newest_first()
+        bad = "# Prompt for a successor\n\n## Day log\n\n" + "\n".join(entries) + "\n"
+        self.put("ops/zzz-good.md", log_doc(entries))
+        self.adopt()
+        self.put("ops/aaa-bad.md", bad)  # after the adopt: a session's own work file turns up later
+        r = self.adapter("ctx", "maintain")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        warned = [ln for ln in (r.stdout + r.stderr).splitlines() if "ops/aaa-bad" in ln]
+        self.assertEqual(len(warned), 1, r.stdout + r.stderr)
+        self.assertIn("archived: 2 log entries of ops/zzz-good", r.stdout)
+        self.assertEqual(self.lines("ops/zzz-good.md"), entries[:6])
+        self.assertEqual((self.root / "ops" / "aaa-bad.md").read_text(encoding="utf-8"), bad)
+
     def test_maintain_help_rotates_nothing(self):
         self.put("ops/rot.md", log_doc(newest_first()))
         self.adopt()
