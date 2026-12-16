@@ -478,8 +478,10 @@ store exists is ctx's answer (`NO_STORE`), not a file test here. The one excepti
 Pin — `CTX_VERSION` below is the one place the kit names the ctx-store release it is written against, as its PyPI
 version. It is fetched, not vendored: `install` reads PyPI's JSON for exactly that release, takes its
 `py3-none-any` wheel and unzips it into a per-user cache directory whose path carries the version, so a bumped pin
-never picks up an older copy; a `ctx` shim beside it runs `python3 -m ctxstore` on that directory (the wheel is
-pure Python with no dependencies: no pip, no venv, no git). `CTX_WHEEL_SHA256` beside the version is the wheel's
+never picks up an older copy; a `ctx` shim beside it runs that directory's `ctxstore` package (the wheel is
+pure Python with no dependencies: no pip, no venv, no git). Both the shim and this adapter start the package isolated
+(`python3 -I`): its modules come from that directory and the standard library, never from the folder a session stands
+in. `CTX_WHEEL_SHA256` beside the version is the wheel's
 sha256, taken from the file itself when the pin was bumped, never from PyPI's JSON (the same server as the file):
 `install` hashes what it downloaded and refuses a wheel whose digest differs, naming both, before anything is
 unpacked — a file replaced upstream after the kit was pinned to it is exactly what this catches. A wheel member

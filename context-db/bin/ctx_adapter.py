@@ -8,8 +8,10 @@ store exists is ctx's answer (`NO_STORE`), not a file test here. The one excepti
 Pin — `CTX_VERSION` below is the one place the kit names the ctx-store release it is written against, as its PyPI
 version. It is fetched, not vendored: `install` reads PyPI's JSON for exactly that release, takes its
 `py3-none-any` wheel and unzips it into a per-user cache directory whose path carries the version, so a bumped pin
-never picks up an older copy; a `ctx` shim beside it runs `python3 -m ctxstore` on that directory (the wheel is
-pure Python with no dependencies: no pip, no venv, no git). `CTX_WHEEL_SHA256` beside the version is the wheel's
+never picks up an older copy; a `ctx` shim beside it runs that directory's `ctxstore` package (the wheel is
+pure Python with no dependencies: no pip, no venv, no git). Both the shim and this adapter start the package isolated
+(`python3 -I`): its modules come from that directory and the standard library, never from the folder a session stands
+in. `CTX_WHEEL_SHA256` beside the version is the wheel's
 sha256, taken from the file itself when the pin was bumped, never from PyPI's JSON (the same server as the file):
 `install` hashes what it downloaded and refuses a wheel whose digest differs, naming both, before anything is
 unpacked — a file replaced upstream after the kit was pinned to it is exactly what this catches. A wheel member
@@ -375,6 +377,13 @@ def resolve() -> tuple[Path | None, str]:
 
 
 PIN_STATUS_NAME = ".pin-status.json"  # beside the pinned `ctx`: what `install` found when it fetched this copy
+# The program that runs the package in the directory given as the first argument, always under `-I`: the import path
+# then holds that directory and the standard library, nothing of the caller's (working directory, PYTHONPATH, user
+# site-packages), on every Python the kit supports (PYTHONSAFEPATH is 3.11+). `sys` is built in, so the directory is in
+# front before the first module file loads.
+START = ("import sys; sys.path.insert(0, sys.argv.pop(1)); import runpy; "
+         'runpy.run_module("ctxstore", run_name="__main__", alter_sys=True)')
+SHIM_MARK = "# ctx: ctx-store "  # the second line of every starter `install` wrote, whichever kit wrote it
 SHIM = """#!/bin/sh
 # ctx: ctx-store {version}, unpacked from {wheel} (sha256 {sha256}) by ai-baton's
 # `ctx_adapter.py install`. It runs the unpacked wheel beside this file, so it needs no pip, venv or git.
@@ -385,10 +394,42 @@ while [ -h "$p" ]; do
   case $l in /*) p=$l ;; *) p=$(dirname -- "$p")/$l ;; esac
 done
 d=$(CDPATH= cd -P -- "$(dirname -- "$p")" && pwd -P) || exit 127
-exec python3 -c 'import runpy, sys; sys.path[0] = sys.argv.pop(1); runpy.run_module("ctxstore", run_name="__main__", alter_sys=True)' "$d" "$@"
-"""  # this directory replaces sys.path[0] (the caller's working directory under `-c`, as under `-m`), so no other
-     # `ctxstore` — one in the working directory, on PYTHONPATH or in site-packages — can shadow the pinned one, on
-     # every Python (PYTHONSAFEPATH would do it only on 3.11+)
+exec python3 -I -c '{start}' "$d" "$@"
+"""
+
+
+def _unpacked(ctx: Path) -> Path | None:
+    """The starter behind `ctx` (symlinks followed) when it is one `install` wrote beside the package it unpacked, else
+    None: any other executable `KIT_CTX` names is the user's own and runs as it is."""
+    try:
+        real = ctx.resolve()
+        if (real.parent / "ctxstore" / "__main__.py").is_file() and SHIM_MARK in real.read_text(encoding="utf-8"):
+            return real
+    except (OSError, UnicodeDecodeError):
+        pass
+    return None
+
+
+def _argv(ctx: Path) -> list[str]:
+    """The command that starts `ctx`. An unpacked copy is started here, isolated, and never through the starter on
+    disk: that file is the text of the kit that installed the copy, which may be an older one."""
+    starter = _unpacked(ctx)
+    return [sys.executable, "-I", "-c", START, str(starter.parent)] if starter else [str(ctx)]
+
+
+def _refresh_starter(ctx: Path) -> None:
+    """Rewrite the starter of an unpacked copy when it is not this kit's `SHIM` (the kit moved, the pin did not), so
+    nobody who runs the path itself gets an older one. Atomic; OSError when it cannot be written."""
+    starter = _unpacked(ctx)
+    if starter is None:
+        return
+    rec = pin_status(starter.parent) or {}
+    want = SHIM.format(version=rec.get("version") or CTX_VERSION, wheel=rec.get("wheel") or "an unrecorded wheel",
+                       sha256=rec.get("sha256") or "unrecorded", start=START)
+    if starter.read_text(encoding="utf-8") != want:
+        sys.path.insert(0, str(BIN))
+        from fsutil import atomic_write  # same dir
+        atomic_write(str(starter), want)  # it keeps the file's mode, so the starter stays executable
 
 
 def _write_pin_status(dest: Path, version: str, wheel: str, sha256: str) -> None:
@@ -513,10 +554,12 @@ def install(version: str = CTX_VERSION, sha256: str = CTX_WHEEL_SHA256, dest: Pa
     temporary sibling, a `ctx` shim (`SHIM`) is written beside it, `ctx --version` must report `version`, the
     record (`_write_pin_status`) is written, and only then is the directory renamed into place, so an interrupted
     fetch never leaves a half copy the resolver would take. The whole fetch has INSTALL_TIMEOUT seconds; every
-    failure is an OSError. Already present: returns it untouched (no re-check, no new record; a stale cache is
-    kit-health's `pin` line to catch, see `ctx_pin_check` in kit-health.py — its fix removes the copy first)."""
+    failure is an OSError. Already present: nothing is fetched or re-checked and no record is written (a stale cache is
+    kit-health's `pin` line to catch, see `ctx_pin_check` in kit-health.py — its fix removes the copy first); only a
+    starter an older kit left there is replaced (`_refresh_starter`)."""
     dest = dest or pinned_dir(version)
     if _usable(dest / "ctx"):
+        _refresh_starter(dest / "ctx")
         return dest
     if not re.fullmatch(r"[0-9a-f]{64}", sha256 or ""):
         raise OSError(f"no wheel digest is pinned for ctx-store {version} (CTX_WHEEL_SHA256 is {sha256!r}) — "
@@ -537,7 +580,7 @@ def install(version: str = CTX_VERSION, sha256: str = CTX_WHEEL_SHA256, dest: Pa
         if not (src / "ctxstore" / "__main__.py").is_file():
             raise OSError(f"{name} has no ctxstore/__main__.py — not a ctx-store wheel")
         shim = src / "ctx"
-        shim.write_text(SHIM.format(version=version, wheel=name, sha256=got), encoding="utf-8")
+        shim.write_text(SHIM.format(version=version, wheel=name, sha256=got, start=START), encoding="utf-8")
         shim.chmod(0o755)
         v = subprocess.run([str(shim), "--version"], capture_output=True, text=True, timeout=30,
                            stdin=subprocess.DEVNULL)
@@ -971,10 +1014,11 @@ def run_ctx(args: list[str], mcp: bool = False) -> int:
         _rotate_logs(ctx, store, root, env, (lambda line: print(line, file=sys.stderr)) if plan["json"] else print,
                      plan["today"])
     sys.stdout.flush()
+    cmd = [*_argv(ctx), *store, *args]
     if mcp or not _syncs_after(args, env):
-        os.execve(str(ctx), [str(ctx), *store, *args], env)
+        os.execve(cmd[0], cmd, env)
         return 0  # not reached
-    rc = subprocess.run([str(ctx), *store, *args], env=env, check=False).returncode  # noqa: S603 — the resolved ctx
+    rc = subprocess.run(cmd, env=env, check=False).returncode  # noqa: S603 — the resolved ctx
     if rc == 0:
         _sync_after_write(root)
     return 128 - rc if rc < 0 else rc  # a signal death is -N: exit 128+N like a shell, not 256-N
@@ -1015,7 +1059,7 @@ def _ctx_ops(ctx: Path, store: list[str], env: dict) -> tuple[Callable[[str, str
     when `old` is no longer there once. Both raise OSError with ctx's own message."""
 
     def run(args: list[str], stdin: Optional[str] = None) -> None:
-        r = subprocess.run([str(ctx), *store, *args], env=env, check=False, input=stdin,  # noqa: S603
+        r = subprocess.run([*_argv(ctx), *store, *args], env=env, check=False, input=stdin,  # noqa: S603
                            capture_output=True, text=True, timeout=ADOPT_TIMEOUT)
         if r.returncode != 0:
             raise OSError((_lines(r.stderr) or [f"ctx {args[0]} exit {r.returncode}"])[-1])
@@ -1135,7 +1179,7 @@ def _store_args(root: Path) -> list[str] | None:
 def _ctx(ctx: Path, store: list[str], *args: str, timeout: float = HOOK_TIMEOUT) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env.setdefault("CTX_LOCK_TIMEOUT", LOCK_TIMEOUT)
-    return subprocess.run([str(ctx), *store, *args], env=env, capture_output=True, text=True, timeout=timeout,
+    return subprocess.run([*_argv(ctx), *store, *args], env=env, capture_output=True, text=True, timeout=timeout,
                           stdin=subprocess.DEVNULL)
 
 
@@ -1746,6 +1790,11 @@ def main(argv: list[str] | None = None) -> int:
         if ctx is None:
             print(why, file=sys.stderr)
             return 1
+        try:
+            _refresh_starter(ctx)  # the caller runs this path itself
+        except OSError as e:
+            print(f"ctx_adapter.py where: cannot replace the starter an older kit left at {ctx}: {e}", file=sys.stderr)
+            return 2
         print(ctx)
         return 0
     if a.cmd == "pin":

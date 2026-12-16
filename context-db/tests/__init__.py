@@ -164,6 +164,26 @@ elif store_problem(_ctx):
                      "builds its own.")
 
 
+# Names an inline Python program looks up: standard-library modules the kit's programs (and runpy, zoneinfo, the ctx
+# package) import, and the kit's own modules they import by name.
+PLANTED = ("importlib", "runpy", "json", "shlex", "re", "datetime", "zoneinfo", "pathlib", "os", "io", "types", "typing",
+           "functools", "collections", "contextlib", "enum", "operator", "keyword", "stat", "codecs", "site", "warnings",
+           "string", "struct", "time", "calendar", "argparse", "subprocess", "tempfile", "hashlib", "shutil", "copy",
+           "signal", "threading", "platform", "base64", "math", "fnmatch", "difflib", "py_compile", "unittest",
+           "ctxstore", "kb", "kit_profile", "session_stats", "swarm", "verify")
+
+
+def planted(folder, marker) -> Path:
+    """`folder`, created and filled with one harmless marker module per name in `PLANTED`: importing one appends its name
+    to `marker` and does nothing else. The kit runs from inside such a folder in a test, which then asserts that
+    `marker` does not exist: a folder a session stands in supplies no code to the kit."""
+    folder, marker = Path(folder), Path(marker)
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in PLANTED:
+        (folder / f"{name}.py").write_text(f"open({str(marker)!r}, 'a').write({name!r} + '\\n')\n", encoding="utf-8")
+    return folder
+
+
 def live_workspace(tmp) -> "tuple[Path, Path]":
     """A throw-away workspace whose live store IS a fixture: `<tmp>/ws/.claude/context-db/bin` (a copy of the engine,
     so `kit_profile.KIT` is `<tmp>/ws/.claude`) beside `<tmp>/ws/.context`, which that copy's resolver finds without
