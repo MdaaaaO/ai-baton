@@ -447,9 +447,9 @@ else
 fi
 if [ -d "$HERE/.git" ]; then
   if [ "$(git -C "$HERE" config --get core.hooksPath 2>/dev/null)" = "$HERE/hooks" ]; then
-    echo "  kit git hooks installed (core.hooksPath=$KITREF/hooks: pre-push main guard + commit-msg style check)"
+    echo "  kit git hooks installed (core.hooksPath=$HERE/hooks: pre-push main guard + commit-msg style check)"
   else
-    git -C "$HERE" config core.hooksPath "$HERE/hooks" && echo "  installed the kit git hooks (core.hooksPath=$KITREF/hooks: pre-push main guard + commit-msg Conventional Commits check) — the kit's main is PR-only: branch + PR, then make claude_sync"
+    git -C "$HERE" config core.hooksPath "$HERE/hooks" && echo "  installed the kit git hooks (core.hooksPath=$HERE/hooks: pre-push main guard + commit-msg Conventional Commits check) — the kit's main is PR-only: branch + PR, then make claude_sync"
   fi
 fi
 if [ ! -f "$CONTEXT/README.md" ]; then
