@@ -3,8 +3,8 @@ name: slack-draft
 description: "Every Slack draft a session makes: create it (never paste text), record it and read the channel/thread before any follow-up or status claim. Invoke on every `slack_send_message_draft`, before calling a draft \"pending\", and when resuming one."
 compatibility: "Designed for Claude Code; needs slack (systems.*)"
 metadata:
-  version: "14"
-  updated: "2026-12-02"
+  version: "15"
+  updated: "2026-12-16"
   reviewed: "2026-11-04"
   requires: "slack"
 ---

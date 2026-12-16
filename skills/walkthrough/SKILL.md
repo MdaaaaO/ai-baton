@@ -2,8 +2,8 @@
 name: walkthrough
 description: "Leads a walkthrough of a PR, repo area or epic, then three carousel questions; confirmed answers land in `## In plain words`. Use when asked to walk through, explain or teach back a change. Not for reviewing."
 metadata:
-  version: "3"
-  updated: "2026-11-10"
+  version: "4"
+  updated: "2026-12-16"
   reviewed: "2026-11-10"
 user-invocable: true
 argument-hint: "<pr|area|epic|epic plan>"

@@ -4,8 +4,8 @@ description: "Write or restructure a repo's README.md and CONTRIBUTING.md in the
 user-invocable: true
 argument-hint: "<repo-dir> [readme|contributing|both]"
 metadata:
-  version: "4"
-  updated: "2026-11-04"
+  version: "5"
+  updated: "2026-12-16"
   reviewed: "2026-11-04"
 ---
 

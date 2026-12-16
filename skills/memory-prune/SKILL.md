@@ -2,8 +2,8 @@
 name: memory-prune
 description: "Audits the harness auto-memory against the always-on prefix, skills and `.context/`, then rewrites notes and `MEMORY.md` to residue. Use when kit-health warns the auto-memory is over budget, or after a session added notes. Not for session-retro or session-handoff."
 metadata:
-  version: "3"
-  updated: "2026-11-04"
+  version: "4"
+  updated: "2026-12-16"
   reviewed: "2026-11-04"
 user-invocable: true
 argument-hint: "[--check]"
