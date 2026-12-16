@@ -5,7 +5,8 @@
    BATON_ENV_FILE and WORKSPACE_* (kit_profile.py session-env), and Claude Code sets CLAUDE_PLUGIN_ROOT, CLAUDE_ENV_FILE and
    CLAUDE_PLUGIN_OPTION_* for hooks. Tests that need one set it themselves. It also drops any inherited GIT_*
    variable (GIT_CONFIG_GLOBAL, GIT_AUTHOR_NAME, …), so a developer's own git environment cannot leak into a
-   fixture's subprocess env by accident.
+   fixture's subprocess env by accident, and any SESSION_STATS_* variable: a developer's own prices or split-hint
+   limits would change the figures the tests expect.
 2. It isolates every test's scratch dir from the real session running the suite: kit_profile.scratch() keys
    itself on CLAUDE_CODE_SESSION_ID under $XDG_RUNTIME_DIR (else $TMPDIR, only ever consulted when XDG_RUNTIME_DIR
    is unset), and both variables are inherited from the Claude Code session running `make ci`/`make test` — so a
@@ -41,11 +42,11 @@ from pathlib import Path
 
 SESSION_VARS = ("CLAUDE_PROJECT_DIR", "BATON", "CLAUDE_PLUGIN_ROOT", "CLAUDE_ENV_FILE", "BATON_ENV_FILE")
 SESSION_PREFIXES = ("WORKSPACE_", "CLAUDE_PLUGIN_OPTION_")
-GIT_PREFIX = "GIT_"
+USER_PREFIXES = ("GIT_", "SESSION_STATS_")
 TEST_ENVIRONMENT = "ci"  # the only environment name a store the suite runs on may carry
 KIT = Path(__file__).resolve().parents[2]
 
-for _k in [k for k in os.environ if k in SESSION_VARS or k.startswith(SESSION_PREFIXES) or k.startswith(GIT_PREFIX)]:
+for _k in [k for k in os.environ if k in SESSION_VARS or k.startswith(SESSION_PREFIXES + USER_PREFIXES)]:
     del os.environ[_k]
 
 

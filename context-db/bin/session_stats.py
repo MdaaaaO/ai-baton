@@ -25,17 +25,17 @@ The session id defaults to $CLAUDE_CODE_SESSION_ID (set inside every Claude Code
 inherited by the detached heartbeat). Missing id or transcript => exit 3, empty output; callers
 treat that as "no stats", never as an error.
 
-Spend is a LIST-PRICE ESTIMATE priced per API request by the model that served it: Sonnet
-3/3.75/0.3/15/6, Haiku 1/1.25/0.1/5/2, everything else (Opus, Fable/Mythos) at the Opus-class default
-15/18.75/1.5/75/30 $/Mtok (in/cache_write_5m/cache_read/out/cache_write_1h) — a cache write against
-the 1-hour TTL (`cache_creation.ephemeral_1h_input_tokens`) is billed at its own, higher rate, not
-the 5-minute one. The table lives in the env config as `cost.prices` (with a `priced_at` date; absent = the
-built-in table above); override the default row with SESSION_STATS_PRICES="in,cw,cr,out[,cw_1h]", which wins over the
-config; the 1h rate defaults to 2x the input price when the list has only 4 numbers. Subagents are billed too: every Agent/fork child writes its
-own transcript under <project>/<session-id>/subagents/*.jsonl, and those are summed into
-`subagents_cost` and `spend_total_usd_est` (main + subagents). Before 2026-09-22 the figure was
-main-session only; this session's review-runners alone cost ~3.4x the main prefix, so the total
-is the number to quote. Discounts/batch are ignored.
+Spend is a LIST-PRICE ESTIMATE priced per API request by the model that served it, from the built-in table
+(`MODEL_PRICES`: every model on the price page, as checked on `PRICED_AT`; Haiku 5.5 costs more on a prompt over 100,000
+tokens). A cache write against the 1-hour TTL (`cache_creation.ephemeral_1h_input_tokens`) is billed at its own, higher
+rate, not the 5-minute one. A model without a row counts at the default row (Opus 5.5) and is named in the block and in
+`unpriced_models`. A workspace's own rows win: `cost.prices` in the env config (`models`, `default`, a `priced_at` date),
+and SESSION_STATS_PRICES="in,cw,cr,out[,cw_1h]" over that `default`; a default row set either way also prices every
+Opus, Fable and Mythos model. The 1h rate defaults to 2x the input price when a row has only 4 numbers. Subagents are
+billed too: every Agent/fork child writes its own transcript under <project>/<session-id>/subagents/*.jsonl, and those
+are summed into `subagents_cost` and `spend_total_usd_est` (main + subagents). Before 2026-09-22 the figure was
+main-session only; subagents can cost more than the main session, so the total is the number to quote. Discounts/batch
+are ignored.
 
 Split hint: when the avg context over the last SESSION_STATS_SPLIT_WINDOW turns (default 20)
 is >= SESSION_STATS_SPLIT_THRESHOLD tokens (default 150_000), `fmt_block`/`fmt_line` append one line
@@ -66,11 +66,26 @@ LOCAL_TZ, LOCAL_TZ_NOTE = profile.zone()  # UTC + a note on the Window row when 
 # ledger and cost-report already use; the per-session block breaks the two back out.
 SPEND_BASIS = "TOTAL — main session + every subagent transcript, list-price estimate"
 
-DEFAULT_PRICES = (15.0, 18.75, 1.5, 75.0, 30.0)  # $/Mtok: input, cache write (5m TTL), cache read, output, cache write (1h TTL)
-# (model-id substring, prices) — first match wins; anything else (opus, fable, mythos, unknown) = default
+# List prices in $/Mtok, checked on PRICED_AT against https://platform.claude.com/docs/en/about-claude/pricing. A row reads
+# input, cache write (5m TTL), cache read, output, cache write (1h TTL).
+PRICED_AT = "2026-12-16"
+DEFAULT_PRICES = (4.0, 5.0, 0.2, 20.0, 8.0)  # Opus 5.5; a model id without a row counts at it too
+OLD_TEMPLATE_ROW = (15.0, 18.75, 1.5, 75.0, 30.0)  # `cost.prices.default` as the config template gave it until PRICED_AT
+LONG_PROMPT = 100_000  # tokens; a request whose prompt is longer, cache reads and writes included, pays a model's second row
+# (model-id substrings, prices[, prices over LONG_PROMPT]) — first match wins. An id ends with its version: `opus-5` is no row
+# for a later opus-5-6, which `unpriced` then names, and `fable-5-2` none for a dated fable-5-20260601.
 MODEL_PRICES = (
-    ("haiku", (1.0, 1.25, 0.1, 5.0, 2.0)),
-    ("sonnet", (3.0, 3.75, 0.3, 15.0, 6.0)),
+    ("fable-5-2|mythos-5-2", (8.0, 10.0, 0.2, 40.0, 16.0)),
+    ("fable-5-1|mythos-5-1", (10.0, 12.5, 0.25, 50.0, 20.0)),
+    ("fable-5|mythos-5", (10.0, 12.5, 1.0, 50.0, 20.0)),
+    ("opus-5-5", DEFAULT_PRICES),
+    ("opus-5|opus-4-8|opus-4-7|opus-4-6|opus-4-5", (5.0, 6.25, 0.5, 25.0, 10.0)),
+    ("opus-4-1|opus-4-0|opus-4", (15.0, 18.75, 1.5, 75.0, 30.0)),
+    ("sonnet-5-5", (2.0, 2.5, 0.1, 10.0, 4.0)),
+    ("sonnet-5", (2.0, 2.5, 0.2, 10.0, 4.0)),
+    ("sonnet-4-6|sonnet-4-5|sonnet-4-0|sonnet-4", (3.0, 3.75, 0.3, 15.0, 6.0)),
+    ("haiku-5-5", (0.1, 0.125, 0.01, 0.5, 0.2), (0.5, 0.625, 0.05, 2.5, 1.0)),
+    ("haiku-4-5", (1.0, 1.25, 0.1, 5.0, 2.0)),
 )
 
 
@@ -96,8 +111,11 @@ def config_prices() -> dict:
     raw = raw if isinstance(raw, dict) else {}
     default = _rates(raw.get("default"))
     if raw.get("default") is not None and default is None:
-        print("session_stats: cost.prices.default is malformed (need 4 or 5 non-negative numbers) — dropped, built-in default row in use",
+        print("session_stats: cost.prices.default is malformed (need 4 or 5 non-negative numbers) — dropped, the built-in table is in use",
               file=sys.stderr)
+    if default == OLD_TEMPLATE_ROW:  # a copy of the old template, which priced every Opus, Fable and Mythos model like this
+        print("session_stats: cost.prices is the old template's block: it counts every Opus, Fable and Mythos model at the retired "
+              "Opus 4.1 price — remove it from the env config to use the built-in table", file=sys.stderr)
     models = []
     for k, v in (raw.get("models") if isinstance(raw.get("models"), dict) else {}).items():
         if not k:
@@ -125,14 +143,14 @@ def _env_prices() -> tuple[float, float, float, float, float] | None:
 
 
 def priced_at() -> str:
-    """The date the configured price table was last checked against the published list prices — `""` unless the
-    default row in use IS the config's (an env override, a malformed or absent config default: built-in or env numbers)."""
+    """The date the default row in use was last checked against the published list prices: the config's for its own row,
+    `PRICED_AT` for the built-in one, `""` for an env override."""
     cfg = config_prices()
-    return cfg["priced_at"] if cfg["default"] and _env_prices() is None else ""
+    return "" if _env_prices() else cfg["priced_at"] if cfg["default"] else PRICED_AT
 
 
 def prices() -> tuple[float, float, float, float, float]:
-    """The default (Opus-class) row: `SESSION_STATS_PRICES` first, then `cost.prices.default`, then `DEFAULT_PRICES`."""
+    """The default row: `SESSION_STATS_PRICES` first, then `cost.prices.default`, then `DEFAULT_PRICES`."""
     return _env_prices() or config_prices()["default"] or DEFAULT_PRICES
 
 
@@ -161,19 +179,36 @@ def split_window() -> int:
     return _positive_int(os.environ.get("SESSION_STATS_SPLIT_WINDOW", ""), SPLIT_WINDOW_DEFAULT)
 
 
-def price_for(model: str | None) -> tuple[float, float, float, float, float]:
+def _row(model: str | None, prompt: int = 0) -> tuple[float, float, float, float, float] | None:
+    """`model`'s price row for a request of `prompt` input tokens, None when it has none. The workspace's rows win over the
+    built-in ones: `cost.prices.models`, then a default row it sets (env or config), always its price for Opus, Fable and Mythos."""
     m = (model or "").lower()
-    for key, p in (*config_prices()["models"], *MODEL_PRICES):  # the config's rows win over the built-in ones
+    own = _env_prices() or config_prices()["default"]
+    for key, p in config_prices()["models"] + [(k, own) for k in ("opus", "fable", "mythos") if own]:
         if key in m:
             return p
-    return prices()
+    m = m.replace(".", "-")  # a gateway's spelling: anthropic/claude-opus-4.8
+    for ids, p, *long in MODEL_PRICES:
+        if re.search(rf"(?:{ids})(?!\w|-\d{{1,2}}\b)", m):
+            return long[0] if long and prompt > LONG_PROMPT else p
+    return None
+
+
+def price_for(model: str | None, prompt: int = 0) -> tuple[float, float, float, float, float]:
+    return _row(model, prompt) or prices()
+
+
+def unpriced(models) -> list[str]:
+    """The ids in `models` without a price row: they count at the default row, so a report names them. An empty id and
+    `<synthetic>`, the harness's marker on a message no model wrote, are no model."""
+    return sorted(m for m in set(models) if m and m != "<synthetic>" and _row(m) is None)
 
 
 def _cost(u: dict, model: str | None) -> float:
     """Cache writes are split by TTL: `cache_creation.ephemeral_1h_input_tokens` costs the 1h rate,
     everything else in `cache_creation_input_tokens` costs the 5m rate — a transcript with no TTL
     breakdown (older format) prices its whole cache-write total at the 5m rate, as before."""
-    p_in, p_cw, p_cr, p_out, p_cw1h = price_for(model)
+    p_in, p_cw, p_cr, p_out, p_cw1h = price_for(model, sum(transcripts.tokens(u)[:3]))
     cc = u.get("cache_creation") or {}
     if cc:
         cw_5m = cc.get("ephemeral_5m_input_tokens") or 0
@@ -717,6 +752,7 @@ def collect(path: str) -> dict:
         "compactions": compactions,
         "api_errors": api_errors,
         "models": dict(models),
+        "unpriced_models": unpriced([*models, *sub["models"]]),
         "tool_calls": sum(tools.values()),
         "tools_top": [(n.replace("mcp__claude_ai_", ""), c) for n, c in tools.most_common(8)],
         "subagents": subagents,
@@ -776,12 +812,14 @@ def fmt_block(s: dict) -> str:
     prs = ", ".join(f"{r.split('/')[-1]}#{n}" for r, n in s["prs_touched"]) or "—"
     tickets = ", ".join(s["tickets_touched"]) or "—"
     tools = ", ".join(f"{n} {c}" for n, c in s["tools_top"]) or "—"
+    unpriced_note = (f"; no price row for {', '.join(s['unpriced_models'])}: counted at the default "
+                     f"${p['input']}/{p['cache_write']}/{p['cache_read']}/{p['output']} per Mtok in/cache-write/cache-read/out") if s["unpriced_models"] else ""
     rows = [
         ("Window", f"{profile.local_str(s['started'], LOCAL_TZ)} → {profile.local_str(s['last'], LOCAL_TZ)} ({s['wall_hours']}h){LOCAL_TZ_NOTE}"),
         ("Turns / prompts", f"{s['turns']} API turns · {s['prompts']} user prompts · {s['compactions']} compactions · {s['api_errors']} API errors"),
         ("Context", f"peak {_k(ctx['peak'])} · avg prefix {_k(ctx['avg'])}"),
         ("Tokens", f"cache-read {_k(tk['cache_read'])} · cache-write {_k(tk['cache_write'])} · uncached in {_k(tk['input'])} · out {_k(tk['output'])} (thinking {_k(tk['thinking'])})"),
-        ("Rough spend", f"~${s['spend_total_usd_est']:.2f} TOTAL = main ~${s['spend_usd_est']:.2f} + subagents ~${sub['spend_usd_est']:.2f} — list price per model (opus-class default ${p['input']}/{p['cache_write']}/{p['cache_read']}/{p['output']} per Mtok in/cache-write/cache-read/out; sonnet 3/3.75/0.3/15; haiku 1/1.25/0.1/5)"),
+        ("Rough spend", f"~${s['spend_total_usd_est']:.2f} TOTAL = main ~${s['spend_usd_est']:.2f} + subagents ~${sub['spend_usd_est']:.2f} — list price per model{unpriced_note}"),
         ("Subagents", f"{sub['files']} transcripts · {sub['turns']} API turns · cache-read {_k(stk['cache_read'])} · cache-write {_k(stk['cache_write'])} · out {_k(stk['output'])} · models: {sub_models}"),
         ("Tool calls", f"{s['tool_calls']} — {tools}"),
         ("Delegation", f"{s['subagents']} Agent calls · {s['monitors_armed']} pr-watch Monitor arms (incl. 30-min re-arms)"),

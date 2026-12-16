@@ -1,7 +1,7 @@
 # Cost controls (2026-09-22)
 
-The shell polling is free; what costs is every line emitted and every Monitor expiry (~$0.30 each at a
-~120k prefix). Three knobs, on top of the one-process-per-session form in `SKILL.md`:
+The shell polling is free; what costs is every line emitted and every Monitor expiry, each a wake-up at full
+prefix. Three knobs, on top of the one-process-per-session form in `SKILL.md`:
 
 | Variable | Default | Effect |
 |---|---|---|

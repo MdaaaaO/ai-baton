@@ -567,6 +567,65 @@ class PricedAtInTheBasis(unittest.TestCase):
             self.assertEqual(cost_report.resolve_mode()["priced_at"], "")
 
 
+class CollectPrivatePricesEachRequest(unittest.TestCase):
+    """`collect_private` adds up requests priced one by one, the way session_stats.py does: Haiku 5.5's level follows the
+    request's own prompt, never the day's sum, and a 1-hour cache write costs its own rate."""
+
+    def test_a_day_is_the_sum_of_its_requests(self):
+        def line(rid, model, **u):
+            return json.dumps({"type": "assistant", "requestId": rid, "timestamp": "2026-12-01T12:00:00Z", "message": {"model": model, "usage": u}})
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "s.jsonl"
+            path.write_text("\n".join([
+                line("r1", "claude-haiku-5-5", input_tokens=100_000, output_tokens=0),
+                line("r2", "claude-haiku-5-5", input_tokens=100_000, output_tokens=0),
+                line("r3", "claude-haiku-5-5", input_tokens=200_000, output_tokens=0),
+                line("r4", "claude-opus-5-5", cache_creation_input_tokens=1_000_000, cache_creation={"ephemeral_1h_input_tokens": 1_000_000}),
+            ]), encoding="utf-8")
+            with unittest.mock.patch.object(cost_report, "_iter_transcripts", return_value=[str(path)]):
+                rows, _ = cost_report.collect_private(None, None)
+        usd = {r["model"]: r["usd"] for r in rows}
+        self.assertAlmostEqual(usd["claude-haiku-5-5"], 2 * 0.01 + 0.1)
+        self.assertAlmostEqual(usd["claude-opus-5-5"], 8.0)
+
+
+class UnpricedModelInTheBasis(unittest.TestCase):
+    """An estimated row whose model has no price row is named once in the Basis; with a row for every model there is no line."""
+
+    def _report(self, *models: tuple[str, bool]) -> tuple[str, dict]:
+        rows = [{"d": d, "model": m, "usd": 1.0, "inp": 1, "cached": 0, "cwrite": 0, "outp": 10, "billed": billed}
+                for d in ("2026-12-01", "2026-12-02") for m, billed in models]
+        with tempfile.TemporaryDirectory() as d:
+            daily, out, js = Path(d) / "daily.json", Path(d) / "r.md", Path(d) / "r.json"
+            daily.write_text(json.dumps(rows), encoding="utf-8")
+            with unittest.mock.patch("builtins.print", lambda *a, **k: None):
+                self.assertEqual(cost_report.cmd_report(ns(daily=str(daily), control=None, prs=None, tickets=None, phase=[],
+                                                           view="rolling7", until=None, out=str(out), json=str(js))), 0)
+            return out.read_text(encoding="utf-8"), json.loads(js.read_text(encoding="utf-8"))["basis"]
+
+    def test_named_once_however_many_days_it_ran(self):
+        md, basis = self._report(("claude-next-9", False), ("claude-opus-5-5", False), ("<synthetic>", False), ("unknown", False), ("other-1", True))
+        self.assertEqual(basis["unpriced_models"], ["claude-next-9"])
+        self.assertEqual(md.count("| No price row | claude-next-9: counted at the fixed price above |"), 1)
+
+    def test_no_line_when_every_model_has_a_row(self):
+        md, basis = self._report(("claude-fable-5-2", False), ("claude-haiku-5-5", False))
+        self.assertEqual(basis["unpriced_models"], [])
+        self.assertNotIn("No price row", md)
+
+
+class SampleDollars(unittest.TestCase):
+    """The smoke run of reference/metrics.md reads like a real report only while the sample's dollars are its tokens at the
+    built-in rows. A failure here after a price change: recompute `usd`, in control.sample.json too."""
+
+    def test_the_daily_sample_is_priced_from_the_table(self):
+        sample = KIT / "skills" / "cost-report" / "fixtures" / "daily.sample.json"
+        for r in json.loads(sample.read_text(encoding="utf-8"))["rows"]:
+            p = cost_report.session_stats.price_for(r["model"])
+            usd = (r["inp"] * p[0] + r["cwrite"] * p[1] + r["cached"] * p[2] + r["outp"] * p[3]) / 1e6
+            self.assertAlmostEqual(r["usd"], usd, delta=0.006, msg=f"{r['d']} {r['model']}")
+
+
 class RunDefaultReport(unittest.TestCase):
     """`run` (behind `make cost-report`) chains the SKILL's private-mode default run in one call."""
 

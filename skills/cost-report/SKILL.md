@@ -11,10 +11,11 @@ user-invocable: true
 
 # cost-report — spend vs work shipped, org or private, always with its Basis
 
-Cost ≈ turns × prefix size, and the bill alone says nothing about whether a week was *efficient*. This skill
-measures **habit** (context dragged per output token), **routing** (output share on a cheap model) and **volume**,
-overlays the **work units** the user shipped, and states in a **Basis** block which of these it could compute from
-which source. What each metric means and does not: `reference/metrics.md`.
+Cost is cached re-reads (turns × prefix size), cache writes and output, and the bill alone says nothing about
+whether a week was *efficient*. This skill measures **habit** (context dragged per output token), **routing**
+(output share on a cheap model) and **volume**, overlays the **work units** the user shipped, and states in a
+**Basis** block which of these it could compute from which source. What each metric means and does not:
+`reference/metrics.md`.
 
 **Config-driven.** `python3 $BATON/skills/cost-report/cost_report.py mode` prints the resolved mode and why.
 Everything the script branches on lives under the optional `cost` key of the env config (`kb.py config-set cost

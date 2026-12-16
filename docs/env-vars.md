@@ -29,7 +29,7 @@ listed below for completeness, but their single source of truth is `docs/packagi
 | `INDEX_SIZE_WARN` | `10240` (bytes) | `context-db/bin/verify.py` | size of `INDEX.md`'s `status: active` and `status: closed` rows past which `make verify` warns | user-facing |
 | `INDEX_TOTAL_SIZE_WARN` | twice `INDEX_SIZE_WARN` (bytes) | `context-db/bin/verify.py` | size of the whole `INDEX.md` past which `make verify` warns, with the bytes per status | user-facing |
 | `INDEX_REFERENCE_FOLD` | `12` (rows) | `context-db/bin/gen_index.py` (and `verify.py`, through it) | how many `status: reference` rows one domain may list in `INDEX.md` before they fold into one line | user-facing |
-| `SESSION_STATS_PRICES` | the engine's built-in per-model table | `context-db/bin/session_stats.py` | override token prices as `in,cw,cr,out[,cw_1h]`, for a model the built-in table does not price | user-facing |
+| `SESSION_STATS_PRICES` | the engine's built-in per-model table | `context-db/bin/session_stats.py` | one price row as `in,cw,cr,out[,cw_1h]`, for Opus, Fable, Mythos and any model the built-in table does not price | user-facing |
 | `SESSION_STATS_SPLIT_THRESHOLD` | `150000` (tokens) | `context-db/bin/session_stats.py` | avg context over the window at/above which the split hint fires | user-facing |
 | `SESSION_STATS_SPLIT_WINDOW` | `20` (turns) | `context-db/bin/session_stats.py` | how many of the most recent turns the split hint averages before firing | user-facing |
 | `CTX_LINT_OFFLINE` | unset | `context-db/bin/ctx_lint.py` | `1` makes `ctx_lint.py check` skip `gh` entirely: every tracker claim is reported `UNCHECKED`, the mechanical checks still run | user-facing |

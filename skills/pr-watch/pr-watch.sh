@@ -160,7 +160,7 @@ lookup_failed() {
 lookup_ok() { lf_key=$(lookup_key "$1"); rm -f "$D/$lf_key" "$D/${lf_key}_last" "$D/${lf_key}_step"; }
 # Register every watched PR. The state dir survives a re-arm: when it already holds this head, the event state
 # (bot verdict, CHECK NOT GREEN, seen ids) is kept so a re-armed watcher stays SILENT about what it already
-# reported and only emits what changed in the gap (2026-09-22 — every replayed line was a wasted ~$0.30 wake-up).
+# reported and only emits what changed in the gap (2026-09-22 — every replayed line was a wasted wake-up at full prefix).
 # The state is reset — old replay behaviour — when the head differs, no state exists, or PR_WATCH_REPLAY=1.
 # A head argument that differs from the state is NOT a reason to reset when the state's head is the PR's live head:
 # the watcher already followed that move (a HEAD MOVED it reported, or its own update-branch it tracked silently),

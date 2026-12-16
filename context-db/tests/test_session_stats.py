@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -37,7 +38,7 @@ def write_transcript(dirpath: Path, name: str, lines: list) -> Path:
     return path
 
 
-def assistant(rid: str, ts: str, content=None, model="claude-opus-x", u=None):
+def assistant(rid: str, ts: str, content=None, model="claude-opus-5-5", u=None):
     return {"type": "assistant", "requestId": rid, "timestamp": ts,
             "message": {"id": f"msg_{rid}", "model": model, "usage": u or usage(), "content": content or [{"type": "text", "text": "ok"}]}}
 
@@ -51,13 +52,29 @@ def result_record(tool_use_id: str, is_error: bool, text: str = "") -> dict:
         {"type": "tool_result", "tool_use_id": tool_use_id, "is_error": is_error, "content": text}]}}
 
 
+# the price page's table in its own column order: input, cache write 5m, cache write 1h, cache read, output ($/Mtok)
+PRICE_PAGE = {
+    "claude-fable-5-2 claude-mythos-5-2": (8, 10, 16, 0.20, 40),
+    "claude-fable-5-1 claude-mythos-5-1": (10, 12.50, 20, 0.25, 50),
+    "claude-fable-5 claude-mythos-5": (10, 12.50, 20, 1, 50),
+    "claude-opus-5-5": (4, 5, 8, 0.20, 20),
+    "claude-opus-5 claude-opus-4-8 claude-opus-4-7 claude-opus-4-6 claude-opus-4-5": (5, 6.25, 10, 0.50, 25),
+    "claude-opus-4-1 claude-opus-4-0 claude-opus-4": (15, 18.75, 30, 1.50, 75),
+    "claude-sonnet-5-5": (2, 2.50, 4, 0.10, 10),
+    "claude-sonnet-5": (2, 2.50, 4, 0.20, 10),
+    "claude-sonnet-4-6 claude-sonnet-4-5 claude-sonnet-4-0 claude-sonnet-4": (3, 3.75, 6, 0.30, 15),
+    "claude-haiku-5-5": (0.10, 0.125, 0.20, 0.01, 0.50),
+    "claude-haiku-4-5": (1, 1.25, 2, 0.10, 5),
+}
+
+
 LINES = [
     {"type": "user", "timestamp": "2026-09-26T10:00:00Z", "message": {"content": "start the work"}},
     assistant("r1", "2026-09-26T10:00:05Z", [tool("Bash", command="gh pr create --title x"), tool("Read", file_path="a")]),
     assistant("r1", "2026-09-26T10:00:05Z"),  # the same request written twice: one turn, not two
     {"type": "user", "timestamp": "2026-09-26T10:01:00Z", "message": {"content": [{"type": "tool_result", "content": "done"}]}},
     assistant("r2", "2026-09-26T10:30:00Z", [tool("Agent", prompt="x"), tool("Bash", command="see https://github.com/acme/repo/pull/42")],
-              model="claude-sonnet-x", u=usage(i=0, cr=10_000, cw=2_000, out=50)),
+              model="claude-sonnet-4-6", u=usage(i=0, cr=10_000, cw=2_000, out=50)),
     {"type": "pr-link", "prRepository": "acme/repo", "prNumber": 7, "timestamp": "2026-09-26T10:31:00Z"},
     {"type": "assistant", "isCompactSummary": True, "timestamp": "2026-09-26T11:00:00Z", "message": {}},
     "this line is not json",
@@ -76,8 +93,8 @@ class Transcript(unittest.TestCase):
         sub.mkdir(parents=True)
         # the same request written twice (a multi-content-block message splits into several identical-usage
         # lines) — one turn, not two, whichever of the two lines de-dup keeps.
-        (sub / "agent-a.jsonl").write_text(json.dumps(assistant("s1", "2026-09-26T10:31:00Z", model="claude-haiku-x", u=usage(i=1_000_000))) + "\n"
-                                           + json.dumps(assistant("s1", "2026-09-26T10:31:00Z", model="claude-haiku-x", u=usage(i=1_000_000))) + "\n",
+        (sub / "agent-a.jsonl").write_text(json.dumps(assistant("s1", "2026-09-26T10:31:00Z", model="claude-haiku-4-5", u=usage(i=1_000_000))) + "\n"
+                                           + json.dumps(assistant("s1", "2026-09-26T10:31:00Z", model="claude-haiku-4-5", u=usage(i=1_000_000))) + "\n",
                                            encoding="utf-8")
         (sub / "agent-b.jsonl").write_text("garbage\n", encoding="utf-8")
 
@@ -109,13 +126,13 @@ class Transcript(unittest.TestCase):
         self.assertEqual(s["subagents"], 1)
         self.assertEqual(s["prs_opened"], 1)
         self.assertEqual(s["prs_touched"], [("acme/repo", "42"), ("acme/repo", "7")])
-        self.assertEqual(s["models"], {"claude-opus-x": 1, "claude-sonnet-x": 1})
+        self.assertEqual(s["models"], {"claude-opus-5-5": 1, "claude-sonnet-4-6": 1})
         self.assertEqual(s["wall_hours"], 2.0)  # 10:00 → 12:00 (the last timestamped line, whatever its type)
-        # spend: opus 1000 in + 100 out = 0.015 + 0.0075; sonnet 2000 cw + 10000 cr + 50 out = 0.0075 + 0.003 + 0.00075
-        self.assertAlmostEqual(s["spend_usd_est"], 0.03, places=2)
+        # spend: opus 1000 in + 100 out = 0.004 + 0.002; sonnet 2000 cw + 10000 cr + 50 out = 0.0075 + 0.003 + 0.00075
+        self.assertAlmostEqual(s["spend_usd_est"], 0.02, places=2)
         sub = s["subagents_cost"]
         self.assertEqual((sub["files"], sub["turns"]), (2, 1))
-        self.assertEqual(sub["models"], {"claude-haiku-x": 1})
+        self.assertEqual(sub["models"], {"claude-haiku-4-5": 1})
         self.assertAlmostEqual(sub["spend_usd_est"], 1.0 + 0.0005, places=3)  # haiku: 1M in at $1 + 100 out
         self.assertAlmostEqual(s["spend_total_usd_est"], s["spend_usd_est"] + sub["spend_usd_est"], places=2)
 
@@ -129,6 +146,8 @@ class Transcript(unittest.TestCase):
         block = ss.fmt_block(s)
         self.assertIn("| Stat | Value |", block)
         self.assertIn("| Subagents | 2 transcripts · 1 API turns", block)
+        self.assertEqual(s["unpriced_models"], [])
+        self.assertNotIn("no price row", block)
 
     def test_prices(self):
         with unittest.mock.patch.object(ss.profile, "get", return_value={}):  # hermetic: never this machine's config
@@ -137,10 +156,22 @@ class Transcript(unittest.TestCase):
             self._check_prices()
 
     def _check_prices(self):
-        self.assertEqual(ss.price_for("claude-sonnet-4"), (3.0, 3.75, 0.3, 15.0, 6.0))
-        self.assertEqual(ss.price_for("claude-haiku-4"), (1.0, 1.25, 0.1, 5.0, 2.0))
-        self.assertEqual(ss.price_for("claude-opus-4"), ss.DEFAULT_PRICES)
-        self.assertEqual(ss.price_for(None), ss.DEFAULT_PRICES)
+        self.assertRegex(ss.PRICED_AT, r"^\d{4}-\d{2}-\d{2}$")
+        for ids, (p_in, cw_5m, cw_1h, cr, out) in PRICE_PAGE.items():
+            for model in ids.split():
+                dotted = re.sub(r"(\d)-(\d)$", r"\1.\2", model)
+                for spelling in (model, f"{model}-20260601", f"{model}@20260601", f"{model}[1m]", f"{model}-1m",
+                                 f"us.anthropic.{model}-v1:0", f"anthropic/{dotted}"):
+                    self.assertEqual(ss.price_for(spelling), (p_in, cw_5m, cr, out, cw_1h), spelling)
+        self.assertEqual(ss.price_for("claude-haiku-5-5", 100_000), (0.1, 0.125, 0.01, 0.5, 0.2))
+        self.assertEqual(ss.price_for("claude-haiku-5-5", 100_001), (0.5, 0.625, 0.05, 2.5, 1.0))
+        self.assertEqual(ss.price_for("claude-sonnet-5-5", 900_000), ss.price_for("claude-sonnet-5-5"))  # one level only
+        self.assertEqual(ss.DEFAULT_PRICES, ss.price_for("claude-opus-5-5"))
+        no_row = ["anthropic/claude-opus-5.6", "claude-3-7-sonnet-20250219", "claude-fable-5-3-20270101", "claude-next-9",
+                  "claude-opus-4-10", "claude-opus-5-6"]
+        self.assertEqual(ss.unpriced(no_row), no_row)  # a later point release is not priced as the last one
+        for model in (None, *no_row):
+            self.assertEqual(ss.price_for(model), ss.DEFAULT_PRICES, model)
         os.environ["SESSION_STATS_PRICES"] = "1,2,3,4,9"
         try:
             self.assertEqual(ss.prices(), (1.0, 2.0, 3.0, 4.0, 9.0))
@@ -170,7 +201,7 @@ class Transcript(unittest.TestCase):
             self.assertEqual(ss.price_for("claude-opus-4"), (10.0, 12.5, 1.0, 50.0, 20.0))
             self.assertEqual(ss.price_for("claude-sonnet-4"), (2.0, 2.5, 0.2, 10.0, 4.0))   # config row beats the built-in one
             self.assertEqual(ss.price_for("claude-mythos-1"), (20.0, 25.0, 2.0, 100.0, 40.0))  # a model the built-in table lacks
-            self.assertEqual(ss.price_for("claude-haiku-4"), ss.MODEL_PRICES[0][1])           # unpriced by the config: built-in row
+            self.assertEqual(ss.price_for("claude-haiku-4-5"), (1.0, 1.25, 0.1, 5.0, 2.0))    # unpriced by the config: built-in row
             self.assertEqual(ss.priced_at(), "2026-10-01")
             self.assertEqual(ss._cost({"input_tokens": 1_000_000}, "claude-opus-4"), 10.0)
 
@@ -181,10 +212,24 @@ class Transcript(unittest.TestCase):
                 os.environ.pop("SESSION_STATS_PRICES", None)
                 self.assertEqual(ss.prices(), ss.DEFAULT_PRICES, cfg)
                 self.assertEqual(ss.price_for("claude-sonnet-4"), (3.0, 3.75, 0.3, 15.0, 6.0), cfg)
+                self.assertEqual(ss.price_for("claude-fable-5-1"), (10.0, 12.5, 0.25, 50.0, 20.0), cfg)  # its own row, not the default one
         with self._with_config(None):
-            self.assertEqual(ss.priced_at(), "")
+            self.assertEqual(ss.priced_at(), ss.PRICED_AT)
 
-    def test_priced_at_only_when_the_config_default_is_the_row_in_use(self):
+    def test_a_copy_of_the_old_template_is_named_on_stderr(self):
+        for default, lines in (([15.0, 18.75, 1.5, 75.0, 30.0], 1), ([15, 18.75, 1.5, 75], 1), ([10, 12.5, 1, 50, 20], 0), (None, 0)):
+            err = io.StringIO()
+            with self._with_config({"default": default}), contextlib.redirect_stderr(err):
+                ss.prices(), ss.price_for("claude-fable-5-2")  # read twice, said once
+            self.assertEqual(err.getvalue().count("old template's block"), lines, default)
+
+    def test_a_config_row_is_a_substring_and_the_first_match_wins(self):
+        longer, shorter = ("opus-5-5", [4, 5, 0.2, 20, 8]), ("opus-5", [5, 6.25, 0.5, 25, 10])
+        for rows in ((longer, shorter), (shorter, longer)):
+            with self._with_config({"models": dict(rows)}):
+                self.assertEqual(ss.price_for("claude-opus-5-5"), tuple(rows[0][1]), rows)
+
+    def test_priced_at_is_the_date_of_the_default_row_in_use(self):
         good = [10, 12.5, 1, 50, 20]
         env = {"SESSION_STATS_PRICES": "1,2,3,4,9"}
         with self._with_config({"priced_at": "2026-10-01", "default": good}), \
@@ -198,7 +243,7 @@ class Transcript(unittest.TestCase):
             with self._with_config(cfg), unittest.mock.patch.dict(os.environ, {}, clear=False), \
                     contextlib.redirect_stderr(io.StringIO()):
                 os.environ.pop("SESSION_STATS_PRICES", None)
-                self.assertEqual(ss.priced_at(), "", cfg)
+                self.assertEqual(ss.priced_at(), ss.PRICED_AT, cfg)
                 self.assertEqual(ss.prices(), ss.DEFAULT_PRICES, cfg)
 
     def test_a_dropped_malformed_row_is_named_once_on_stderr(self):
@@ -225,6 +270,7 @@ class Transcript(unittest.TestCase):
         with self._with_config(cfg), unittest.mock.patch.dict(os.environ, {"SESSION_STATS_PRICES": "1,2,3,4,9"}):
             self.assertEqual(ss.prices(), (1.0, 2.0, 3.0, 4.0, 9.0))
             self.assertEqual(ss.price_for("mythos"), (1.0, 2.0, 3.0, 4.0, 9.0))
+            self.assertEqual(ss.price_for("claude-fable-5-2"), (1.0, 2.0, 3.0, 4.0, 9.0))  # a default the workspace sets beats a built-in row
             self.assertEqual(ss.price_for("claude-sonnet-4"), (2.0, 2.5, 0.2, 10.0, 4.0))  # the override only moves the default row
         with self._with_config(cfg), unittest.mock.patch.dict(os.environ, {"SESSION_STATS_PRICES": "bad"}):
             self.assertEqual(ss.prices(), (10.0, 12.5, 1.0, 50.0, 20.0))  # an unusable override falls through to the config
@@ -237,13 +283,54 @@ class Transcript(unittest.TestCase):
     def test_cache_write_1h_priced_separately_from_5m(self):
         """A cache write against the 1-hour TTL must cost the 1h rate, not the 5-minute one — the bug
         (#133) billed every cache write at the 5m rate regardless of `cache_creation`'s TTL breakdown."""
-        # opus-class default: in 15, cache-write-5m 18.75, cache-write-1h 30 ($/Mtok)
+        # Opus 5.5: cache-write-5m 5, cache-write-1h 8 ($/Mtok)
         u_5m_only = usage(i=0, cw=1_000_000, cr=0, out=0)  # no cache_creation breakdown: legacy shape
-        self.assertAlmostEqual(ss._cost(u_5m_only, "claude-opus-x"), 18.75, places=6)
+        self.assertAlmostEqual(ss._cost(u_5m_only, "claude-opus-5-5"), 5.0, places=6)
         u_1h_only = usage(i=0, cw=1_000_000, cr=0, out=0, cw_1h=1_000_000)  # all of it against the 1h TTL
-        self.assertAlmostEqual(ss._cost(u_1h_only, "claude-opus-x"), 30.0, places=6)
+        self.assertAlmostEqual(ss._cost(u_1h_only, "claude-opus-5-5"), 8.0, places=6)
         u_split = usage(i=0, cw=1_000_000, cr=0, out=0, cw_1h=400_000)  # 600k at 5m + 400k at 1h
-        self.assertAlmostEqual(ss._cost(u_split, "claude-opus-x"), 0.6 * 18.75 + 0.4 * 30.0, places=6)
+        self.assertAlmostEqual(ss._cost(u_split, "claude-opus-5-5"), 0.6 * 5.0 + 0.4 * 8.0, places=6)
+
+    def test_haiku_5_5_is_priced_per_request_by_its_whole_prompt(self):
+        """The level follows each request's own prompt, cache reads and writes counted, never the session's sum."""
+        short, long = usage(i=1_000, cw=9_000, cr=90_000, out=1_000_000), usage(i=1_000, cw=9_000, cr=90_001, out=1_000_000)
+        self.assertAlmostEqual(ss._cost(short, "claude-haiku-5-5"), 0.0001 + 0.001125 + 0.0009 + 0.5, places=9)
+        self.assertAlmostEqual(ss._cost(long, "claude-haiku-5-5"), 0.0005 + 0.005625 + 0.00450005 + 2.5, places=9)
+        with tempfile.TemporaryDirectory() as d:
+            path = write_transcript(Path(d), "haiku", [
+                assistant("h1", "2026-09-26T09:00:00Z", model="claude-haiku-5-5", u=short),
+                assistant("h2", "2026-09-26T09:01:00Z", model="claude-haiku-5-5", u=short),
+                assistant("h3", "2026-09-26T09:02:00Z", model="claude-haiku-5-5", u=long)])
+            self.assertEqual(ss.collect(str(path))["spend_usd_est"], 3.51)
+
+    def test_a_model_without_a_row_counts_at_the_default_and_is_named_once(self):
+        u = usage(i=1_000_000, out=0)
+        with tempfile.TemporaryDirectory() as d:
+            path = write_transcript(Path(d), "new", [
+                assistant("n1", "2026-09-26T09:00:00Z", model="claude-next-9", u=u),
+                assistant("n2", "2026-09-26T09:01:00Z", model="claude-next-9", u=u),
+                assistant("n3", "2026-09-26T09:02:00Z", model="<synthetic>", u=usage(i=0, out=0)),
+                assistant("n4", "2026-09-26T09:03:00Z", model="", u=usage(i=0, out=0)),
+                assistant("n5", "2026-09-26T09:04:00Z", u=u)])
+            sub = Path(d) / "new" / "subagents"
+            sub.mkdir(parents=True)
+            write_transcript(sub, "agent-a", [assistant("s1", "2026-09-26T09:05:00Z", model="claude-opus-5-6", u=u)])
+            s = ss.collect(str(path))
+        self.assertEqual(s["unpriced_models"], ["claude-next-9", "claude-opus-5-6"])
+        self.assertEqual((s["spend_usd_est"], s["spend_total_usd_est"]), (12.0, 16.0))  # every one at Opus 5.5's 4 $/Mtok in
+        block = ss.fmt_block(s)
+        self.assertIn("no price row for claude-next-9, claude-opus-5-6: counted at the default $4.0/5.0/0.2/20.0 per Mtok", block)
+        self.assertEqual(block.count("claude-next-9"), 1)
+        self.assertNotIn("synthetic", block)
+
+    def test_a_copy_of_the_config_templates_rows_changes_nothing(self):
+        """The example shows rows of the built-in table and no `default`: that one would price every Opus, Fable and Mythos
+        model alike and name none of them."""
+        shown = json.loads((BIN.parents[1] / "environment-template" / "config.json").read_text(encoding="utf-8"))["cost"]["prices"]
+        def priced(cfg):
+            with self._with_config(cfg):
+                return {m: (ss.price_for(m), ss.unpriced([m])) for m in [*" ".join(PRICE_PAGE).split(), "claude-opus-5-6", "claude-next-9"]}
+        self.assertEqual(priced(shown), priced(None))
 
     def test_usage_records_last_wins_on_streamed_chunks(self):
         """A streamed request writes several assistant lines under one requestId as the response

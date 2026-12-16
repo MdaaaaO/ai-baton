@@ -56,7 +56,7 @@ KIT = HERE.parent.parent
 sys.path.insert(0, str(KIT / "context-db" / "bin"))
 import fsutil  # noqa: E402  (atomic_write — the engine's torn-write-free JSON writer)
 import kit_profile as profile  # noqa: E402
-import session_stats  # noqa: E402  (price_for, prices, priced_at — the table is the env config's `cost.prices`, else built in)
+import session_stats  # noqa: E402  (_cost, price_for, prices, priced_at, unpriced — the table is the env config's `cost.prices`, else built in)
 import swarm  # noqa: E402  (the task ledger's one spend rule, for the swarm section)
 import swarm_budget  # noqa: E402  (the four caps an assignment runs under)
 import transcripts  # noqa: E402  (the shared transcript reader)
@@ -128,7 +128,7 @@ def resolve_mode() -> dict:
         "extra_repos": c.get("extra_repos", []),
         "phases": c.get("phases", []),
         "fixed_prices": {"input": FIXED[0], "cache_write": FIXED[1], "cache_read": FIXED[2], "output": FIXED[3]},
-        "priced_at": session_stats.priced_at(),  # cost.prices.priced_at — "" while the built-in table is in use
+        "priced_at": session_stats.priced_at(),  # "" while SESSION_STATS_PRICES is in use
         "why": ("systems.datalake true and cost.spend_table set" if org else
                 "no cost.spend_table (or systems.datalake false) → local transcripts"),
     }
@@ -505,11 +505,9 @@ def collect_private(since: str | None, until: str | None) -> tuple[list[dict], d
             n_req += 1
             model = str(m.get("model") or "unknown")
             i, cw, cr, out = transcripts.tokens(u)
-            p = session_stats.price_for(model)
-            usd = (i * p[0] + cw * p[1] + cr * p[2] + out * p[3]) / 1e6
             k = (ts, model)
             row = agg.setdefault(k, {"d": ts, "model": model, "usd": 0.0, "inp": 0, "cached": 0, "cwrite": 0, "outp": 0, "billed": False})
-            row["usd"] += usd; row["inp"] += i; row["cached"] += cr; row["cwrite"] += cw; row["outp"] += out
+            row["usd"] += session_stats._cost(u, model); row["inp"] += i; row["cached"] += cr; row["cwrite"] += cw; row["outp"] += out
     return sorted(agg.values(), key=lambda r: (r["d"], r["model"])), {"files": n_files, "requests": n_req, "day_boundary_tz": zone_label}
 
 
@@ -540,7 +538,7 @@ def read_csv(path: str) -> list[dict]:
                 else:
                     row[f] = _num(v, row=i, col=h)
             if row["usd"] is None:
-                p = session_stats.price_for(row["model"])
+                p = session_stats.price_for(row["model"])  # a CSV row sums many requests: no prompt length to price by
                 row["usd"] = (row["inp"] * p[0] + row["cwrite"] * p[1] + row["cached"] * p[2] + row["outp"] * p[3]) / 1e6
                 row["billed"] = False
             else:
@@ -1118,6 +1116,7 @@ def cmd_report(a) -> int:
         "mode": mode["mode"], "cost_basis": mode["cost_basis"], "spend_table": mode["spend_table"], "filters": mode["filters"],
         "source": source or None, "window": f"{first} .. {last}", "rates": "every rate and ratio is weekday-only (ISO 1–5): $/wday, Mout/wday, in/out, $/Mout, cheap%; only the $ total column includes weekends, so $/wday × volume × habit × routing is an exact identity",
         "fixed_prices_usd_per_mtok": mode["fixed_prices"], "priced_at": mode["priced_at"],
+        "unpriced_models": session_stats.unpriced(r["model"] for r in rows if not r.get("billed") and not _model_unknown(r["model"])),
         "control": (f"{len(control)} weeks, anonymous aggregate per user-day" if control else "none"),
         "prs": (f"{len(prs)} PRs from GitHub search (author:{mode['github_login'] or '?'}), capped at {first}..{last}" if prs else "not supplied"),
         "tickets": (f"{len(tks)} tickets ({mode['tracker']}), closed by resolution date, capped at {first}..{last}" if tks else "not supplied"),
@@ -1148,6 +1147,7 @@ def render_md(o: dict) -> str:
           f"| Rates | {b['rates']} |",
           f"| Fixed price | in {b['fixed_prices_usd_per_mtok']['input']} · cache-write {b['fixed_prices_usd_per_mtok']['cache_write']} · cache-read {b['fixed_prices_usd_per_mtok']['cache_read']} · out {b['fixed_prices_usd_per_mtok']['output']} $/Mtok"
           + (f" (priced {b['priced_at']})" if b.get("priced_at") else "") + " |",
+          *([f"| No price row | {', '.join(b['unpriced_models'])}: counted at the fixed price above |"] if b["unpriced_models"] else []),
           f"| Control | {b['control']} |", f"| PRs | {b['prs']} |", f"| Tickets | {b['tickets']} |", f"| Swarm | {b['swarm']} |",
           f"| Phases | {b['phases'] if isinstance(b['phases'], str) else ', '.join(p['name'] + ' ' + p['start'] + '..' + p['end'] for p in b['phases'])} |",
           f"| Skipped | {'; '.join(b['skipped'])} |", f"| Names | {b['names']} |", ""]
