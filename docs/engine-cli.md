@@ -66,7 +66,7 @@ Kit / config (env fact store .context/reference/env/):
   make -C $BATON/context-db review-gate [BASE=origin/main] [SKIP_BUMP=1]  # tier 0 of the review: leak shapes on added lines, bumps
   make -C $BATON/context-db review-gate-tree                                # leak shapes over EVERY tracked file (#95), not the diff
   make -C $BATON/context-db review-evidence [BASE=origin/main]           # the evidence file the reviewer reads (.review/evidence.md)
-  make -C $BATON/context-db test [T=test_kb] [JOBS=N] # the engine's stdlib unittest suite (context-db/tests/) on a throw-away store; T= runs one file, JOBS= caps the parallel modules
+  make -C $BATON/context-db test [T=test_kb] [JOBS=N] [TEST_SHARD=1/3] # the engine's stdlib unittest suite (context-db/tests/) on a throw-away store; T= runs one file, JOBS= caps the parallel modules, TEST_SHARD=I/N one balanced part of the modules
   make -C $BATON/context-db eval-check                # static check of evals/ (no tokens): case format, trigger suites
   make -C $BATON/context-db eval [SKILL=pr-open] [MODEL=sonnet] [RUNS=3] [JOBS=4] [JSON_DIR=<dir>]  # run the eval suite (SPENDS TOKENS)
   make -C $BATON/context-db sync-check                # warn when the kit checkout is ahead of origin or the last sync errored
@@ -234,11 +234,13 @@ Usage from shell:       python3 kit_profile.py                # environment name
                                                                #   github.review_bots (a login, or "" = off there), else github.review_bot;
                                                                #   prints it (empty line = no bot); exit 1 when neither key is in
                                                                #   the store, 2 on a bad repo or a non-string entry
-                        python3 kit_profile.py render-agents --root <workspace>  # write <workspace>/.claude/agents/{review-runner,triage}.md:
-                                                               #   the kit's agent file with a `tools:` allow-list from the env store
-                                                               #   (AGENT_TOOLS; inherits when a needed key is unset); a file it did not
-                                                               #   write is left alone; a clone install: one line, nothing written (#809);
-                                                               #   exit 2 on a bad --root or a failed write
+                        python3 kit_profile.py render-agents --root <workspace> [--mode <install mode>]  # write <workspace>/.claude/agents/
+                                                               #   {review-runner,triage}.md: the kit's agent file with a `tools:` allow-list
+                                                               #   from the env store (AGENT_TOOLS; inherits when unsure); a file it did not
+                                                               #   write is left alone, a hand-edited rendered one kept as <name>.md.bak;
+                                                               #   --mode clone (setup.sh's recorded mode; else a probe): one line, nothing
+                                                               #   written (#809); exit 2 on bad usage or a failed write. `session-env
+                                                               #   --update` re-renders a rendered file whose kit file or env inputs changed
                         python3 kit_profile.py scratch [--stable] [sub]  # scratch dir, created: per session (0700, $XDG_RUNTIME_DIR/ai-baton-kit/ or <tmp>/ai-baton-kit-<uid>/; KIT_SCRATCH overrides; exit 2 on a symlinked/foreign root), or --stable per user (survives logout)
                         python3 kit_profile.py scratch --sweep-orphan-pr-review  # remove pr-review/ subtrees of dead owners (a gone pid-<n>; or no live recorded pid, no live registry row, and no file modified for 24 h); exit 2 on a bad scratch root
                         python3 kit_profile.py scratch --sweep-pr-review  # wind-down: remove this session's own pr-review/ scratch subtree only (next.md, session-name stay); exit 2 on a symlinked/escaping one
@@ -426,28 +428,30 @@ $CLAUDE_CODE_SESSION_ID when set, so a hook handed that id finds the row, and
 `registered` with the time a NEW or ended lane (re)starts — a re-register of a
 live one keeps it (`--successor-of <name>` also ends that predecessor's row as
 `superseded by <name>` when it is `active`, 12h+ stale with its owner gone —
-stats and ledger row included — else leaves it and says why) touch refresh
-heartbeat + updated only — the <=12h keep-alive end mark the session ended;
-writes the `## Session stats` block into the body and (with --next FILE) the
-`## Next session` hand-off prompt — omit --next when the session has nothing
-to hand over, and pass --next none to withdraw a prompt already on file — and
-appends one row to sessions/_ledger.md (the cross-session cost/activity
-ledger) stats print this session's stats (block) without touching the registry
-rename --from <old> --to <new>: move sessions/<old>.md to <new>.md, rewrite
-the `session:` frontmatter and the `# Session: <name>` title, re-record the
-scratch session name, and when a heartbeat was running for <old>, restart
-heartbeat.sh under the new name with the same focus (best-effort — a heartbeat
-outside a live session has nothing to attach to and is reported, not fatal);
-refuses when <new> already has an entry or does not follow the session naming
-convention. Every subcommand also refreshes the `stats:` field (one line:
-turns, context, tokens, rough spend, PRs/tickets/sign jobs/drafts — see
-session_stats.py) when the session's transcript is discoverable via
-$CLAUDE_CODE_SESSION_ID / --session-id; `--no-stats` skips it. Stats are
-derived from the transcript with zero model turns, so the live registry row is
-always current. The content root is kit_profile.context_root() (CONTEXT_ROOT,
-which the Makefile sets from CONTEXT, else docs/layout.md's "Content root"
-default). Empty CLI values are treated as "leave unchanged" so the Makefile
-can pass every flag unconditionally. Stdlib only.
+stats and ledger row included — else leaves it and says why — and copies the
+open rows of its `asks.tsv` (user_asks.py) into this session's, ids kept, once
+it is ended) touch refresh heartbeat + updated only — the <=12h keep-alive end
+mark the session ended; writes the `## Session stats` block into the body and
+(with --next FILE) the `## Next session` hand-off prompt — omit --next when
+the session has nothing to hand over, and pass --next none to withdraw a
+prompt already on file — and appends one row to sessions/_ledger.md (the
+cross-session cost/activity ledger) stats print this session's stats (block)
+without touching the registry rename --from <old> --to <new>: move
+sessions/<old>.md to <new>.md, rewrite the `session:` frontmatter and the `#
+Session: <name>` title, re-record the scratch session name, and when a
+heartbeat was running for <old>, restart heartbeat.sh under the new name with
+the same focus (best-effort — a heartbeat outside a live session has nothing
+to attach to and is reported, not fatal); refuses when <new> already has an
+entry or does not follow the session naming convention. Every subcommand also
+refreshes the `stats:` field (one line: turns, context, tokens, rough spend,
+PRs/tickets/sign jobs/drafts — see session_stats.py) when the session's
+transcript is discoverable via $CLAUDE_CODE_SESSION_ID / --session-id; `--no-
+stats` skips it. Stats are derived from the transcript with zero model turns,
+so the live registry row is always current. The content root is
+kit_profile.context_root() (CONTEXT_ROOT, which the Makefile sets from
+CONTEXT, else docs/layout.md's "Content root" default). Empty CLI values are
+treated as "leave unchanged" so the Makefile can pass every flag
+unconditionally. Stdlib only.
 
 positional arguments:
   {register,touch,end,stats,retire,rename}
@@ -900,7 +904,7 @@ I/O error (one stderr line, never a traceback).
 
 A source the build cannot read (an OSError other than "not there", or text that is not UTF-8) is not an empty
 section: it adds `<section> · <relative path> · <error class>` (no timestamp) to the `problems` list of the data.json
-section that reads it (cost, priorities, queues.pr_review, queues.sign_queue, queues.kit_health, pointers; sessions
+section that reads it (cost, priorities, queues.pr_review, queues.sign_queue, queues.kit_health, queues.user_asks, pointers; sessions
 and catalog list theirs in the same key) and that section's totals and counts are null, not 0. The build still exits
 0 and the gate still runs. A source that is not there stays empty data: no problem, zero totals.
 
@@ -1849,4 +1853,23 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
+```
+
+## `user_asks.py`
+
+```text
+usage: user_asks.py [-h] {add,close,list} ...
+
+the actions that wait for the user, one row per item in
+sessions/<name>/asks.tsv
+
+positional arguments:
+  {add,close,list}
+    add             append one open item and print its id
+    close           close one item; the row stays in the file
+    list            the open items of one session (--session) or of every live
+                    session (--all)
+
+options:
+  -h, --help        show this help message and exit
 ```

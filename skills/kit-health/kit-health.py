@@ -1776,7 +1776,7 @@ def agent_tools_wiring(r: Report, ws: Path | None = None) -> None:
     ws = root() if ws is None else ws
     try:
         rows = kit_profile.agent_render_findings(ws, KIT)
-    except (OSError, ValueError, UnicodeDecodeError) as e:
+    except (OSError, ValueError, UnicodeDecodeError, SystemExit) as e:  # kb.py exits on a malformed store
         r.add(WARN, "machine", f"agents: the rendered agent files could not be checked: {e}")
         return
     for level, text in rows:

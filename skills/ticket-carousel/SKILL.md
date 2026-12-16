@@ -31,10 +31,10 @@ again mid-walk.
 
 ## Mining — the one forked step
 
-Given a URL or repo instead of a ready list, fork the read: `Agent(subagent_type: "triage")` reads it
-and returns at most 10 candidates of up to 3 lines each. Everything after this point runs inline, not
-forked, because the walk below must call `AskUserQuestion` itself and a forked worker cannot
-(`docs/carousel.md`).
+Given a URL or repo instead of a ready list, fork the read: `Agent(subagent_type: "triage")` (the bare name first;
+`"ai-baton:triage"` only when the Agent tool lists no bare `triage`) reads it and returns at most 10 candidates of up
+to 3 lines each. Everything after this point runs inline, not forked, because the walk below must call
+`AskUserQuestion` itself and a forked worker cannot (`docs/carousel.md`).
 
 ## Dedup — deterministic first, the model only judges hits
 
