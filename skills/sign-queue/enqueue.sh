@@ -324,7 +324,7 @@ flags=""
 [ -n "$onto" ] && flags="$flags,onto"; [ -n "$lease" ] && flags="$flags,force-with-lease"; [ -n "$files" ] && flags="$flags,files"
 [ $all = 1 ] && flags="$flags,all"
 nfiles=-1
-[ -n "$files" ] && nfiles=$(python3 -c 'import shlex,sys; print(len(shlex.split(sys.argv[1])))' "$files")
+[ -n "$files" ] && nfiles=$(python3 -I -c 'import shlex,sys; print(len(shlex.split(sys.argv[1])))' "$files")
 meta=$(python3 "$(dirname "$0")/signq.py" meta "$wt" "$br" "$msg" --topic "$topic" --by "$by" --ticket "$ticket" \
          --epic "$epic" --pr "$pr" --summary "$summary" --flags "${flags#,}" --files "$nfiles") \
   || { echo "enqueue.sh: signq.py meta failed (see above) — fix the flag it rejected and re-run" >&2; exit 2; }
@@ -458,7 +458,7 @@ mv "$tmp" "$job"
 # three outcomes, not two: a failed PR lookup (gh errored or timed out) must read differently from a clean
 # "no PR yet" (new branch, nothing to find) and from "no gh on PATH" (lookup never ran) — mirrors
 # signq.py's own Job.pr_label(), the table this same metadata feeds on the owner's `make sign`.
-[ -n "$meta" ] && printf '%s' "$meta" | python3 -c '
+[ -n "$meta" ] && printf '%s' "$meta" | python3 -I -c '
 import json,sys; m=json.load(sys.stdin)
 if m.get("pr"):
     pr = "#%s" % m["pr"]

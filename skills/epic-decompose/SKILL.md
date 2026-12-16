@@ -23,8 +23,8 @@ spelled out in each call. `E=$BATON/context-db/bin`.
   `**Budget**`, `## Done when`, `## Verification plan`, `## Grants` and every dated delta.
 - **The task ledger**, read only: `python3 $E/swarm.py show <key>`. None → `epic-decompose: no task ledger for <key> —
   run epic-discover first`, and stop. Rows already there → this is a re-plan, § 7.
-- **The worker limit and the budget**, only through the module, never the raw fields (`max_workers` and the caps may be
-  null and resolve through config): `python3 -c 'import json, sys; sys.path.insert(0, sys.argv[1]); import swarm; led =
+- **The worker limit and the budget**, through the module, never the raw fields (`max_workers` and the caps may be null
+  and resolve through config): `python3 -I -c 'import json, sys; sys.path.insert(0, sys.argv[1]); import swarm; led =
   swarm.load(sys.argv[2]); print(json.dumps({"max_workers": swarm.worker_limit(led), "budget": swarm.budget_state(led),
   "worker_usd": swarm.row_cap(led, swarm.new_row("0"))}))' $E <key>`.
 - **The context doc** the ledger's `doc` names: `ctx_get`, its *Key decisions & gotchas*.

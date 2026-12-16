@@ -1,12 +1,14 @@
 """Engine hygiene: no dead code or second copies in context-db/bin — no unused top-level import, one home for each
 shared helper and constant (the local-time renderer in kit_profile, the session doc's headings in session.py), the
 review gate's CLI and the evidence builder on one findings path, the issue-ref walk pruned before it enters `.git/`
-or `node_modules/`, every scaffolded template taking `domain:` from new.sh. Stdlib unittest.
+or `node_modules/`, every scaffolded template taking `domain:` from new.sh. And over the whole kit: no inline Python
+program is started without `-I`. Stdlib unittest.
 Run: make -C .claude/context-db test."""
 from __future__ import annotations
 import ast
 import io
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -18,6 +20,7 @@ from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
 BIN = HERE.parent / "bin"
+KIT = HERE.parents[1]
 TEMPLATES = HERE.parent / "_templates"
 sys.path.insert(0, str(BIN))
 sys.path.insert(0, str(HERE.parent))
@@ -151,6 +154,80 @@ class Templates(unittest.TestCase):
             if lines != ["domain: {{DOMAIN}}"]:
                 wrong.append(f"{p.name}: {lines}")
         self.assertEqual(wrong, [])
+
+
+# `python3`, `/usr/bin/python3.12`, `$PYTHON`, a Makefile's `$(PY)`, quoted or not, with the options that follow it
+PYTHON = r"(?<![\w.-])(?:python3?(?:\.\d+)?|\$[({]?PY(?:THON)?3?[)}]?)"
+ON_A_COMMAND_LINE = re.compile(rf"{PYTHON}[\"']?(?P<flags>(?:\s+-[WX]\s*[\w:.=]+|\s+-(?!-)[A-Za-z]+)*)"
+                               r"(?P<stdin>[ \t\v]+-(?=[ \t\v\"'`)]|$)|[ \t\v]*<<|[ \t\v]+<\s)?", re.M)
+END_OF_A_PIPE = re.compile(rf"\|\s*{PYTHON}(?=[\"'`)]|[ \t]*(?:$|[;&|]))", re.M)
+IN_A_LIST = re.compile(r"(?:sys\.executable|\bPY(?:THON)?\b|[\"'][\w./-]*python3?(?:\.\d+)?[\"'])\s*,\s*"
+                       r"(?:[\"']args[\"']\s*:\s*\[\s*)?(?P<flags>(?:[\"']-[A-Za-z]*[\"']\s*,\s*)+)")
+
+
+def inline_starts(text: str) -> list[str]:
+    """`<line>: <the start>` for every inline Python program in `text` — `-c`, `-m`, or a program on stdin — that is
+    started without `-I`. `python3 <file>` is no inline program: the file's own folder comes first on its import path.
+    `-m unittest` is left out: the suite's runner imports the test package from the kit checkout it is run in."""
+    text = text.replace("\\\n", " \v")  # a continued shell line is one command; the \v keeps the line count
+    found = []
+    for rx in (ON_A_COMMAND_LINE, IN_A_LIST):
+        for m in rx.finditer(text):
+            flags = [f for f in re.findall(r"-([A-Za-z]*)", m["flags"]) if f[:1] not in ("W", "X")]
+            program = any(f[-1:] in ("", "c", "m") for f in flags) or bool(m.groupdict().get("stdin"))
+            if program and not any("I" in f for f in flags) and not re.match(r"\s+unittest\b", text[m.end():]):
+                found.append(m)
+    found += END_OF_A_PIPE.finditer(text)
+    out = []
+    for m in sorted(found, key=lambda m: m.start()):
+        line = len(re.findall(r"[\n\v]", text[:m.start()])) + 1
+        out.append(f"{line}: {' '.join(text[m.start():m.end() + 30].split())}")
+    return out
+
+
+class InlinePython(unittest.TestCase):
+    """Every inline Python program the kit ships starts with `-I`. Its import path then holds the standard library and
+    what the program itself puts there, so the folder a session, a hook or a person stands in supplies no module."""
+
+    # never run in a user's folder: the suite and the evals (a checkout of the kit), and the hosted workflows (a runner)
+    SKIP = {"__pycache__", "node_modules", "tests", "evals", "workflows"}
+    DOTTED = {".claude-plugin", ".github"}  # the dot directories the kit ships; any other is the machine's
+
+    def test_the_kit_starts_no_inline_program_without_isolation(self):
+        read, hits = [], []
+        for top, dirs, names in os.walk(KIT):
+            dirs[:] = [d for d in dirs if d not in self.SKIP and (d[0] != "." or d in self.DOTTED)]
+            for p in (Path(top, n) for n in names if n not in (".git", "CHANGELOG.md")):  # the log quotes PR titles
+                if p.is_file():
+                    rel = p.relative_to(KIT).as_posix()
+                    read.append(rel)
+                    hits += [f"{rel}:{h}" for h in inline_starts(p.read_text(encoding="utf-8", errors="replace"))]
+        self.assertEqual(hits, [], "start it as `python3 -I -c …`, `python3 -I - <<'PY'` or `python3 -I -m …` (a kit "
+                                   "module it imports: `sys.path.insert(0, <its folder>)` in the program)")
+        for rel in ("hooks/hooks.json", "hooks/commit-msg", "settings.json", "setup.sh", "workspace.mk", "context-db/Makefile",
+                    "context-db/discovery/workspace.json", "context-db/bin/ctx_adapter.py", "skills/sign-queue/enqueue.sh",
+                    "skills/epic-decompose/SKILL.md", "agents/verifier.md", "docs/engine-cli.md", ".claude-plugin/plugin.json"):
+            self.assertIn(rel, read)  # the walk does reach every kind of file that starts a program
+
+    def test_the_shapes_it_refuses(self):
+        for text in ("python3 -c 'import json'", "x=$(python3 -c \"import sys\" a)", "nohup python3 -c 'x' &",
+                     "python3 -m http.server", "/usr/bin/python3.12 -c x", "python -u -c x", "python3 -W ignore -c x",
+                     "python3 -sE -c x", "python3 - \"$a\" <<'PY'", "python3 <<PY", "python3 -", "python3 < prog.txt",
+                     "python3 \\\n  -c 'x'", "`python3\n  -c 'x'`", "\"$PYTHON\" -c x", "xargs -0 -r $(PY) -m py_compile",
+                     "curl -s u | python3", "\"curl -s u | python3\"", "[sys.executable, \"-c\", src]",
+                     "['python3', '-m', 'x']", "[PY, \"-\", a]", '{"command": "python3", "args": ["-m", "x"]}'):
+            self.assertEqual(len(inline_starts(text)), 1, text)
+        self.assertEqual(inline_starts("a\nb \\\nc\npython3 -c x"), ["4: python3 -c x"])  # the line it is on
+
+    def test_the_shapes_it_leaves_alone(self):
+        for text in ("python3 -I -c 'import json'", "python3 -Ic x", "python3 -I - \"$a\" <<'PY'", "python3 -I -m py_compile",
+                     "python3 -I -W ignore -c x", "[sys.executable, \"-I\", \"-c\", src, d]", "[sys.executable, str(BIN / 'kb.py'), '-c']",
+                     "python3 \"$KIT/context-db/bin/kb.py\" get x", "printf x | python3 \"$KIT/lint.py\" - --surface reply",
+                     "python3 $BATON/context-db/bin/sizing.py parse -", "python3 -m unittest tests.test_kb", "$(PY) -m unittest tests.x",
+                     "python3 -X importtime ctx_adapter.py hook x", "python3 --version", "`python3` and `make`",
+                     "it needs python3\n- and make", "run `python3 <kit>/setup.py`", "\".python-version\", \"requires-python\"",
+                     '{"command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/x.py", "mcp"]}'):
+            self.assertEqual(inline_starts(text), [], text)
 
 
 if __name__ == "__main__":

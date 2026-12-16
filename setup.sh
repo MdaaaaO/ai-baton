@@ -480,7 +480,7 @@ while IFS="$(printf '\t')" read -r tpl copy difftpl; do
   difftpl="${difftpl:-$tpl}"  # the file the copy was seeded from (the plugin path trims CLAUDE.md's import, #3)
   [ -f "$tpl" ] && [ -f "$copy" ] || continue
   tpl_t="$(git -C "$HERE" log -1 --format=%ct -- "$tpl" 2>/dev/null || echo 0)"
-  copy_t="$(python3 -c 'import os,sys; print(int(os.path.getmtime(sys.argv[1])))' "$copy" 2>/dev/null || echo 0)"
+  copy_t="$(python3 -I -c 'import os,sys; print(int(os.path.getmtime(sys.argv[1])))' "$copy" 2>/dev/null || echo 0)"
   if [ -z "$tpl_t" ] || [ "$tpl_t" = 0 ]; then  # no git history for the template (plugin install): nothing to compare against
     [ "$REFRESH" = 1 ] && { echo "  seed ${copy#"$PROJECTS"/}: cannot compare — the kit has no git history here; diff (copy → template):"; diff -u "$copy" "$difftpl" | sed 's/^/    /' || true; }
     continue
@@ -570,7 +570,7 @@ echo "== skills =="
 KIT_SKILLS="$(ls -1 "$HERE/skills" 2>/dev/null | tr '\n' ' ')"
 case "$MODE" in
   clone) echo "  workspace ($KITREF/skills): $KIT_SKILLS" ;;
-  plugin) echo "  kit skills (plugin $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("version") or "?")' "$HERE/.claude-plugin/plugin.json" 2>/dev/null || echo "?"), $HERE/skills): $KIT_SKILLS" ;;
+  plugin) echo "  kit skills (plugin $(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("version") or "?")' "$HERE/.claude-plugin/plugin.json" 2>/dev/null || echo "?"), $HERE/skills): $KIT_SKILLS" ;;
   *) echo "  kit skills (dev checkout $HERE): $KIT_SKILLS" ;;
 esac
 echo "  user-level (~/.claude/skills): $(ls -1 "$HOME/.claude/skills" 2>/dev/null | tr '\n' ' ')"

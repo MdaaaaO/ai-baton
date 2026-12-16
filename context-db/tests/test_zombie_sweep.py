@@ -23,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 KIT = HERE.parents[1]
 SWEEP = KIT / "skills" / "session-register" / "zombie-sweep.sh"
 sys.path.insert(0, str(HERE.parent))
-from tests import hermetic_env  # noqa: E402
+from tests import hermetic_env, planted  # noqa: E402
 
 LOG_LINE = "2026-11-02 10:00 AM EST start name={name} owner={owner} interval=21600 session=none\n"
 NODE_SCRIPT = """#!/bin/sh
@@ -92,9 +92,9 @@ class ZombieSweepFixture(unittest.TestCase):
         else:
             (self.ctx / "sessions" / f"{name}.md").write_text(text)
 
-    def sweep(self, *args: str) -> subprocess.CompletedProcess:
+    def sweep(self, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
         return subprocess.run(["bash", str(SWEEP), *args], env=self.env, capture_output=True, text=True,
-                              timeout=60)
+                              timeout=60, cwd=cwd)
 
     def standby(self, name: str, expires: str) -> Path:
         f = self.ctx / "sessions" / f"{name}.md"
@@ -291,6 +291,16 @@ class KillMode(ZombieSweepFixture):
             self.assertIsNotNone(owners[k].wait(timeout=10), f"{k}'s owner must have been ended")
         r = self.sweep("--kill")                                     # without the flag (a manual run): no grace
         self.assertIn(f"KILLED young owner={owners['young'].pid} comm=node row=ended", r.stdout.splitlines())
+
+    def test_the_age_of_an_ended_row_is_read_the_same_from_any_folder(self):
+        from datetime import datetime, timezone
+        ran = Path(self.tmp.name) / "ran"
+        owner = self.spawn("node")
+        self.log("young", "young", owner.pid, self.loop.pid)
+        self.row("young", "ended", ended_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        r = self.sweep("--min-ended-minutes", "30", cwd=planted(Path(self.tmp.name) / "ws" / "clone", ran))
+        self.assertEqual(ran.read_text(encoding="utf-8") if ran.exists() else "", "", "imported from the folder")
+        self.assertIn(f"RECENT young owner={owner.pid} row=ended ended 0m ago (under 30m)", r.stdout.splitlines())
 
     def test_min_ended_minutes_takes_a_whole_number_only(self):
         for bad in (["--min-ended-minutes"], ["--min-ended-minutes", "half"], ["--min-ended-minutes=-1"]):

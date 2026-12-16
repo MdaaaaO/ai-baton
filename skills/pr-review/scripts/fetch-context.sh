@@ -739,7 +739,7 @@ case $VF in
     if [ -z "$vp" ]; then vf_why="must not be empty"
     else case "/$vp/" in /\/*|*/../*) vf_why="must be a path from the workspace root, not absolute and with no .. part";; esac; fi
     if [ -z "$vf_why" ]; then
-      rp(){ python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$1" 2>/dev/null; }
+      rp(){ python3 -I -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$1" 2>/dev/null; }
       vreal=$(rp "$ws/$vp"); wreal=$(rp "$ws")
       case "$vreal/" in "$wreal"/?*) ;; *) vf_why="resolves outside the workspace";; esac
     fi

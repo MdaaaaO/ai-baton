@@ -427,11 +427,11 @@ def check_footer_surfaces(errors: list[str], kit: Path = KIT) -> None:
                       "use the same words in both (#807)")
 
 
-INSTALL_ONE_LINER = re.compile(r"claude plugin list --json\s*\|\s*python3 -c")
+INSTALL_ONE_LINER = re.compile(r"claude plugin list --json\s*\|\s*python3\s+(?:-I\s+)?-c")
 
 
 def check_readme_install(errors: list[str], kit: Path = KIT) -> None:
-    """The README's install block is what a newcomer runs first: no `claude plugin list --json | python3 -c …` lookup of
+    """The README's install block is what a newcomer runs first: no inline-Python lookup (`claude plugin list --json | …`) of
     the plugin root there — `/kit-setup` runs setup.sh from inside the session (#97). docs/plugin-setup.md keeps the
     manual form in prose as the fallback."""
     p = kit / "README.md"

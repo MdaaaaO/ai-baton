@@ -81,7 +81,7 @@ sed -e "s|{{TITLE}}|$(sed_esc "$TITLE")|g" \
 # writes to a doc behind its type (MIGRATION_PENDING) until `ctx migrate --apply` runs. The version comes from the
 # kit's own type schema (ctx-store/types/<type>.json `version`, the file `ctx_adapter.py adopt` hands the store);
 # a type at v0, or a template that already names a version, is left as written.
-python3 - "$DEST" "$ENGINE/ctx-store/types" <<'PY' || { rm -f "$DEST"; echo "new.sh: could not stamp schema_version on $DEST" >&2; exit 1; }
+python3 -I - "$DEST" "$ENGINE/ctx-store/types" <<'PY' || { rm -f "$DEST"; echo "new.sh: could not stamp schema_version on $DEST" >&2; exit 1; }
 import json, re, sys
 from pathlib import Path
 dest, types = Path(sys.argv[1]), Path(sys.argv[2])

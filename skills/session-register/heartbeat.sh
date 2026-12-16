@@ -55,7 +55,7 @@ SWEEP_SCRIPT=${HEARTBEAT_SWEEP_SCRIPT:-$KITDIR/skills/session-register/zombie-sw
 # sweep_tick — once per minute: run the scheduled zombie sweep when the stamp is missing or older than
 # session.sweep_hours. Never blocks and never fails the caller.
 sweep_tick() {
-  hours=$(python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import kit_profile as k; print(k.get('session.sweep_hours', 'unset'))" \
+  hours=$(python3 -I -c "import sys; sys.path.insert(0, sys.argv[1]); import kit_profile as k; print(k.get('session.sweep_hours', 'unset'))" \
     "$KITDIR/context-db/bin" 2>/dev/null) || return 0
   case "$hours" in unset) hours=24;; None|''|*[!0-9.]*) return 0;; esac
   secs=$(awk -v h="$hours" 'BEGIN { printf "%d", h * 3600 }' 2>/dev/null) || return 0
@@ -117,6 +117,10 @@ if [ -z "${HEARTBEAT_DETACHED:-}" ]; then
 fi
 
 echo "$$" > "$PIDFILE"
+# The loop outlives the folder it was started from (a clone, a worktree) and takes nothing from it: it runs in `/`, with
+# the folder the store is resolved from fixed first.
+export CLAUDE_PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$PWD}"
+cd / || exit 1
 echo "$(TZ="$TZ_DEFAULT" date +'%Y-%m-%d %I:%M %p %Z') start name=$NAME owner=$CLAUDE_PID interval=$INTERVAL session=${SESSION_ID:-none}"
 first=1
 while kill -0 "$CLAUDE_PID" 2>/dev/null; do

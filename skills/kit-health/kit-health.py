@@ -2000,7 +2000,8 @@ def sec_engine(r: Report, stamping: bool = False) -> None:
         rc1, doms, _ = sh([sys.executable, str(BIN / "kit_profile.py"), "domains"], env=env)
         rc2, tz, _ = sh([sys.executable, str(BIN / "kit_profile.py"), "tz"], env=env)
         rc3, kind, _ = sh([sys.executable, str(BIN / "kit_profile.py"), "get", "tracker.kind"], env=env)
-        rc4, _, _ = sh([sys.executable, "-c", "import verify, session_stats"], cwd=BIN, env=env)
+        rc4, _, _ = sh([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import verify, session_stats",
+                        str(BIN)], env=env)
         if rc1 == rc2 == rc3 == rc4 == 0:
             r.add(OK, "engine", f"`{label}` loads: tracker `{kind}`, tz `{tz}`, domains {doms.split() or '[]'}")
         else:

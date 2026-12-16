@@ -98,7 +98,7 @@ ended_minutes() {
   local v
   v=$(sed -n '2,/^---$/{s/^ended_at:[[:space:]]*//p;}' "$CTX/sessions/$1.md" 2>/dev/null | head -n 1 | tr -d '"'"'"' ')
   [ -n "$v" ] || return 0
-  python3 -c 'import sys, datetime as d
+  python3 -I -c 'import sys, datetime as d
 try:
     t = d.datetime.strptime(sys.argv[1], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=d.timezone.utc)
 except ValueError:
@@ -141,7 +141,7 @@ notify_owner() {
     *) who="The sweep run by $caller";;
   esac
   msg=$(printf 'ai-baton: %s %s %s.\n%s ends this process now (SIGTERM, exit code 143).\nNo work is lost. You can close this pane.\n' "$word" "$nms" "$when" "$who")
-  python3 -c 'import os, sys
+  python3 -I -c 'import os, sys
 fd = os.open(sys.argv[1], os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
 data = (sys.argv[2] + "\n").encode()
 sys.exit(0 if os.write(fd, data) == len(data) else 1)' "$dev" "$msg" 2>/dev/null

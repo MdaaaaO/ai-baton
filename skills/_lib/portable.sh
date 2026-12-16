@@ -117,7 +117,7 @@ detach() {
   if command -v setsid >/dev/null 2>&1; then
     setsid nohup "$@" >>"$_portable_log" 2>&1 </dev/null &
   else
-    nohup python3 -c 'import os, sys
+    nohup python3 -I -c 'import os, sys
 os.setsid()
 os.execvp(sys.argv[1], sys.argv[1:])' "$@" >>"$_portable_log" 2>&1 </dev/null &
   fi

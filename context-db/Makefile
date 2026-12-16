@@ -224,7 +224,7 @@ kit-verify-blank:
 # every Python file compiles; every shell script parses with bash; every `#!/bin/sh` script (they run under `sh`,
 # dash on most hosts) parses with dash too — ci.yml calls this target, so the selection lives in one place
 parse:
-	@cd $(ENGINE).. && git ls-files -z '*.py' | xargs -0 -r $(PY) -m py_compile && echo "py_compile: OK"
+	@cd $(ENGINE).. && git ls-files -z '*.py' | xargs -0 -r $(PY) -I -m py_compile && echo "py_compile: OK"
 	@cd $(ENGINE).. && git ls-files -z '*.sh' hooks/ ':!hooks/*.json' | xargs -0 -n1 bash -n && echo "bash -n: OK"
 	@cd $(ENGINE).. && rc=0; sh_files="$$(git ls-files '*.sh' hooks/ ':!hooks/*.json' | while read -r f; do head -1 "$$f" | grep -q '^#!/bin/sh' && echo "$$f"; done)"; \
 	  if command -v dash >/dev/null 2>&1; then p=dash; else p=sh; echo "parse: no dash here — sh -n instead (CI uses dash)"; fi; \
