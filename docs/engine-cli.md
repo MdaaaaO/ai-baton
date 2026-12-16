@@ -712,13 +712,13 @@ The session id defaults to $CLAUDE_CODE_SESSION_ID (set inside every Claude Code
 inherited by the detached heartbeat). Missing id or transcript => exit 3, empty output; callers
 treat that as "no stats", never as an error.
 
-Spend is a LIST-PRICE ESTIMATE priced per API request by the model that served it: Sonnet
-3/3.75/0.3/15/6, Haiku 1/1.25/0.1/5/2, everything else (Opus, Fable/Mythos) at the Opus-class default
-15/18.75/1.5/75/30 $/Mtok (in/cache_write_5m/cache_read/out/cache_write_1h) — a cache write against
-the 1-hour TTL (`cache_creation.ephemeral_1h_input_tokens`) is billed at its own, higher rate, not
-the 5-minute one. The table lives in the env config as `cost.prices` (with a `priced_at` date; absent = the
-built-in table above); override the default row with SESSION_STATS_PRICES="in,cw,cr,out[,cw_1h]", which wins over the
-config; the 1h rate defaults to 2x the input price when the list has only 4 numbers. Subagents are billed too: every Agent/fork child writes its
+Spend is a LIST-PRICE ESTIMATE priced per API request by the model that served it, from the built-in table
+(`MODEL_PRICES`: a dated row per model on the price page, two for Haiku 5.5, which costs more on a prompt over 100,000
+tokens). A cache write against the 1-hour TTL (`cache_creation.ephemeral_1h_input_tokens`) is billed at its own, higher
+rate, not the 5-minute one. A model without a row counts at the default row (Opus 5.5) and is named in the block and in
+`unpriced_models`. A workspace's own rows win: `cost.prices` in the env config (`models`, `default`, a `priced_at` date),
+and SESSION_STATS_PRICES="in,cw,cr,out[,cw_1h]" over that `default`; a default row set either way also prices Opus,
+Fable and Mythos. The 1h rate defaults to 2x the input price when a row has only 4 numbers. Subagents are billed too: every Agent/fork child writes its
 own transcript under <project>/<session-id>/subagents/*.jsonl, and those are summed into
 `subagents_cost` and `spend_total_usd_est` (main + subagents). Before 2026-09-22 the figure was
 main-session only; this session's review-runners alone cost ~3.4x the main prefix, so the total

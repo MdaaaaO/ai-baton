@@ -107,7 +107,7 @@ after a sync or kit change; `pr-review` never on the user's own PR; `requires`-g
 
 ## Cost & context hygiene
 
-Caching: a stable prefix re-reads each turn at ~0.1× input; editing `CLAUDE.md`, an import, skill
+Caching: a stable prefix costs 2.5–10% of input each turn; editing `CLAUDE.md`, an import, skill
 description or tool list invalidates it, re-billing open sessions next turn:
 **batch always-on edits into one PR**.
 

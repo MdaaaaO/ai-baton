@@ -5,7 +5,7 @@ Read on demand from `SKILL.md` when reading or explaining a report.
 | metric | definition | reads as |
 |---|---|---|
 | **in/out** | (input + cache-write + cache-read) ÷ output tokens, weekdays only | prefix dragged per output token — the **habit** number, lower is better |
-| **fixed $/Mout** | every token repriced at ONE list price (`cost.prices.default`, else `session_stats.DEFAULT_PRICES`, the top model's) ÷ Mout | habit in $, free of routing |
+| **fixed $/Mout** | every token repriced at ONE list price (`cost.prices.default`, else `session_stats.DEFAULT_PRICES`, Opus 5.5's) ÷ Mout | habit in $, free of routing |
 | **$/Mout** | billed (or estimated) $ ÷ million output tokens | habit × routing |
 | **cheap%** | Sonnet/Haiku share of weekday output tokens; `–` when any row has no model (`unknown`, CSV without a model column) | the **routing** signal — unknown is not 0 % cheap |
 | **haiku%** | Haiku alone, same weekday denominator and `–` rule as cheap% | a Sonnet→Haiku switch moves this, never cheap% |

@@ -1,6 +1,6 @@
 # What loads when — the three layers and their byte budgets
 
-Every later turn re-reads the prefix (`WORKSPACE.md` § Cost & context hygiene): cached at ~0.1× input, but an edit
+Every later turn re-reads the prefix (`WORKSPACE.md` § Cost & context hygiene): cached at 2.5–10% of input, but an edit
 to an always-on file re-bills it in full for every open session. The kit therefore sorts every file into one of three
 layers, and the always-on layer is the one lever the budgets guard. Numbers below were measured on 2026-09-27
 against the kit at that date; re-measure as § How to measure says (`kit_verify.py --loading-table --write` rewrites

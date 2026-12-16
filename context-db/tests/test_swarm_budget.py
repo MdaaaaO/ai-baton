@@ -27,7 +27,7 @@ KIT = HERE.parents[1]
 EPIC = "epic-1"
 ORCH = "orch-sid"
 AGENT = "a3f09c17d2b84e6a1"  # the shape of a real agent id, which is also its background task's id
-OUTPUT_USD_PER_TOKEN = 15 / 1_000_000  # the built-in sonnet row
+OUTPUT_USD_PER_TOKEN = 15 / 1_000_000  # the built-in Sonnet 4.6 row
 FAT = 200_000  # a prefix past the default split threshold
 
 
@@ -37,7 +37,7 @@ def turn(rid: str, usd: float = 0.0, ctx: int = 0, tools: tuple[str, ...] = ()) 
              "output_tokens": round(usd / OUTPUT_USD_PER_TOKEN)}
     content = [{"type": "tool_use", "id": t, "name": "Agent", "input": {}} for t in tools]
     return {"type": "assistant", "requestId": rid, "timestamp": "2026-01-02T10:00:00Z",
-            "message": {"id": rid, "model": "claude-sonnet-test", "usage": usage, "content": content}}
+            "message": {"id": rid, "model": "claude-sonnet-4-6", "usage": usage, "content": content}}
 
 
 def fat_turns(count: int, prefix: str = "r") -> list[dict]:

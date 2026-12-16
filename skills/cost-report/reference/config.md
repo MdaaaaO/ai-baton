@@ -12,7 +12,7 @@ Read on demand from `SKILL.md`. Shape of the whole key: `environment-template/co
 | `cost.columns` | the table's names for `date email model cost input output cache_read cache_write` | **required** in org mode (all eight) — proposed from `DESCRIBE TABLE` (`reference/traps.md` § Column mapping); the kit has no default schema |
 | `cost.extra_repos` | `owner/repo` outside `github.org` whose PRs count (e.g. the kit repo) | `[]` |
 | `cost.phases` | `[{name,start,end}]` — named windows for before/after cuts | none → rolling 7 vs prior 7 only |
-| `cost.prices` | `{priced_at, default, models}` — the private-mode / fixed-price $/Mtok table with its date (`SESSION_STATS_PRICES` still wins for the default row) | unset → the built-in table in `session_stats.py` |
+| `cost.prices` | `{priced_at, default, models}` — the workspace's own private-mode / fixed-price $/Mtok rows with their date: `models` by model-id substring, `default` for Opus, Fable, Mythos and any model without a row (`SESSION_STATS_PRICES` still wins for it) | unset → the built-in table in `session_stats.py`, a row per model; the Basis names a model without one |
 
 Private mode prices every transcript under `~/.claude/projects/` — `<project>/*.jsonl` plus each session's
 `subagents/*.jsonl` (`context-db/bin/transcripts.py`; assistant turns, deduped per request id) — at the

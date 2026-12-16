@@ -102,8 +102,8 @@ PRs referenced (gh pr create calls) · tickets referenced (created / comments / 
 jobs · Slack drafts`
 
 - Turns are **API requests** (deduped per `requestId`), not transcript lines — a multi-block reply is one turn.
-  Spend is a list-price floor at `SESSION_STATS_PRICES` (default Opus-4-class `15,18.75,1.5,75` $/Mtok
-  in/cache-write/cache-read/out) for the **TOTAL** — main session + every subagent transcript summed in, same
+  Spend is a list-price estimate per model (`session_stats.py`; a model without a price row counts at the default row,
+  named in the full block) for the **TOTAL** — main session + every subagent transcript summed in, same
   figure the ledger and cost-report use; `session-stats`'s full block breaks the two back out. PRs/tickets are
   *referenced in tool inputs* (touched), not "owned".
 - `make -C $BATON/context-db session-stats` prints the full block (window, prompts, token split, top tools,
