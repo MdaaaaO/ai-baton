@@ -194,7 +194,7 @@ class UnseenRowsAreShownFirst(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "jq and bash needed")
 class ReviewBotIsPerRepository(unittest.TestCase):
-    """#963: pr-scan reads the review bot of each repository of its rows through `kit_profile.py review-bot`, once per
+    """pr-scan reads the review bot of each repository of its rows through `kit_profile.py review-bot`, once per
     repository: the bot off in one repository and on in a second gives a bot verdict only on the second's row, the
     cache fingerprint follows each repository's login, and a resolver that fails is a FAIL line, never no-bot mode."""
     QUIET, LOUD, ODD = "acme/quiet", "acme/loud", "acme/odd"

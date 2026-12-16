@@ -16,7 +16,7 @@ before writing a loop; copy the recipes in `reference/recipes.md` rather than im
 ## Auth & environment
 
 - **`<org>` below is this environment's GitHub org** (`python3 $BATON/context-db/bin/kit_profile.py get github.org`);
-  the bot logins to exclude are `github.bots`, the review bot is `github.review_bot`. Never hardcode either.
+  the bot logins to exclude are `github.bots`, the review bots are `github.review_bot` and every login of `github.review_bots`. Never hardcode either.
 
 - **Token: `github.sandbox_token_prefix`** (`kit_profile.py get github.sandbox_token_prefix`). Where a
   sandbox proxy injects the real token at the network layer, it holds a placeholder `NAME=value` —
@@ -75,7 +75,7 @@ the script.
 
 - **Count ≠ impact.** Always pair a PR count with size (additions/deletions/files) and a
   window that is equal for everyone (the user's own start date is the fair floor — never a different one per person).
-- **Exclude bots** (the env config's `github.bots` list + `github.review_bot`) from author counts, and say so.
+- **Exclude bots** (the env config's `github.bots` list + `github.review_bot` and every `github.review_bots` login) from author counts, and say so.
 - **Agent-drafted reviews exist**: reviews whose body carries `<!-- pr-review:v1 head=… base=… by=<login> -->`
   (the marker `pr-review`'s `submit-review.sh` writes) were drafted by the agent and posted under the
   reviewer's login. Count them, but label them.

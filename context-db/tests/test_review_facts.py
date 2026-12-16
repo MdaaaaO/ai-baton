@@ -63,7 +63,7 @@ class ReviewFactsCLI(unittest.TestCase):
         self.assertEqual(json.loads(self.facts().stdout)["bots"], ["dependabot[bot]", "reviewer-bot"])
 
     def test_the_review_bot_is_the_bundles_repos_not_the_machines(self):
-        # #963: bot off for one repo, on for a second; the machine-wide default is a third login
+        # bot off for one repo, on for a second; the machine-wide default is a third login
         self.env["WORKSPACE_GITHUB_LOGIN"] = LOGIN
         self.config_set("github.review_bot", "machine-bot")
         self.config_set("github.review_bots", '{"acme/quiet": "", "acme/loud": "loud-bot"}')
@@ -92,7 +92,7 @@ class ReviewFactsCLI(unittest.TestCase):
         self.assertEqual(self.run_("kit_profile.py", "review-bot", "acme/x").returncode, 2)
 
     def test_every_per_repo_login_is_in_the_bot_list_with_or_without_a_repo(self):
-        # #963: a bot's review is never a human's; a login only in github.review_bots is a bot everywhere
+        # a bot's review is never a human's; a login only in github.review_bots is a bot everywhere
         self.env["WORKSPACE_GITHUB_LOGIN"] = LOGIN
         self.config_set("github.bots", '["dependabot[bot]"]')
         self.config_set("github.review_bots", '{"acme/quiet": "", "acme/loud": "loud-bot", "acme/two": "two-bot"}')

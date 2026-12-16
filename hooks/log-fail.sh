@@ -1,6 +1,6 @@
 #!/bin/sh
 # hooks/log-fail.sh [--rc] [--keep-stderr] <command> [args...] - runs one Claude Code hook command from
-# hooks/hooks.json and keeps a trace of its failure. Not a git hook: git runs only the hook names it knows
+# hooks/hooks.json or the root settings.json and keeps a trace of its failure. Not a git hook: git runs only the hook names it knows
 # (pre-push, commit-msg) from this directory.
 #
 # stdin and stdout pass straight through (the hook payload in, the hook's JSON decision out). stderr is held: a run
