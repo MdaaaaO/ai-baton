@@ -13,7 +13,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PROJECT_DIR:-.}/.claude/sync.sh\" >/dev/null 2>&1 || true",
+            "command": "sh \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/log-fail.sh\" sh \"${CLAUDE_PROJECT_DIR:-.}/.claude/sync.sh\" >/dev/null 2>&1 || true",
             "async": true,
             "timeout": 120
           }
@@ -26,12 +26,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PROJECT_DIR:-.}/.claude/context-db/bin/ctx_sync.py\" run --no-push --quiet --timeout 10 --lock-wait 2 2>/dev/null || true",
+            "command": "sh \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/log-fail.sh\" python3 \"${CLAUDE_PROJECT_DIR:-.}/.claude/context-db/bin/ctx_sync.py\" run --no-push --quiet --timeout 10 --lock-wait 2 2>/dev/null || true",
             "timeout": 30
           },
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PROJECT_DIR:-.}/.claude/context-db/bin/ctx_adapter.py\" hook brief-registry 2>/dev/null || true",
+            "command": "sh \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/log-fail.sh\" python3 \"${CLAUDE_PROJECT_DIR:-.}/.claude/context-db/bin/ctx_adapter.py\" hook brief-registry 2>/dev/null || true",
             "timeout": 10
           }
         ]
@@ -41,7 +41,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PROJECT_DIR:-.}/.claude/context-db/bin/ctx_adapter.py\" hook brief-session 2>/dev/null || true",
+            "command": "sh \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/log-fail.sh\" python3 \"${CLAUDE_PROJECT_DIR:-.}/.claude/context-db/bin/ctx_adapter.py\" hook brief-session 2>/dev/null || true",
             "timeout": 10
           }
         ]
@@ -52,7 +52,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PROJECT_DIR:-.}/.claude/context-db/bin/carousel_check.py\" hook 2>/dev/null || true",
+            "command": "sh \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/log-fail.sh\" python3 \"${CLAUDE_PROJECT_DIR:-.}/.claude/context-db/bin/carousel_check.py\" hook 2>/dev/null || true",
             "timeout": 10
           }
         ]
@@ -64,7 +64,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PROJECT_DIR:-.}/.claude/context-db/bin/ctx_adapter.py\" hook pre-tool-use 2>/dev/null || true",
+            "command": "sh \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/log-fail.sh\" python3 \"${CLAUDE_PROJECT_DIR:-.}/.claude/context-db/bin/ctx_adapter.py\" hook pre-tool-use 2>/dev/null || true",
             "timeout": 10
           }
         ]
@@ -76,12 +76,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PROJECT_DIR:-.}/.claude/context-db/bin/ctx_adapter.py\" hook post-tool-use 2>/dev/null || true",
+            "command": "sh \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/log-fail.sh\" python3 \"${CLAUDE_PROJECT_DIR:-.}/.claude/context-db/bin/ctx_adapter.py\" hook post-tool-use 2>/dev/null || true",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PROJECT_DIR:-.}/.claude/context-db/bin/ctx_adapter.py\" hook post-tool-use-async 2>/dev/null || true",
+            "command": "sh \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/log-fail.sh\" python3 \"${CLAUDE_PROJECT_DIR:-.}/.claude/context-db/bin/ctx_adapter.py\" hook post-tool-use-async 2>/dev/null || true",
             "timeout": 120,
             "async": true
           }
@@ -92,12 +92,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PROJECT_DIR:-.}/.claude/context-db/bin/ctx_adapter.py\" hook post-tool-use 2>/dev/null || true",
+            "command": "sh \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/log-fail.sh\" python3 \"${CLAUDE_PROJECT_DIR:-.}/.claude/context-db/bin/ctx_adapter.py\" hook post-tool-use 2>/dev/null || true",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PROJECT_DIR:-.}/.claude/context-db/bin/ctx_adapter.py\" hook post-tool-use-async 2>/dev/null || true",
+            "command": "sh \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/log-fail.sh\" python3 \"${CLAUDE_PROJECT_DIR:-.}/.claude/context-db/bin/ctx_adapter.py\" hook post-tool-use-async 2>/dev/null || true",
             "timeout": 120,
             "async": true
           }
