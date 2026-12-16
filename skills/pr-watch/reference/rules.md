@@ -17,7 +17,7 @@
   body: once the gates hold, merge it by hand with the footer lines only, never the whole body —
   `gh pr merge <n> --repo <o>/<r> --squash --subject '<title> (#<n>)' --body-file <footers>` — or the footer, and with
   it the release's bump level and notes, never reaches the default branch.
-- Re-request the bot with `DELETE` + `POST pulls/N/requested_reviewers` (the env config's `github.review_bot`). A run that finishes in ~20 s without posting = re-request again; `gh pr ready --undo && gh pr ready` is the fallback.
+- Re-request the bot with `DELETE` + `POST pulls/N/requested_reviewers` (the login `python3 $BATON/context-db/bin/kit_profile.py review-bot <o>/<r>` prints; it prints an empty line where the bot is off — then there is nothing to re-request). A run that finishes in ~20 s without posting = re-request again; `gh pr ready --undo && gh pr ready` is the fallback.
 - Before an automated merge, test the bot verdict **on its own** — `bot-verdict.sh` prints a plain `green`/`yellow`/`red`/`none`, so `case "$v" in green) …` never risks matching a combined string against the human `reviewDecision` `APPROVED`, the bug the old ad hoc regex had to guard against.
 - Do not watch PRs another session owns — one watcher per PR *across sessions*. Within your own session
   that is still one **process** for several PRs (the multi-PR form), not one Monitor each.
@@ -38,12 +38,16 @@ Source of truth for the scripts: this directory — whichever session improves t
 ## pr-merge.sh phases
 
 1. Wait for the review bot's **Assessment on the current head**, read from the review *object* (a green "PR
-   Review" check is not a review).
+   Review" check is not a review). After 10 one-minute polls, a head with no verdict and no pending bot request gets one DELETE + POST
+   re-request (the line `phase 1: no bot request on <head> — re-requested`); a refused request prints one line (no ERROR)
+   and the wait goes on, since some bots review by a workflow and cannot be requested.
 2. If BEHIND, `update-branch`, then force a full bot review on the merge head with a DELETE + POST re-request of
    the bot as a requested reviewer — a plain `POST` alone is a no-op on a merge-commit head, and the draft-toggle
    fallback (`gh pr ready --undo && gh pr ready`) is visible to every other reviewer and cancels a
    `ready_for_review`-triggered run, so the script uses neither — then wait again.
-3. Squash-merge when `CLEAN` + `reviewDecision APPROVED` + zero unresolved threads, **confirmed by re-reading the
+3. Squash-merge when `CLEAN` + `reviewDecision APPROVED` + zero unresolved threads (an `UNSTABLE` PR counts as `CLEAN`
+   once `gh pr checks --required` shows every required check green; non-required items still pending or red are named in
+   the output; a failed required check is exit 1, and pending, unreadable or no required checks wait for `CLEAN`), **confirmed by re-reading the
    PR's `merged_at`** — a `gh pr merge` call that reports success but leaves `merged_at` unset is not read as
    merged.
 
@@ -53,7 +57,7 @@ stops with exit 1 on a BEHIND PR instead of running phase 2, and merges with `--
 Without it (two arguments) nothing changes: a BEHIND PR is updated and the merge carries no head match.
 
 Exit 0 = confirmed merged; exit 1 = a gate failed, the merge call failed, or `merged_at` came back unset (one-line
-reason: head moved, open threads, not green, approval missing — read it and rerun after acting); exit 3 = gave up
+reason: head moved, open threads, not green, a required check failed on an UNSTABLE PR, approval missing — read it and rerun after acting); exit 3 = gave up
 (CLEAN + APPROVED never held within the deadline). The script squashes with the repository's default message; a
 body ending in a `BREAKING CHANGE:` footer needs the hand merge in the squash-footers rule above.
 

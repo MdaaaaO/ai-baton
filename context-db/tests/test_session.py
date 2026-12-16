@@ -1202,6 +1202,48 @@ class SuccessorSeesPredecessorOpenPRs(unittest.TestCase):
         r = run("session.py", "register", "--name", "kit-02", "--no-stats", root=self.root)
         self.assertNotIn("predecessor", r.stdout)  # a plain registration prints nothing extra
 
+    def _asks(self, name: str) -> Path:
+        f = self.root / "sessions" / name / "asks.tsv"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("id\taction\tlink\tsince\tstate\trecheck\tclosed\treason\n"
+                     f"{name}:1\taccept build 12\thttps://ci.example/b/12\t2026-12-01T10:00:00Z\tnow\tcheck status\t\t\n"
+                     f"{name}:2\tsend the draft\thttps://chat.example/d/7\t2026-12-02T10:00:00Z\toptional\tuser\t"
+                     "2026-12-03T10:00:00Z\tmoot: answered in the thread\n", encoding="utf-8")
+        return f
+
+    def test_a_successor_gets_the_open_user_actions_and_no_item_drops(self):
+        # DW-4: the open item is copied with its id, the closed one stays in the predecessor's file only
+        before = self._asks("kit-01").read_text(encoding="utf-8")
+        r = run("session.py", "register", "--name", "kit-01-2", "--no-stats", "--successor-of", "kit-01", root=self.root)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("predecessor kit-01 open user actions (asks.tsv): 1 copied to sessions/kit-01-2/asks.tsv, ids kept", r.stdout)
+        self.assertIn("| accept build 12 | https://ci.example/b/12 | 2026-12-01 10:00 UTC (", r.stdout)
+        mine = (self.root / "sessions" / "kit-01-2" / "asks.tsv").read_text(encoding="utf-8").splitlines()
+        self.assertEqual([ln.split("\t")[0] for ln in mine], ["id", "kit-01:1"])
+        self.assertEqual(mine[1].split("\t")[3:6], ["2026-12-01T10:00:00Z", "now", "check status"])  # since and recheck kept
+        # the predecessor's file is not rewritten, wherever the sweep moved it: both rows, the closed one with its reason
+        kept = [f for f in (self.root / "sessions").rglob("asks.tsv") if "kit-01-2" not in f.parts]
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0].read_text(encoding="utf-8"), before)
+        # a second register copies nothing twice
+        r = run("session.py", "register", "--name", "kit-01-2", "--no-stats", "--successor-of", "kit-01", root=self.root)
+        self.assertIn("0 copied", r.stdout)
+        self.assertEqual(len((self.root / "sessions" / "kit-01-2" / "asks.tsv").read_text(encoding="utf-8").splitlines()), 2)
+
+    def test_a_live_predecessor_keeps_its_user_actions(self):
+        from datetime import datetime, timezone
+        self._active("kit-09", datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self._asks("kit-09")
+        r = run("session.py", "register", "--name", "kit-09-2", "--no-stats", "--successor-of", "kit-09", root=self.root)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("predecessor kit-09 open user actions (asks.tsv): not copied: kit-09 is not ended", r.stdout)
+        self.assertIn("https://ci.example/b/12", r.stdout)
+        self.assertFalse((self.root / "sessions" / "kit-09-2" / "asks.tsv").exists())
+
+    def test_a_predecessor_without_asks_tsv_has_no_user_action(self):
+        r = run("session.py", "register", "--name", "kit-01-2", "--no-stats", "--successor-of", "kit-01", root=self.root)
+        self.assertIn("predecessor kit-01 open user actions (asks.tsv):\nnone\n", r.stdout)
+
     def _active(self, name: str, heartbeat: str) -> None:
         (self.root / "sessions" / f"{name}.md").write_text(
             f"---\nsession: {name}\nstatus: active\nheartbeat: {heartbeat}\n---\n\n## Open PRs\n\nnone\n", encoding="utf-8")
