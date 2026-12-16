@@ -8,13 +8,13 @@
   `Decisions` block (`docs/carousel.md`).
 - No AI attribution anywhere; every PR body and PR comment on your own PRs ends with
   `kit_profile.py footer` only.
-- Asks/status pings: 1–3 plain sentences: link + one clause + who must act, no bold
+- Asks/status pings: 1–3 plain sentences — link + one clause + who must act, no bold
   templates; link existing detail, never restate it. Headers/bullets/tables only for messages
   bundling several items.
 - Refer to work by its tracker key (`ABC-123`, `#123`), never a bare nickname; every tracker key and
   PR reference is a **clickable link on every surface** (`[KEY](url)`); only PR titles stay bare.
 - A key or PR number shown to the user carries a 3–8-word TLDR of what it delivers, not its state:
-  own table column; in prose, at first mention. External asks keep link + one clause.
+  its own column in a table; in prose, at first mention.
 - Right-size to the reader: experts get the TLDR; detail on request.
 - Don't pester: one ask in the right channel, no nudge DMs, batch per person; remove the
   dependency, don't chase it.
@@ -51,8 +51,8 @@ The workspace root holds the repos, `CLAUDE.md`, a `Makefile` and infra dirs `.c
 
 Each `*.md` under `.context/` is a row; its frontmatter is the columns; don't load it by default:
 
-1. **Find first:** read `.context/INDEX.md` (the generated catalog) and open only the leaf docs
-   needed. Narrow with `make -C $BATON/context-db find DOMAIN=<domain>` or `find TAG=<tag>`.
+1. **Find first:** read `.context/INDEX.md` (the generated catalog) and open only the leaf docs the
+   task needs. Narrow with `make -C $BATON/context-db find DOMAIN=<domain>` or `find TAG=<tag>`.
 2. **Persist:** new doc `make -C $BATON/context-db new TYPE=<type> DOMAIN=<domain> SLUG=<slug>
    TITLE="…"` (types: `.context/README.md`). **Writes to `.context/` docs go through ctx tools**:
    `ctx_str_replace`, `ctx_insert`, `ctx_log`, `ctx_fm`, `ctx_create` (Bash: `$BATON/context-db/bin/ctx_adapter.py
@@ -69,7 +69,7 @@ own update). One per initiative, `TYPE=epic`, fixed sections *Tracker & links ·
 was built (PRs per repo) · Key decisions & gotchas · Infra/secrets locations · Remaining work · Session
 log* (dated one-liners, oldest first). Keep it lean: history to `.context/archive/<slug>-log.md`
 (`verify` warns past 30 KB). It is the **handoff document**: a cold session picks it up alone;
-update it each step.
+update it at every step.
 
 ## Environment facts — never hardcode, never guess
 
@@ -122,7 +122,7 @@ description or tool list invalidates it, re-billing open sessions next turn:
   shell, no `/loop`.
 - **Flush at every step.** When a ticket/PR/epic step lands: context doc (Session log + section), tick
   `.context/reference/priorities.md` if present; the `MEMORY.md` index if a note changed.
-- **One scope per session.** Feedback+ticketing, a build/review round, or a release; flush and end
+- **One scope per session.** Feedback+ticketing, a build/review round, or a release — flush and end
   at its boundary (a next-session prompt, no carried prefix). Wake others only when needed;
   coordinate via registry and context doc.
 
