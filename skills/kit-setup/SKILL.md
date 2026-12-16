@@ -11,7 +11,7 @@ user-invocable: true
 # kit-setup — the workspace is scaffolded and the user knows the next step
 
 The plugin's install path moves on every update, so a shell cannot name `setup.sh` without looking it up. A session
-can: the SessionStart hook exports the kit root as `$BATON` (and `.claude` on a clone), so this skill runs the
+can: the SessionStart hook exports the kit root as `$BATON` (also on a clone), so this skill runs the
 setup script in place. `setup.sh` never overwrites a file and is safe to re-run.
 
 ## 1. Check
@@ -19,7 +19,7 @@ setup script in place. `setup.sh` never overwrites a file and is safe to re-run.
 - The session was started in the workspace root, the directory that holds the repos (for example `~/Projects`),
   not in the home directory or inside one repo: `echo "${CLAUDE_PROJECT_DIR:-$PWD}"`. If it looks wrong, stop and
   tell the user to start Claude Code there.
-- `$BATON` is set (`test -n "$BATON" && test -f "$BATON/setup.sh"`). If not, the plugin hook has not run in this
+- `$BATON` is set (`test -n "$BATON" && test -f "$BATON/setup.sh"`). If not, the kit's hook has not run in this
   session: tell the user to restart Claude Code in the workspace root and stop.
 
 ## 2. Run

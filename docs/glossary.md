@@ -8,8 +8,9 @@ One or two sentences each, alphabetical. Where a term is enforced by code, the f
 - **Assignment** — in swarm mode, the file that hands one ticket to one worker: the ticket, worktree, branch, `DW-n`
   checks, budget and the evidence that counts. The worker reads it first; a message never replaces it (planned, #685).
 - **BATON** — the environment variable naming the kit root, so a skill body's engine calls (`$BATON/context-db/bin/<tool>`)
-  work unchanged whether the kit is a `.claude/` clone or a plugin install: a clone's `settings.json` sets it to
-  `.claude`, a plugin's SessionStart hook exports it from `CLAUDE_PLUGIN_ROOT` (`kit_profile.py session-env`).
+  work unchanged whether the kit is a `.claude/` clone or a plugin install: on both the SessionStart hook exports it
+  (`kit_profile.py session-env`), the clone's own `.claude/` or `CLAUDE_PLUGIN_ROOT`. Always an absolute path, so a kit
+  command runs this kit from whatever folder the session has moved to.
 - **Capability flag** — a boolean `systems.<name>` in the env store's `config.json` (`kb.SYSTEMS`: `jira`, `slack`,
   `notion`, `datalake`, `airflow`, `dbt`, `aws_sso`, `incident_io`, `lattice`, `signed_commits`) saying whether this
   machine has that system. A unit's `metadata.requires` names the flags it needs; a false flag means *not

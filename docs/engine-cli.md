@@ -210,7 +210,7 @@ Usage from shell:       python3 kit_profile.py                # environment name
                         python3 kit_profile.py zone           # the zone timestamps render in (UTC when WORKSPACE_TZ is unknown)
                         python3 kit_profile.py identity-env   # `export WORKSPACE_*=…` for identity set via plugin userConfig
                         python3 kit_profile.py identity-source <WORKSPACE_* var>  # option | env | `` (unset) — where the value comes from, never the value
-                        python3 kit_profile.py session-env    # identity-env + CLAUDE_PROJECT_DIR — the plugin's SessionStart hook (#3)
+                        python3 kit_profile.py session-env    # identity-env + CLAUDE_PROJECT_DIR + BATON, the kit root — the SessionStart hook (#3)
                         python3 kit_profile.py session-env --update <file>  # replace <file>'s begin/end block in place, atomically; other lines
                                                                #   untouched; also prints the "resolved profile" block to stdout — tracker
                                                                #   kind/key_regex/url_template, github.review_bot, the true systems.* flags, the

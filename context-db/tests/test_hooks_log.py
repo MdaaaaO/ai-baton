@@ -122,16 +122,20 @@ class CloneInstall(Fixture):
         (kit / "sync.sh").write_text("echo progress\necho 'sync broke' >&2\nexit 5\n", encoding="utf-8")
 
     def run_clone(self, cmd: str, stdin: str = "") -> subprocess.CompletedProcess:
-        return self.run_sh(cmd, stdin, CLAUDE_PROJECT_DIR=str(self.proj))
+        return self.run_sh(cmd, stdin, CLAUDE_PROJECT_DIR=str(self.proj), CLAUDE_ENV_FILE=str(self.tmp / "env"))
 
     def test_each_command_that_fails_leaves_one_line_and_the_hook_exits_0(self):
         cmds = commands(CLONE_HOOKS)
-        self.assertEqual(len(cmds), 10)
+        self.assertEqual(len(cmds), 11)
         for name, cmd in cmds:
             with self.subTest(name):
                 before = len(self.lines())
                 r = self.run_clone(cmd, self.payload())
-                self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+                if "session-env" in cmd:  # nothing else sets $BATON on a clone, so the session is told as well
+                    self.assertRegex(r.stdout, r"^ai-baton: \$BATON is not set, [^\n]*\n$")
+                else:
+                    self.assertEqual(r.stdout, "")
                 new = self.lines()[before:]
                 self.assertEqual(len(new), 1, new)
                 # the wrapper cuts the name to 80 characters: a long temp path (macOS) can cut `sync.sh` itself

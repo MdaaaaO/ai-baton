@@ -16,6 +16,7 @@ OFFLINE_WARN_DAYS=3      # an offline laptop is normal; warn once no fetch has r
 PENDING_STALE_SECS=300   # a sync's fetch is bounded at 60 s (sync.sh); `pending` older than this = the run was killed
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
+SYNC="make -C '$(dirname "$HERE")' claude_sync"  # with its folder: whoever reads the hint may stand anywhere
 warn() { printf 'WARN kit sync: %s\n' "$*" >&2; }
 is_epoch() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; }
 
@@ -26,15 +27,15 @@ if [ -f "$HERE/.sync-status" ]; then
   now=$(date -u +%s)
   first=${detail%% *}
   case "$state" in
-    error) warn "last sync at $ts failed — $detail; run \`make claude_sync\` and read its tail" ;;
+    error) warn "last sync at $ts failed — $detail; run \`$SYNC\` and read its tail" ;;
     pending)
       if is_epoch "$first" && [ $((now - first)) -ge "$PENDING_STALE_SECS" ]; then
-        warn "the sync started at $ts never finished (killed mid-fetch, e.g. the terminal closed) — nothing is known about origin since; run \`make claude_sync\`"
+        warn "the sync started at $ts never finished (killed mid-fetch, e.g. the terminal closed) — nothing is known about origin since; run \`$SYNC\`"
       fi ;;
     offline)
       if is_epoch "$first" && [ $((now - first)) -ge $((OFFLINE_WARN_DAYS * 86400)) ]; then
         since=${detail#* since }
-        warn "origin unreachable for $(((now - first) / 86400)) day(s), since ${since%% *} — offline, or a DNS/proxy problem? run \`make claude_sync\` once online and read its tail"
+        warn "origin unreachable for $(((now - first) / 86400)) day(s), since ${since%% *} — offline, or a DNS/proxy problem? run \`$SYNC\` once online and read its tail"
       fi ;;
   esac
 fi
@@ -59,9 +60,9 @@ check_kit() {
     return 0
   fi
   if ! git remote get-url origin >/dev/null 2>&1; then
-    warn "$label: no \`origin\` remote — nothing to compare with; \`git remote add origin <kit repo>\` and \`make claude_sync\`"
+    warn "$label: no \`origin\` remote — nothing to compare with; \`git remote add origin <kit repo>\` and \`$SYNC\`"
   elif ! git rev-parse --verify -q origin/main >/dev/null; then
-    warn "$label: no origin/main ref (never fetched?) — \`make claude_sync\` fetches it"
+    warn "$label: no origin/main ref (never fetched?) — \`$SYNC\` fetches it"
   elif ! ahead=$(git rev-list --count origin/main..HEAD 2>&1); then
     warn "$label: could not compare HEAD with origin/main (git: $ahead) — sync state unknown"
   elif ! behind=$(git rev-list --count HEAD..origin/main 2>&1); then
@@ -81,18 +82,18 @@ check_kit() {
         rejtag=""
         [ -f "$dir/.sync-rejected" ] && rejtag="$(cut -d' ' -f1 "$dir/.sync-rejected" 2>/dev/null)"
         if [ "$rejtag" != "$tag" ]; then
-          warn "$label: release $tag is waiting (what it changes: .sync-preview) — \`make claude_sync\` applies it"
+          warn "$label: release $tag is waiting (what it changes: .sync-preview) — \`$SYNC\` applies it"
         elif [ "$state" != error ]; then
-          warn "$label: release $tag failed verification and is not applied (reason: .sync-rejected) — \`make claude_sync\` verifies it again"
+          warn "$label: release $tag failed verification and is not applied (reason: .sync-rejected) — \`$SYNC\` verifies it again"
         fi
       fi
     elif [ "$behind" -gt 0 ]; then
-      warn "$label: origin/main is $behind commit(s) ahead (a PR merged) — \`make claude_sync\` fast-forwards"
+      warn "$label: origin/main is $behind commit(s) ahead (a PR merged) — \`$SYNC\` fast-forwards"
     fi
   fi
   branch="$(git symbolic-ref -q --short HEAD 2>/dev/null || echo DETACHED)"
   [ "$branch" != main ] && warn "$label: checked out on '$branch' — .claude/ must stay on main; branch work lives in a worktree under .worktrees/"
-  [ "$(git config --get core.hooksPath 2>/dev/null)" = "$dir/hooks" ] || warn "$label: pre-push guard not installed — \`make claude_sync\` installs it (core.hooksPath)"
+  [ "$(git config --get core.hooksPath 2>/dev/null)" = "$dir/hooks" ] || warn "$label: pre-push guard not installed — \`$SYNC\` installs it (core.hooksPath)"
   if ! git diff --quiet || ! git diff --cached --quiet || [ -n "$(git ls-files --others --exclude-standard)" ]; then
     warn "$label: uncommitted changes in .claude/ — main is PR-only, nothing commits them: move them to a branch worktree and open a PR"
   fi

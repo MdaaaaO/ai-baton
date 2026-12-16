@@ -221,14 +221,26 @@ class WorkspaceRules(unittest.TestCase):
 
 
 class KitPathResolver(unittest.TestCase):
-    """Finding 1 of #3: unit bodies reach the kit as `$BATON/…` — `.claude` on a clone (settings.json), the plugin root
-    on a plugin install (the SessionStart hook)."""
+    """Finding 1 of #3: unit bodies reach the kit as `$BATON/…` — the SessionStart hook exports it on both install paths:
+    the clone's own `.claude/`, or the plugin root. The hook itself, run from another folder: test_hooks_session_start."""
 
-    def test_both_paths_set_baton(self):
-        self.assertEqual(json.loads((KIT / "settings.json").read_text(encoding="utf-8"))["env"]["BATON"], ".claude")
-        env = kit_profile.session_env({"CLAUDE_PLUGIN_ROOT": "/cache/kit/1.0.0", "CLAUDE_PROJECT_DIR": "/ws"})
-        self.assertEqual((env["BATON"], env["CLAUDE_PROJECT_DIR"]), ("/cache/kit/1.0.0", "/ws"))
-        self.assertNotIn("BATON", kit_profile.session_env({}))
+    def test_both_paths_set_baton_to_an_absolute_path(self):
+        with mock.patch.object(kit_profile, "install_mode", return_value="clone"), \
+                mock.patch.object(kit_profile, "KIT_AS_CALLED", Path("/ws/.claude")):
+            self.assertEqual(kit_profile.session_env({"CLAUDE_PROJECT_DIR": "/ws"}),
+                             {"CLAUDE_PROJECT_DIR": "/ws", "BATON": "/ws/.claude"})
+            env = kit_profile.session_env({"CLAUDE_PLUGIN_ROOT": "/cache/kit/1.0.0", "CLAUDE_PROJECT_DIR": "/ws"})
+            self.assertEqual((env["BATON"], env["CLAUDE_PROJECT_DIR"]), ("/cache/kit/1.0.0", "/ws"))
+        with mock.patch.object(kit_profile, "install_mode", return_value="dev-checkout"):
+            self.assertNotIn("BATON", kit_profile.session_env({}))
+
+    def test_the_clone_settings_name_no_kit_root_of_their_own(self):
+        settings = json.loads((KIT / "settings.json").read_text(encoding="utf-8"))
+        self.assertNotIn("BATON", settings["env"])  # a relative one would follow the session into any folder
+        for groups in settings["hooks"].values():
+            for cmd in (h["command"] for g in groups for h in g["hooks"]):
+                self.assertIn("$CLAUDE_PROJECT_DIR/.claude", cmd)
+                self.assertNotIn("CLAUDE_PROJECT_DIR:", cmd)  # no fallback to the folder the hook runs in
 
     def test_hardcoded_kit_paths_are_findings_workspace_paths_are_not(self):
         import kit_verify

@@ -1150,8 +1150,7 @@ def check_body(p: Path, rel, body: str, errors: list[str], is_agent: bool = Fals
     for n, line in enumerate(body.split("\n"), 1):
         for m in HARDCODED_KIT_PATH.finditer(line):
             errors.append(f"{rel}: body line {n} cites `{m.group(0)}` — the kit is not at `.claude/` on a plugin install; "
-                          "write `$BATON/…` (the kit root on both paths: settings.json on a clone, the SessionStart hook "
-                          "on the plugin path, #3)")
+                          "write `$BATON/…` (the kit root on both paths, exported by the SessionStart hook, #3)")
     for m in CROSS_SKILL.finditer(body):
         if m.group(1) != unit_dir.name:
             errors.append(f"{rel}: cites `{m.group(0)}` — cross-reference a skill by name (`{m.group(1)}`, `/{m.group(1)}`), never by "

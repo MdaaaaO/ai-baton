@@ -53,10 +53,10 @@ check of every commit before the push (`reference/enqueue-flags.md` § The flags
 ## 6. A parked job
 
 A failed job is parked as `<job>.failed` and routed back to its `--by` session; the other jobs still run. Read it
-(`make sign_show` / `make sign_log`, or the file), fix the worktree — resolve the rebase, or `rebase --abort` and
-re-plan — delete the `.failed` file and enqueue again. When only the push failed (worktree clean, HEAD ahead of the
-remote), enqueue the same job again: the commit step is skipped. When the job itself was fine (network, a remote
-fixed meanwhile), ask the user for `make sign_retry JOB=n`.
+(`python3 $BATON/skills/sign-queue/signq.py show <job>` / `log <job>`, or the file), fix the worktree — resolve the
+rebase, or `rebase --abort` and re-plan — delete the `.failed` file and enqueue again. When only the push failed
+(worktree clean, HEAD ahead of the remote), enqueue the same job again: the commit step is skipped. When the job
+itself was fine (network, a remote fixed meanwhile), ask the user for `make sign_retry JOB=n`.
 
 ## Incidents
 

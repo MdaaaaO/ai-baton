@@ -10,8 +10,8 @@ The kit's `main` only ever fast-forwards to `origin/main`; every change arrives 
 ## Commands
 
 ```
-make claude_sync          # from the workspace root, if your Makefile has the target
-sh .claude/sync.sh        # equivalent
+make claude_sync                  # in the workspace root, if your Makefile has the target
+sh "$BATON/sync.sh" --accept      # the same from a session, whatever folder it has moved to
 ```
 
 ## The change flow
@@ -35,8 +35,8 @@ make claude_sync          # a plugin install: claude plugin update, once the cha
 
 ## What `sync.sh` does
 
-`sync.sh` first installs the hooks (`git config core.hooksPath .claude/hooks`; `hooks/commit-msg` checks
-every kit commit's subject against `docs/commit-style.md`; `hooks/pre-push`
+`sync.sh` first installs the hooks (`core.hooksPath` = the absolute path of `.claude/hooks`, so every worktree runs
+the clone's own; `hooks/commit-msg` checks every kit commit's subject against `docs/commit-style.md`; `hooks/pre-push`
 refuses every push that would update `refs/heads/main`, including `push origin HEAD:main`, forced
 pushes and deletes). That guard is local, so it has real bypasses: `KIT_ALLOW_MAIN_PUSH=1` is the
 deliberate one-off override, `git push --no-verify` skips it outright, a fresh clone has no guard until
@@ -80,7 +80,7 @@ off `main`. Before the first release tag exists it tracks `main` directly, same 
 A newer release tag is never applied by a bare run. Instead `sync.sh` writes the ignored
 `.sync-preview` (the commits between `HEAD` and the tag, the changed `skills/`, `agents/` and `hooks/`,
 and the other files a clone runs unattended — git hooks, `settings.json`, `setup.sh`, `sync.sh` itself,
-`context-db/bin/`) and leaves `.sync-status` at `held <tag>`. Only `sh .claude/sync.sh --accept` (what
+`context-db/bin/`) and leaves `.sync-status` at `held <tag>`. Only `sh $BATON/sync.sh --accept` (what
 `make claude_sync` passes) fast-forwards to the held tag; the `SessionEnd` hook never passes `--accept`,
 so an unattended run can only hold, never apply.
 
@@ -118,7 +118,7 @@ nothing had happened: when the tag `sync.sh` would otherwise hold is the one nam
 reports `error` again instead, with the same reason. When a later run replaced that status line (an
 `offline` or `pending` run), `sync-check.sh` names the rejected tag itself instead of calling it waiting.
 A later release tag than the rejected one is held as usual (and the stale `.sync-rejected` is cleared).
-The file is removed once a release applies, verified or unverified. Re-running `sh .claude/sync.sh --accept` on the rejected tag verifies it again from scratch —
+The file is removed once a release applies, verified or unverified. Re-running `sh $BATON/sync.sh --accept` on the rejected tag verifies it again from scratch —
 once the release is fixed (a new manifest, a corrected tag), the check can pass and the release goes
 through.
 
@@ -128,7 +128,7 @@ to without the manifest check being able to run. Unlike `.sync-status`, a later 
 overwrite it: `kit-health` § 1 reads this file, not `.sync-status`, so the warning survives past the one
 session that applied the release. It is cleared once `main` no longer points at the commit it names — a
 later fast-forward, verified or not, or anything else that moved the branch — or once a later
-`sh .claude/sync.sh --accept` on that same, still-current commit gets a verified answer (`gh` now
+`sh $BATON/sync.sh --accept` on that same, still-current commit gets a verified answer (`gh` now
 installed or authenticated, say); a check that still cannot run refreshes the stored reason and reports
 `ok … unverified (<reason>)` again, and one that runs and fails reports `error` (exit 1) and rewrites the
 mark as `<commit-sha> rejected (<reason>)` — the release stays applied, nothing is rolled back, and

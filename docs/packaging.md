@@ -22,7 +22,7 @@ Setting up the plugin path, step by step: [`plugin-setup.md`](plugin-setup.md).
 | `evals/` | the eval dir, named by `plugin.json` `"experimental": {"evals": "evals"}` — `claude plugin eval .` (`make -C context-db eval`) | same files, same command |
 | `context-db/` (engine, discovery manifests, templates) | ships inside the plugin root; scripts find the kit from their own location | `.claude/context-db/` |
 | `hooks/` (`pre-push`, `commit-msg`) | **git** hooks, not Claude Code hooks — not a plugin component | installed by `setup.sh` / `sync.sh` (`core.hooksPath`) |
-| `settings.json` (`SessionEnd` → `sync.sh`; ctx-store `SessionStart`/`PreToolUse`/`PostToolUse` hooks; the carousel check on `Stop`) | not shipped: the plugin update **is** the sync, and `hooks/hooks.json` carries the same ctx-store hooks and the same `Stop` check | the kit's project settings |
+| `settings.json` (`SessionEnd` → `sync.sh`; `session-env` and the ctx-store hooks on `SessionStart`/`PreToolUse`/`PostToolUse`; the carousel check on `Stop`) | not shipped: the plugin update **is** the sync, and `hooks/hooks.json` carries the same `session-env`, ctx-store hooks and `Stop` check | the kit's project settings |
 | the ctx MCP server (`ctx_adapter.py mcp`) | `plugin.json` `mcpServers.ctx`, started with the plugin (a project without a ctx store gets a server with no tools) | the workspace root's `.mcp.json`, where `setup.sh` adds a `ctx` entry (never replacing one); `settings.json` `enabledMcpjsonServers` approves it |
 | `setup.sh`, `CLAUDE.example.md`, `environment-template/` | not plugin components, but `setup.sh` runs here too — from the plugin cache, via `/kit-setup` or `sh $BATON/setup.sh` (`plugin-setup.md` step 3) | the workspace bootstrap, run by hand |
 | `sync.sh`, `workspace.mk` | not used — the plugin update *is* the sync (row above), and there is no root `Makefile` include to run `workspace.mk` targets from | the workspace bootstrap |
@@ -99,9 +99,10 @@ PR from a checkout on either path (`CONTRIBUTING.md`).
 ## Kit root — `$BATON` (#3)
 
 Unit bodies and `WORKSPACE.md` never spell the kit's location: they write `$BATON/context-db/bin/…`,
-`$BATON/skills/<name>/…`. On a clone `settings.json` sets `BATON=.claude` (relative to the workspace root, where
-sessions run); on a plugin install the SessionStart hook exports `BATON=${CLAUDE_PLUGIN_ROOT}` via `$CLAUDE_ENV_FILE`
-(`kit_profile.py session-env`). `kit-verify` fails a unit or `WORKSPACE.md` that writes a kit path as `.claude/…`;
+`$BATON/skills/<name>/…`. On both paths the SessionStart hook exports it via `$CLAUDE_ENV_FILE` (`kit_profile.py
+session-env`): `<workspace root>/.claude` on a clone, `${CLAUDE_PLUGIN_ROOT}` on a plugin install. It is an absolute
+path and nothing else sets it, so a command written with it runs the installed kit also after the session has moved
+into a repository. `kit-verify` fails a unit or `WORKSPACE.md` that writes a kit path as `.claude/…`;
 the workspace's own `.claude/` (settings.local.json, the sign-queue state), `~/.claude/` and a repo's
 `<repo>/.claude/commit-style` are not kit paths. Scripts find the kit relative to themselves, never through `$BATON`.
 

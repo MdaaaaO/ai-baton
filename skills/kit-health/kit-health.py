@@ -358,13 +358,14 @@ def clone_channel_report(r: Report) -> None:
         cmd = (f'd=$(mktemp -d) && gh release download {tag} --repo {r_} --pattern manifest.txt --dir "$d" && '
                f'gh attestation verify "$d/manifest.txt" --repo {r_} '
                f"--signer-workflow {r_}/.github/workflows/release.yml")
+        sync = "`sh $BATON/sync.sh --accept` (or `make claude_sync` in the workspace root)"
         if kind == "rejected":
             r.add(ERR, "kit", f"the installed release failed a later manifest check ({reason}) and is still "
-                  f"applied — check it by hand: `{cmd}` (docs/contributing.md § Releases); `make claude_sync` "
+                  f"applied — check it by hand: `{cmd}` (docs/contributing.md § Releases); {sync} "
                   "checks it again and drops this error once it verifies")
         else:
             r.add(WARN, "kit", f"last sync applied an update unverified ({reason}) — verify by hand: `{cmd}` "
-                  "(docs/contributing.md § Releases); `make claude_sync` checks it again and drops this warning "
+                  f"(docs/contributing.md § Releases); {sync} checks it again and drops this warning "
                   "once it verifies")
 
 
