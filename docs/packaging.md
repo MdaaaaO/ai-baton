@@ -33,8 +33,8 @@ Setting up the plugin path, step by step: [`plugin-setup.md`](plugin-setup.md).
 data (one machine = one environment = one workspace root), not plugin data, so `${CLAUDE_PLUGIN_DATA}` is not used
 for it. `kit_profile.context_root()` resolves `CONTEXT_ROOT`, then the `.context/` beside the kit (clone path, also
 from a worktree), then `CLAUDE_PROJECT_DIR/.context` (plugin path; the SessionStart hook exports it for Bash), then —
-on a plugin install only, when neither variable is set — the nearest `.context/reference/env/config.json` above the
-current directory, stopping below `$HOME` (#3).
+on a plugin install only — the nearest `.context/reference/env/config.json` above `CLAUDE_PROJECT_DIR`, or above the
+current directory where that variable is not set, stopping below `$HOME` (#3).
 
 **Nothing stateful under the plugin root.** `${CLAUDE_PLUGIN_ROOT}` changes on every update; state is `.context/`
 (or `${CLAUDE_PLUGIN_DATA}` for plugin-private caches, none today). Skills cross-reference each other by name
@@ -64,7 +64,7 @@ current directory, stopping below `$HOME` (#3).
   `CLAUDE.md` without the `@.claude/WORKSPACE.md` import and no `Makefile` include (`workspace.mk` drives a clone).
   A leftover import or include is flagged by `setup.sh` and is an error in `kit-health` § 4 (it checks the targets,
   not just the lines). The engine finds `.context/` through the `CLAUDE_PROJECT_DIR` the same hook exports (the
-  Bash tool isn't handed it), else by walking up from the current directory.
+  Bash tool isn't handed it), in that directory or above it; a shell without the variable walks up from its own.
 
 ## Install mode (#34)
 

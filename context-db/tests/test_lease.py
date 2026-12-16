@@ -629,6 +629,7 @@ class Stop(Base):
             "sibling": ("kit", ".context", {}),
             "worktree": (".worktrees/k", ".context", {}),
             "project": ("plugin/k", "proj/.context", {"CLAUDE_PROJECT_DIR": "{top}/proj"}),
+            "below": ("plugin/k", "proj/.context", {"CLAUDE_PROJECT_DIR": "{top}/proj/repo"}),
         }
         for name, (kitrel, rootrel, extra) in layouts.items():
             top = self.t / f"case-{name}"
@@ -639,7 +640,12 @@ class Stop(Base):
             root = top / rootrel
             (root / "state" / "swarm").mkdir(parents=True)
             (root / "state" / "swarm" / "STOP-x").write_text("by: orchestrator\nreason: r\n")
-            (top / "proj").mkdir(exist_ok=True)
+            (top / "proj" / "repo").mkdir(parents=True, exist_ok=True)
+            if name == "below":  # a plugin install finds the store above the repo the session was started in
+                (top / kitrel / ".claude-plugin").mkdir()
+                (top / kitrel / ".claude-plugin" / "plugin.json").write_text("{}")
+                (root / "reference" / "env").mkdir(parents=True)
+                (root / "reference" / "env" / "config.json").write_text("{}")
             env = {k: v for k, v in os.environ.items() if k not in ("CONTEXT_ROOT", "CLAUDE_PROJECT_DIR")}
             env.update({k: v.format(top=top) for k, v in extra.items()})
             env["HOME"] = str(top)

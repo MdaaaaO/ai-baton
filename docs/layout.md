@@ -5,9 +5,10 @@ install (`docs/packaging.md` — both paths are supported). Everything personal 
 lives in the workspace's `.context/`, never in this repo. How the pieces call each other: `docs/architecture.md`.
 
 **Content root.** The engine finds `.context/` at `CONTEXT_ROOT` when that variable is set, else beside the kit
-(`.claude/`'s sibling — one level further up from a kit worktree such as `.worktrees/kit_<topic>/`), else
-`CLAUDE_PROJECT_DIR`, else — a plugin install only — the nearest `.context/reference/env/config.json` above the
-current directory. Full algorithm: `kit_profile.py`'s `context_root()` — the engine's only resolver: `kb.py`,
+(`.claude/`'s sibling — one level further up from a kit worktree such as `.worktrees/kit_<topic>/`), else in
+`CLAUDE_PROJECT_DIR`, else — a plugin install only — the nearest `.context/reference/env/config.json` above that
+directory, or above the current one where the variable is not set (a person in a terminal). The folder a session has
+moved to never decides it. Full algorithm: `kit_profile.py`'s `context_root()` — the engine's only resolver: `kb.py`,
 `session.py`, `gen_index.py`, `gen_sessions.py`, `mission.py`, `verify.py`, `new.sh` (`kit_profile.py context`) and the Makefile's
 `CONTEXT` all ask it and keep no fallback of their own. The test suite never uses it: `make test` and the test package
 run on a throw-away store under the temp dir (`docs/contributing.md` § Testing). Every other mention of the default

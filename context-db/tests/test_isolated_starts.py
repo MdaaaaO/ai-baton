@@ -1,6 +1,7 @@
 """A folder a session stands in supplies no code to the kit. Every script below runs for real from inside a folder full
 of marker modules (`tests.planted`), does its normal work there, and imports none of them. The rule for the whole tree is
-test_engine_hygiene's `InlinePython`; ctx's own start is test_ctx_adapter's `StartsIsolated`.
+test_engine_hygiene's `InlinePython`; ctx's own start is test_ctx_adapter's `StartsIsolated`. And a store's config puts a
+`gh` token, never any other variable, into the environment of the kit's scripts.
 Stdlib unittest. Run: make -C .claude/context-db test T=test_isolated_starts."""
 from __future__ import annotations
 import json
@@ -20,7 +21,7 @@ from tests import hermetic_env, planted  # noqa: E402
 from tests.test_portable_lib import path_without  # noqa: E402
 
 
-class FromAnotherFolder(unittest.TestCase):
+class Base(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -39,6 +40,8 @@ class FromAnotherFolder(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return r
 
+
+class FromAnotherFolder(Base):
     def test_a_new_context_doc_is_stamped(self):
         r = self.here("sh", str(BIN / "new.sh"), TYPE="epic", DOMAIN="notes", SLUG="a-doc", TITLE="A doc")
         self.assertRegex(Path(r.stdout.strip()).read_text(encoding="utf-8"), r"(?m)^schema_version: epic\.v[1-9]")
@@ -76,6 +79,34 @@ class FromAnotherFolder(unittest.TestCase):
         [verify] = [f["verify"] for f in facts if f["key"] == "tz_default"]
         [command] = re.findall(r"`(python3 [^`]*)`", verify)
         self.here("sh", "-c", command.replace("<tz>", "UTC"))
+
+
+class TokenPrefix(Base):
+    """`github.sandbox_token_prefix` reaches every gh-calling script through `kit_profile.py gh-env` / `gh_env()`."""
+
+    def gh_env(self, prefix: str) -> subprocess.CompletedProcess:
+        env_dir = self.ctx / "reference" / "env"
+        env_dir.mkdir(parents=True, exist_ok=True)
+        (env_dir / "config.json").write_text(json.dumps({"github": {"sandbox_token_prefix": prefix}}), encoding="utf-8")
+        gh = self.t / "bin" / "gh"  # a `gh` with no login of its own, so the prefix applies
+        gh.parent.mkdir(exist_ok=True)
+        gh.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        gh.chmod(0o755)
+        self.env = {k: v for k, v in self.env.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN")}
+        return self.here(sys.executable, str(BIN / "kit_profile.py"), "gh-env", PATH=f"{gh.parent}:{self.env['PATH']}")
+
+    def test_it_sets_a_gh_token(self):
+        for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"):
+            r = self.gh_env(f"{name}=place holder")
+            self.assertEqual((r.stdout, r.stderr), (f"export {name}='place holder'\n", ""))
+
+    def test_it_sets_no_other_variable_and_says_so(self):
+        for name in ("SOME_OTHER_NAME", "gh_token", "MY_GH_TOKEN"):
+            r = self.gh_env(f"{name}=the-value")
+            self.assertEqual(r.stdout, "")
+            self.assertEqual(len(r.stderr.splitlines()), 1, r.stderr)
+            self.assertIn(f"'{name}'", r.stderr)
+            self.assertNotIn("the-value", r.stderr)
 
 
 if __name__ == "__main__":

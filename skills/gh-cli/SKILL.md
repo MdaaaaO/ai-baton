@@ -19,9 +19,9 @@ before writing a loop; copy the recipes in `reference/recipes.md` rather than im
   the bot logins to exclude are `github.bots`, the review bots are `github.review_bot` and every login of `github.review_bots`. Never hardcode either.
 
 - **Token: `github.sandbox_token_prefix`** (`kit_profile.py get github.sandbox_token_prefix`). Where a
-  sandbox proxy injects the real token at the network layer, it holds a placeholder `NAME=value` —
-  `gh` only needs a non-empty token to stop prompting, and `gh auth status` saying "not logged in" is
-  expected there. Apply it with `eval "$(python3 $BATON/context-db/bin/kit_profile.py gh-env)"` (shell)
+  sandbox proxy injects the real token at the network layer, it holds a placeholder `NAME=value` (`GH_TOKEN`,
+  `GITHUB_TOKEN` or `GH_ENTERPRISE_TOKEN`; no other name is applied) — `gh` only needs a non-empty token to stop
+  prompting, and `gh auth status` saying "not logged in" is expected there. Apply it with `eval "$(python3 $BATON/context-db/bin/kit_profile.py gh-env)"` (shell)
   or `kit_profile.gh_env()` (Python) — the kit's scripts already do. **Empty = `gh` is logged in
   natively: call it bare** — a placeholder token on such a host overrides the real login and every call
   answers 401. **A native login wins over the prefix**: where `gh auth token` succeeds without any token
