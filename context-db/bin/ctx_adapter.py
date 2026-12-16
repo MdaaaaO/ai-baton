@@ -284,8 +284,8 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Callable, Optional
 
-CTX_VERSION = "0.8.0"  # the ctx-store release (its PyPI version) the kit's adapters are written against — bump here only
-CTX_WHEEL_SHA256 = "2b12616125816ea5c8594d1256dec04e7ccf13bbdcf8e3b6f5f179c37e6c6218"  # sha256 of that release's
+CTX_VERSION = "0.8.1"  # the ctx-store release (its PyPI version) the kit's adapters are written against — bump here only
+CTX_WHEEL_SHA256 = "4d9f5a984a05608aa9c37297b9caffa69a5c7e5f109b772568bf0a625682eb5e"  # sha256 of that release's
                          # `py3-none-any` wheel on PyPI — bump together with CTX_VERSION, from the downloaded file's
                          # own hash (`sha256sum ctx_store-<version>-py3-none-any.whl`), never from PyPI's JSON alone:
                          # that digest comes from the same server as the file, so it cannot be the pin

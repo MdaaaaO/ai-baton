@@ -10,9 +10,9 @@ Stdlib Python only (no pip installs), plus `git` and `make` on the machine, `gh`
 skills. The floor is **Python 3.9**: `context-db/bin/kit_profile.py` — imported by every engine script — checks
 `sys.version_info` before its first import and exits with one line (`ai-baton needs Python 3.9+ (found …)`) on
 anything older, because the engine itself uses 3.9-only stdlib (`zoneinfo`, `Path.is_relative_to`,
-`str.removeprefix`). `ci.yml`'s `python-floor` job runs `make test` and `verify-skill` under 3.9 on
+`str.removeprefix`). `ci.yml`'s `python-floor` job runs `verify-skill`, a byte-compile of every script and test module, and the full `make test` under 3.9 on
 `ubuntu-24.04` (setup-python has no 3.9 build for the Ubuntu 26.04 image behind `ubuntu-latest`), its actions
-pinned by commit SHA like every other action (`docs/contributing.md` § Where CI runs); no macOS leg yet — BSD-vs-GNU `date`/`sed`/`awk` differences need their own fix first, tracked separately. `README.md`'s
+pinned by commit SHA like every other action (`docs/contributing.md` § Where CI runs); the macOS legs are described there too. `README.md`'s
 own prerequisites table gets the same minimum-versions line from a different PR; this is the floor's one other
 statement, not a second source of truth for it.
 
@@ -35,7 +35,7 @@ Every change is traceable both ways: **issue → PR → squash commit → releas
 | **3. PR** | Before opening it: `git fetch origin main && make -C context-db ci` in the worktree (every gate CI runs — the review gate on the branch, the validator, a blank-store kit-verify, tests, parse checks, shellcheck, install smoke; a missing tool fails unless `ALLOW_SKIP=1`; one unit: `make -C context-db verify-skill UNIT=skills/<name>`). Title = a Conventional Commit (it becomes the squash subject). Body starts with `Closes #N` (finishes the issue) or `Refs #N` (one step of it; the issue stays open). Labels: a type label + the area label. | `pr-open` skill · CI checks **`pr-title`** and **`pr-issue`** (`.github/scripts/check-pr-issue.sh`) |
 | **4. Checks** | `kit-verify --no-env` on the bare checkout (the env-free validator), then `kit-verify` (frontmatter schema — § Skill frontmatter — and manifests) against a blank env store, the engine's unittest suite (`make -C context-db test`), the plugin manifests through `claude plugin validate` where the CLI exists (`make plugin-validate`; strict but for the accepted root-`CLAUDE.md` warning, `docs/packaging.md`), `py_compile`, `bash -n`. Then **`install-smoke`** replays README.md's clone and plugin install blocks on a fresh runner, from this checkout, ending in kit-health (`make -C context-db install-smoke` locally, #98). | CI checks **`kit-verify`**, **`install-smoke (clone)`**, **`install-smoke (plugin)`** |
 | **5. Review** | Claude reviews the PR when it opens and again on every push (only what changed since its last review). See *Code review*. | `claude-review` workflow |
-| **6. Merge** | Squash only. `auto-merge.yml` merges as soon as the checks in its `REQUIRED` and `GATED` lists are green (a `GATED` leg, `macos` or `forced-signing`, may conclude `skipped` only beside a successful `changed-paths` on the head), the review verdict on the head is `approve` and every thread is resolved; a PR that misses a gate waits for the owner. The squash is `<title> (#<n>)` plus the body's footer block (§ Releases). GitHub closes every `Closes` issue. | `auto-merge` workflow · owner as fallback |
+| **6. Merge** | Squash only. `auto-merge.yml` merges as soon as the checks in its `REQUIRED` and `GATED` lists are green (a `GATED` leg, one of the `macos` shards or `forced-signing`, may conclude `skipped` only beside a successful `changed-paths` on the head), the review verdict on the head is `approve` and every thread is resolved; a PR that misses a gate waits for the owner. The squash is `<title> (#<n>)` plus the body's footer block (§ Releases). GitHub closes every `Closes` issue. | `auto-merge` workflow · owner as fallback |
 | **7. Sync** | `make claude_sync` on each machine; then `/kit-health` there if the PR says an environment needs a step. | owner, per machine |
 
 Exempt from step 1/3's issue link: dependabot PRs and release PRs (title `chore(release): …`).
@@ -275,7 +275,7 @@ names such a step is the reviewer's call: a step there without the footer is a r
 |---|---|
 | type | `enhancement` (feat) · `bug` (fix) · `documentation` (docs) |
 | area — exactly one | `area:skills` (skills/, agents/ — includes `skills/sign-queue/`) · `area:engine` (context-db/, pr-review/) · `area:sync` (sync.sh, setup.sh, hooks/, workspace.mk, settings) · `area:docs` (README, WORKSPACE.md, docs/) · `area:ci` (.github/) |
-| wording | `wording` — a wording-only PR; `ci.yml` still passes `--skip-bump` for it (or `[skip-bump]` in the title or body), a no-op since no PR bumps a version (#906) |
+| wording | `wording` — a wording-only PR; a label only, no workflow reads it: every PR meets the same gate (#916) |
 | follow-up | `review-followup` — a review finding deferred out of a PR |
 | release | `release` — the `chore(release): X.Y.Z` PR, on its own (`make kit_release` applies it) |
 
@@ -290,7 +290,16 @@ tokens), the README install smoke (`install_smoke.py`, clone and plugin) and `ki
 SHA and bumped by Dependabot. `evals.yml` — `claude plugin eval` on the `CLAUDE_CODE_OAUTH_TOKEN` secret — runs only
 by hand (`workflow_dispatch`, inputs `skill` and `models`), never on a pull request, so no PR's code meets the token.
 
-Every workflow runs on a GitHub-hosted runner — `ubuntu-latest`, except `ci.yml`'s `macos` leg (`macos-latest`) and
+A `ci` run has these jobs, as `ci.yml` names them: `kit-verify` (the gates and the first suite run), `test-isolation`
+(a second suite run on a throw-away store beside decoy values), `changed-paths` (decides whether the two portability
+legs run), `macos`, `macos-2` and `macos-3` (the full suite in three shards, `macos 1/3` to `macos 3/3`, with the
+shell-parse steps in the first), `forced-signing` (the full suite under a hostile signing config), `python-floor`
+(`verify-skill`, a byte-compile and the full suite under 3.9) and `install-smoke` (the README's clone and plugin install
+blocks). The three macOS shards and `forced-signing` run when the diff touches a shell script, a test, `skills/_lib/`,
+`hooks/` or `ci.yml`, and on every push to `main`; `auto-merge.yml` lists them in `GATED`. A newer push to a pull
+request cancels its running `ci`; a push to `main` never cancels the run of the merge before it.
+
+Every workflow runs on a GitHub-hosted runner — `ubuntu-latest`, except the three `macos` shards (`macos-15-intel`) and
 its `python-floor` job (`ubuntu-24.04`, for the 3.9 build) — free for a public repository, and GitHub's hardening guide
 says a self-hosted runner "should almost never be used for public repositories". A job triggered by a pull request
 runs the PR's code, which can come from anyone: a fork's PR runs with no secrets (GitHub's rule), so `ci` and
@@ -301,8 +310,8 @@ call) under the owner's review. `release` and `main-guard`
 (push to main) and `auto-merge` (`workflow_run`, always the copy on main) check out no pull request.
 `tests/test_ci_hygiene.py` fails when any workflow names a self-hosted runner. Each hosted job is a fresh VM, so
 parallel reviews never race on one shared Claude Code install.
-The `kit-verify`, `macos` and `forced-signing` jobs run `python3 context-db/bin/ctx_adapter.py install` right before
-the unittest suite, so the end-to-end adapter tests that need the pinned ctx-store (`@unittest.skipUnless(REAL_CTX, …)`
+The `kit-verify`, `test-isolation`, `macos`, `macos-2`, `macos-3` and `forced-signing` jobs run `python3 context-db/bin/ctx_adapter.py install`
+(retried up to three times) right before the unittest suite, so the end-to-end adapter tests that need the pinned ctx-store (`@unittest.skipUnless(REAL_CTX, …)`
 in `test_ctx_adapter.py`, `test_log_rotate.py` and `test_miss_check.py`) run there; `python-floor` installs none (the
 pinned release needs a newer Python than 3.9) and a machine without the pin skips them the same way.
 
@@ -349,8 +358,8 @@ Three tiers, one rule book — [`docs/REVIEW.md`](REVIEW.md):
   leak shapes plus e-mail, home-path and token shapes, and refuses a PR that changes `metadata.version` or
   `metadata.updated` of a skill or agent the base has (§ Versioning); a new unit needs `version: "1"` and an
   `updated` no later than tomorrow in UTC. The release PR is exempt — it raises `VERSION` and adds that version's
-  `CHANGELOG.md` heading — and is judged instead against the plan the gate computes from the last tag: a release PR carries exactly the planned bumps; a missing, extra or wrong bump, or any other change under a unit, is refused. Each bumped `updated` equals the date of the `CHANGELOG.md` heading the release adds for its version, a date no older than the last tag's commit day and no later than tomorrow in UTC. `ci.yml` still passes `--skip-bump`
-  for the `wording` label, `[skip-bump]`, or a Dependabot manifest-only diff; the flag is a no-op now.
+  `CHANGELOG.md` heading — and is judged instead against the plan the gate computes from the last tag: a release PR carries exactly the planned bumps; a missing, extra or wrong bump, or any other change under a unit, is refused. Each bumped `updated` equals the date of the `CHANGELOG.md` heading the release adds for its version, a date no older than the last tag's commit day and no later than tomorrow in UTC. No PR is exempt: `ci.yml` passes the gate no
+  flag for a `wording` label, `[skip-bump]` or a Dependabot manifest-only diff (the gate still accepts `--skip-bump` as a no-op for an older caller).
   Run it yourself: `make -C $BATON/context-db review-gate` (`BASE=`).
   The rest of tier 0 was already there: kit-verify (frontmatter, description budget, referenced scripts, plugin
   manifests), the unittest suite, `py_compile`, `bash -n`.
