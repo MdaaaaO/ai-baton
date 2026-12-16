@@ -4,7 +4,7 @@
 Writes one markdown file (default `.review/evidence.md`) for a PR head against its base:
 
   1. the changed files and the units among them with their `metadata.requires` sets, before → after;
-  2. the tier-0 verdict (`review_gate.py`: leak shapes on added lines, version/updated bumps) — what CI already
+  2. the tier-0 verdict (`review_gate.py`: leak shapes on added lines, the unit version rule) — what CI already
      decided, so the reviewer stops asking for it;
   3. two grep-able-but-ambiguous checks, pre-flagged for judgment, never decided here:
      - a swallowed error on an added line of a script or skill body (`2>/dev/null`, `|| true`, `|| echo`,
@@ -123,6 +123,7 @@ def build(base: str, head: str, skip_bump: bool = False, cwd: Path = KIT) -> dic
     findings, files = gate.run(base, head, skip_bump, cwd)
     units = units_changed(base, head, files, cwd)
     return {"base": base, "head": head, "files": files, "units": units, "tier0": findings, "skip_bump": skip_bump,
+            "release": gate.release_version(base, head, cwd),
             "swallowed": swallowed(base, head, files, cwd), "vocabulary": vocabulary(base, head, files, units, cwd)}
 
 
@@ -144,8 +145,11 @@ def render(ev: dict, rules_source: str) -> str:
         L += ["**FAILED** — the PR is red until these are fixed; do not repeat them as findings:", ""] + [f"- {f}" for f in ev["tier0"]]
     else:
         L.append("PASSED: leak shapes on every added line (chat/user ids, ticket keys, account ids, org hosts, timezone literals, e-mails, "
-                 "home paths, token shapes), version + `updated` bump for every changed unit"
-                 + (" (bump check skipped: the PR is marked wording-only — judge whether that claim holds)" if ev["skip_bump"] else "")
+                 "home paths, token shapes); "
+                 + (f"release {ev['release']}: a release PR carries exactly the planned bumps; a missing, extra or wrong bump, or any other change under a unit, is refused"
+                    if ev.get("release") else
+                    "no existing unit's `metadata.version` / `updated` changed (the release sets them), a new unit at version 1")
+                 + (" (`--skip-bump` was passed: it no longer changes the verdict)" if ev["skip_bump"] else "")
                  + ". Also green before this step: frontmatter schema, description budget, referenced scripts, plugin manifests (kit-verify).")
     L += ["", "## 3. Pre-flagged for judgment (grep found the shape, only you can tell the meaning)", "", "### Swallowed errors on added lines", ""]
     L += [f"- `{s['path']}:{s['line']}` `{s['match']}` — `{s['text']}`" for s in ev["swallowed"]] or ["- none"]

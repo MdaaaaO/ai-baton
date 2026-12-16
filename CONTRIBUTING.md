@@ -12,8 +12,9 @@ through an issue and a reviewed PR.
 - **Start the PR body with `Closes #N`**, or with `Refs #N` for one step of a larger issue.
 - **Run `make -C context-db ci` in your worktree** before you push. It runs every gate CI runs; it needs `origin/main`
   fetched, and a missing tool (shellcheck, the `claude` CLI) fails it unless you pass `ALLOW_SKIP=1`.
-- **Bump a skill whose behaviour changes.** Raise `metadata.version` and set `metadata.updated`. The release log is
-  generated from your PR title; say what a machine must do in the PR's § Machines.
+- **Leave a unit's version alone.** A PR never edits `metadata.version` or `metadata.updated`; the release bumps them
+  (`docs/contributing.md` § Versioning). The release log is generated from your PR title; say what a machine must do
+  in the PR's § Machines.
 - **Keep machine values out of the kit.** No ids, hosts, org names or people. They belong in the env store.
 
 ## Use of AI
@@ -59,7 +60,7 @@ Every script gets a `unittest` in `context-db/tests/`, and every fix gets a regr
 | Merge | Squash only. `auto-merge` merges once checks, verdict and threads all pass. Otherwise the owner merges |
 | Labels | One type label (`enhancement`, `bug`, `documentation`) and one `area:*` label |
 
-A wording-only PR bumps nothing. Mark it with the `wording` label or put `[skip-bump]` in the title.
+No PR bumps a version, wording-only or not; the release does (`docs/contributing.md` § Versioning).
 
 **Placeholders only.** The kit reads the same on every machine, so an example never carries a real value:
 

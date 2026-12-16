@@ -591,7 +591,7 @@ def check_reviewed_freshness(kit: Path, rel, reviewed: str, warn: list[str]) -> 
     if int(last) >= (day + timedelta(days=1, hours=12)).timestamp():
         stamp = datetime.fromtimestamp(int(last), timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         warn.append(f"{rel}: reviewed {reviewed} predates the last edit {stamp} (past the end of that day anywhere "
-                     "on Earth) — bump metadata.reviewed (or metadata.version too, if the content itself changed)")
+                     "on Earth) — bump metadata.reviewed (version and updated are the release's, docs/contributing.md § Versioning)")
 
 
 # `kit_profile.py get <key>` / `kb.py get <key>` — the one read API every unit body uses (docs/env-facts.md):

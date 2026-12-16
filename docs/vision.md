@@ -74,7 +74,7 @@ is on `main` today. A status with a version means it shipped in that release. `p
 | Done-when ids (`done_when.py`): `DW-n` criteria from ticket to close | verifier | ticket, PR, close | #621 | shipped (`0.13.0`) |
 | `evidence_check.py`: each Verified claim cites evidence | verifier | PR body, ticket comment | #60 | existing |
 | `verified.py`: the `## Verified` lines of a PR body | verifier | PR body | #100 | existing |
-| `review_gate.py`: leak shapes and version bumps | verifier | CI, PR | n/a | existing |
+| `review_gate.py`: leak shapes and the unit version rule | verifier | CI, PR | n/a | existing |
 | `kit-verify` (`kit_verify.py`): the kit's own units | verifier | CI, machine | n/a | existing |
 | miss check: a fork asks "what did you miss?" | verifier | PR, close, handoff | #622 | shipped (`0.13.0`) |
 | `pr-open`: the PR checklist and body gates | verifier | PR | n/a | existing |

@@ -13,8 +13,8 @@ bookkeeping goes under `metadata:` as **double-quoted strings** (`migrate_frontm
 |---|---|---|
 | `name` | required | equals the skill's directory name / the agent's file stem |
 | `description` | required | the trigger: `<what>. Use when <situations>. Not for <near misses>.` — ≤ 60 whitespace tokens (`DESC_MAX_WORDS`), ≤ 400 B (`DESC_MAX_BYTES`), all units ≤ 9,900 B together (`DESC_TOTAL_BYTES`, warns past 90%); no `(<env>) ` prefix. Warns (an error from the next release) when it names no trigger (`when`) or reads in the first person |
-| `metadata.version` | required | an integer string, bumped on every behaviour change |
-| `metadata.updated` | required | `YYYY-MM-DD` of that change (`review_gate.py`: on or after the base's when a file of the unit changed) |
+| `metadata.version` | required | an integer string: `"1"` for a new unit, raised by the release, never in a PR |
+| `metadata.updated` | required | `YYYY-MM-DD`: the date a new unit was written, then set by the release (`review_gate.py` refuses a PR that changes it) |
 | `metadata.reviewed` | required | `YYYY-MM-DD` the unit was last re-read; `kit-verify --stale N` warns past N days; warns when the file's last commit is stamped after that day ended anywhere on Earth (`reviewed` + 1 day, 12:00 UTC — a same-day evening squash merge stamped in UTC is not a later edit; `--no-git` skips) |
 | `metadata.requires` | capability tier | comma-separated `systems.*` flags from `kb.SYSTEMS` (`jira slack notion datalake airflow dbt aws_sso incident_io lattice signed_commits`) — the only gate a unit carries |
 | `compatibility` | with `requires` | `"Designed for Claude Code; needs <flag>[, <flag>] (systems.*)"` — names every required flag, ≤ 500 chars |
@@ -63,10 +63,10 @@ Also failed: a bare value with a ` #` in it (YAML cuts it there — quote it), a
 1. `make -C $BATON/context-db verify-skill UNIT=skills/<name>` — the env-free validator (schema, caps, body,
    cited paths, leak shapes, manifests), then `make -C $BATON/context-db ci` (every gate CI runs; `ALLOW_SKIP=1`
    where shellcheck or the `claude` CLI is missing).
-2. **Bump**: a behaviour change bumps `metadata.version` and sets `metadata.updated`; what a machine must do after the
-   sync goes in the PR's § Machines (the release log is generated from the squash commit). Wording-only edits bump nothing and the PR says so (`wording`
-   label or `[skip-bump]` in its title or body). `make -C $BATON/context-db review-gate BASE=origin/main` is the
-   tier-0 gate CI runs: leak and PII shapes on every added line, and the bump per changed unit (`docs/REVIEW.md` § 1).
+2. **Version**: leave `metadata.version` and `metadata.updated` as the base has them; the release raises them
+   (`docs/contributing.md` § Versioning). What a machine must do after the sync goes in the PR's § Machines (the
+   release log is generated from the squash commit). `make -C $BATON/context-db review-gate BASE=origin/main` is the
+   tier-0 gate CI runs: leak and PII shapes on every added line, and the version rule per unit (`docs/REVIEW.md` § 1).
 3. **Tests**: a script beside the skill or an engine change gets a stdlib `unittest` in `context-db/tests/`
    (`make -C $BATON/context-db test`); a fix adds the regression test; a fact-shaped literal a test needs is
    assembled at run time, never written out.
