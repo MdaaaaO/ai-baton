@@ -21,7 +21,7 @@ Sections:
   3. config     — the env fact store (`.context/reference/env/`): config completeness, renamed flags,
                   a retired capability key (`slack.enabled`, `github.signed_commits`) still in config.json
   4. machine    — this machine's wiring: environment name, CLAUDE.md imports, Makefile include, memory
-                  symlink, pr-review config vs github.org, required CLIs, systems.* reachable from a shell,
+                  symlink, pr-review config vs github.org, the review agents' rendered `tools:` lists (#809), required CLIs, systems.* reachable from a shell,
                   the auto-compact backstop (`autoCompactWindow` / `CLAUDE_CODE_AUTO_COMPACT_WINDOW`),
                   free disk on `/`/`$HOME`/the scratch root with the usual build/package caches (those on the
                   same filesystem) named above DISK_WARN_PCT; the scratch dirs of ended sessions with their
@@ -1768,6 +1768,21 @@ def repo_skills_wiring(r: Report, ws: Path | None = None) -> None:
             r.add(OK, "machine", f"repo skills: {total - len(waiting)} of {total} linked into `.claude/skills`")
 
 
+def agent_tools_wiring(r: Report, ws: Path | None = None) -> None:
+    """§ 4's agent rows (#809): the workspace-level `review-runner` and `triage` files setup renders with a `tools:`
+    allow-list from the env store (`kit_profile.agent_render_findings`). ERR when a rendered list lacks an MCP id the
+    store names; WARN when a file is missing, is the workspace's own, or was rendered from another kit version; a clone
+    install is one OK line — nothing is rendered there."""
+    ws = root() if ws is None else ws
+    try:
+        rows = kit_profile.agent_render_findings(ws, KIT)
+    except (OSError, ValueError, UnicodeDecodeError, SystemExit) as e:  # kb.py exits on a malformed store
+        r.add(WARN, "machine", f"agents: the rendered agent files could not be checked: {e}")
+        return
+    for level, text in rows:
+        r.add({"ok": OK, "warn": WARN, "err": ERR}[level], "machine", text)
+
+
 def pr_review_config_check(r: Report) -> None:
     """Section 4: the workspace pr-review config — fact keys left in it, unresolved facts, sweep_repos, enum values (ERR)."""
     prc = ctx() / "state" / "pr-review" / "config.json"
@@ -1816,6 +1831,7 @@ def sec_machine(r: Report) -> str:
     sync_wiring(r)
     memory_wiring(r)
     repo_skills_wiring(r)
+    agent_tools_wiring(r)
     if not (ENV / "config.json").is_file():
         r.add(ERR, "machine", "no configuration at all — `python3 $BATON/context-db/bin/kb.py init --blank`")
     elif kit_profile.env_config().get("environment"):

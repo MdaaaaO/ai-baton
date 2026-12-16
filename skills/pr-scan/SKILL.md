@@ -89,7 +89,8 @@ session: nothing re-arms it in a successor, so re-arm it there with `/pr-scan --
 ## `--fork` fallback
 
 `/pr-scan --fork` runs one tick in a fork, so the sweep's tool output stays out of the main prefix. Spawn it, with the
-arguments other than `--fork`:
+arguments other than `--fork`, the bare name first (setup's workspace-level copy, with a `tools:` allow-list);
+`"ai-baton:triage"` only when the Agent tool lists no bare `triage`:
 
 ```
 Agent({

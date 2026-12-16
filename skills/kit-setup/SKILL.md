@@ -35,6 +35,8 @@ tracker, chat or warehouse, run it without `--personal` and continue with `env-i
 ## 3. Report
 
 - What `setup.sh` created, what it left alone, and every line it asks the user to act on, in its own words.
+- The `== agents ==` lines: on a plugin install, the workspace-level agent files it rendered for `review-runner` and
+  `triage` and each one's `tools:` list (or why it inherits); on a clone install, one line that nothing is rendered.
 - If `gh` was not logged in: ask for name, GitHub login and IANA zone, and point to `/plugin configure ai-baton`.
 - The next step, always: restart Claude Code in the workspace root (the hook loads the always-on rules only once the
   env store exists), then run `/kit-health` in the first session.
