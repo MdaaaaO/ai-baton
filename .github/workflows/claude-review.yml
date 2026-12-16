@@ -151,7 +151,6 @@ jobs:
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          SKIP_BUMP: ${{ contains(github.event.pull_request.labels.*.name, 'wording') || contains(github.event.pull_request.title, '[skip-bump]') || contains(github.event.pull_request.body, '[skip-bump]') }}
         run: |
           warn() { echo "::warning title=claude-review evidence::$1 — the reviewer works from the diff and docs/REVIEW.md alone"; exit 0; }
           git fetch -q --no-tags origin "$BASE_REF" || warn "could not fetch $BASE_REF"
@@ -159,7 +158,6 @@ jobs:
           base_kit="$RUNNER_TEMP/base-kit"
           git worktree add -q --detach "$base_kit" "origin/$BASE_REF" || warn "could not check out $BASE_REF"
           set -- --repo "$GITHUB_WORKSPACE" --base "origin/$BASE_REF" --head "$HEAD_SHA" --out .review/evidence.md
-          [ "$SKIP_BUMP" = "true" ] && set -- "$@" --skip-bump
           python3 "$base_kit/context-db/bin/review_evidence.py" "$@" || warn "review_evidence.py failed"
 
       - if: steps.token.outputs.enabled == 'true'
@@ -177,7 +175,7 @@ jobs:
             Read, in this order:
             1. `.review/RULES.md` — docs/REVIEW.md as the BASE branch has it. It defines "correct".
             2. `.review/evidence.md` — the changed units and their `requires`, what CI already decided
-               (tier 0: leak shapes, version and `updated` bumps — never repeat those), and the lines
+               (tier 0: leak shapes and the version rule — never repeat those), and the lines
                pre-flagged for your judgment (swallowed errors, system vocabulary).
             3. `gh pr diff --name-only`, then `gh pr diff`. Read a whole file only when the diff cannot
                answer the question.
