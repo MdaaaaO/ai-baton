@@ -19,9 +19,9 @@ locally):
          plan instead: the gate runs `release_units.plan` against the last `v*` tag reachable from the base and
          refuses a missing, an extra or a wrong bump, any other unit change, and a base with no reachable tag.
          Each bumped `updated` must equal the date of that CHANGELOG.md heading (`## X.Y.Z (YYYY-MM-DD)`), a date
-         no older than the last tag's commit day and no later than tomorrow in UTC. `--skip-bump` is still accepted (ci.yml passes it
-         for the `wording` label, `[skip-bump]`, or a Dependabot manifest-only diff) and is now a no-op: no PR has
-         a bump to skip, and the refusal above holds for every PR.
+         no older than the last tag's commit day and no later than tomorrow in UTC. `--skip-bump` is still accepted, for a caller on an
+         older copy, and is a no-op: no workflow passes it, no PR has a bump to skip, and the refusal above holds for
+         every PR.
 
 Every finding is one line in the review's fixed shape: `[STOP] path:line — claim (rule)` (docs/REVIEW.md § Findings).
 Exit 1 on any finding, 0 with a one-line summary otherwise; `--json` prints the findings as a list for
@@ -462,7 +462,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("check", nargs="?", choices=("all", "leak", "bump"), default="all")
     ap.add_argument("--base", default="origin/main", help="the base ref (default origin/main)")
     ap.add_argument("--head", default="HEAD")
-    ap.add_argument("--skip-bump", action="store_true", help="accepted, a no-op since #906 (ci.yml still passes it)")
+    ap.add_argument("--skip-bump", action="store_true", help="accepted, a no-op since #906 (kept so an older caller never breaks)")
     ap.add_argument("--json", action="store_true", help="print the findings as a JSON list")
     ap.add_argument("--repo", type=Path, default=None, help="the repository (default: the working directory's git top level)")
     ap.add_argument("--tree", action="store_true", help="leak-scan every file at --head, not the diff (no base, no bump check)")

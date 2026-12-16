@@ -117,9 +117,8 @@ One or two sentences each, alphabetical. Where a term is enforced by code, the f
 - **Walkthrough** — the `walkthrough` skill: it leads the operator through a PR, a repo area or an epic in three
   steps (purpose, how it runs, where it breaks), then asks three questions in one carousel. A wrong answer
   re-opens the step. Only what the operator confirms is kept, as `## In plain words` in the context doc.
-- **Wording-only** — a PR that changes text but no behaviour, marked with the `wording` label or `[skip-bump]` in the
-  title or body. `ci.yml` still passes `review_gate.py --skip-bump` for it (and for a Dependabot manifest-only diff);
-  the flag no longer changes the verdict, since no PR edits a version line (#906).
+- **Wording-only** — a PR that changes text but no behaviour, marked with the `wording` label. The label is only a
+  note: no PR edits a version line (the release bumps, #906), so no PR is exempt from the gate and no workflow reads it.
 - **Worker** — in swarm mode, the role that builds one assignment: by default a background subagent in its own worktree;
   a peer session or a headless `claude -p` only under `docs/decisions/0005-orchestrator-is-a-session.md`. It pushes a
   branch and returns status lines; it never opens or merges a PR, posts to the tracker or records a pass.
