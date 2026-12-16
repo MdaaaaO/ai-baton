@@ -43,7 +43,7 @@ it at session start (`docs/context-sync.md`, the `context.sync` config key).
 
 | Path | What it is |
 |---|---|
-| `WORKSPACE.md` | **The environment-agnostic body of the workspace `CLAUDE.md`** (the *core* layer, ≤ 10 KB). Loads into every session by import (clone) or hook (plugin) — details below. |
+| `WORKSPACE.md` | **The environment-agnostic body of the workspace `CLAUDE.md`** (the *core* layer, its cap in `docs/loading.md` § Layer 1). Loads into every session by import (clone) or hook (plugin) — details below. |
 | `../.context/reference/env/` | **The env fact store** (not in this repo — `.context/` content): structural switches plus one markdown table per system, managed by `kb.py` — details below. |
 | `../.context/reference/environment.md` | **This environment's prose** (not in this repo — `.context/` content, imported by the root `CLAUDE.md` as `@.context/reference/environment.md`): the domains, the capabilities this machine turns on (`systems.*`), conventions, always-on rules, and the repo map. Seeded by `setup.sh` from `environment-template/environment.md`. |
 | `environment-template/` | Skeleton of a new environment: `config.json` (the env store's structural switches — every top-level key the store knows; `kb.py config` prints the live ones, `docs/env-facts.md` § The store explains them) and `environment.md` (the prose doc); `setup.sh` seeds both when they are missing and never again (`sh $BATON/setup.sh --refresh-seeds` shows what a later template change would add). See `docs/new-environment.md`. |
@@ -72,9 +72,9 @@ it at session start (`docs/context-sync.md`, the `context.sync` config key).
 
 The four fattest cells above, unabridged:
 
-- **`WORKSPACE.md`** — layout, the `.context/` DB, env facts, session registry, the skill trigger list, always-on
-  rules, cost & context hygiene. `kit-verify` caps it at 10 KB (it loads into every session's prefix —
-  `docs/loading.md`). It loads into every session by import or hook: on a clone the root `CLAUDE.md` imports it
+- **`WORKSPACE.md`** — layout, the `.context/` DB, env facts, session registry, the skill ordering hints, always-on
+  rules, cost & context hygiene. `kit-verify` caps it (it loads into every session's prefix; the cap and its size:
+  `docs/loading.md` § Layer 1). It loads into every session by import or hook: on a clone the root `CLAUDE.md` imports it
   (`@.claude/WORKSPACE.md`) and it updates with `make claude_sync`; on a plugin install the SessionStart hook
   injects it (`kit_profile.py workspace-rules`) and it updates with `claude plugin update`. No names, logins,
   memory pointers — those stay in the preamble / `settings.local.json` — and nothing that differs between
