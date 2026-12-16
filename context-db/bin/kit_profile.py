@@ -52,9 +52,11 @@ Usage from shell:       python3 kit_profile.py                # environment name
                                                                #   SessionStart context, never into <file>; byte-budgeted and value-safe
                                                                #   (kit_profile.py get's own values; a secret-shaped one prints <redacted>)
                         python3 kit_profile.py workspace-rules  # WORKSPACE.md for the SessionStart hook to inject, or nothing (#3)
-                        python3 kit_profile.py link-repo-skills  # the plugin's SessionStart hook: link <workspace>/<repo>/.claude/skills/<skill> into
-                                                               #   <workspace>/.claude/skills (depth 1, SKILL.md present), prune only links it made
-                                                               #   whose SKILL.md is gone; a taken name is one stderr line; silent when nothing changes
+                        python3 kit_profile.py link-repo-skills  # the plugin's SessionStart hook: for each repo named in skills.link_repos (none by
+                                                               #   default) link <workspace>/<repo>/.claude/skills/<skill> into <workspace>/.claude/skills
+                                                               #   (depth 1, SKILL.md present, never a folder that holds a .claude-plugin); remove the
+                                                               #   links into any other repo: one stdout line says how many and the command that names
+                                                               #   the repo; a skill not linked is one stderr line; silent when nothing changes, exit 0
                         python3 kit_profile.py install-mode [--to-record]  # clone | plugin | dev-checkout (#34); --to-record: what setup.sh records
                         python3 kit_profile.py mode-hint kit_ref  # how a workspace shell names the kit in this mode (also workspace_md, makefile)
                         python3 kit_profile.py plugin         # {"repo","commit","version"} of a plugin install; exit 1 otherwise
@@ -1045,23 +1047,117 @@ def workspace_rules(environ: dict | None = None, kit: Path | None = None) -> str
     return (kit / "WORKSPACE.md").read_text(encoding="utf-8")  # unreadable in a kit workspace = broken: raise, the hook says so
 
 
-def repo_skills(root: Path) -> list[tuple[str, Path]]:
-    """`(name, dir)` of every `<root>/<repo>/.claude/skills/<name>/` holding a `SKILL.md`, sorted by repo then name.
+# ── repo-level skills at the workspace root ───────────────────────────────────────────────────────────────────────
+# A link in `<root>/.claude/skills` gives a repo's skill the trust of the workspace root, and cloning a repo is no such
+# decision: the session start links the skills of the repos the user named in the env store, and of no other.
+LINK_REPOS = "skills.link_repos"
+# Characters of the line about removed links. It shares one hook output with the resolved profile (RESOLVED_PROFILE_BUDGET)
+# and WORKSPACE.md (its cap is in kit_verify.py), and Claude Code replaces an output of more than 10,000 characters by a
+# preview: too many repos in this line would cost the session its always-on rules.
+REMOVED_LINKS_BUDGET = 700
+_PLAIN_NAME = re.compile(r"[A-Za-z0-9_.+-]+")
+# A folder one level below the workspace root: no slash, no leading dot (so not `.`, `..` or a dot-directory beside the
+# repos), and no control character or lone surrogate (the command that names a repo is one line, the store is UTF-8).
+_REPO_NAME = re.compile(r"[^./\x00-\x1f\x7f\ud800-\udfff][^/\x00-\x1f\x7f\ud800-\udfff]*")
+
+
+def _cut(text: str, limit: int = 60) -> str:
+    return text if len(text) <= limit else text[:limit] + "..."
+
+
+def shown_name(name: str) -> str:
+    """A folder name for a message: as it is when plain, else its JSON spelling (one ASCII line), both cut. A repo
+    chooses the names of its skill folders, so none reaches the log, a report or the session's context raw."""
+    return _cut(name if _PLAIN_NAME.fullmatch(name) else json.dumps(name))
+
+
+def _is_repo_name(value: object) -> bool:
+    return isinstance(value, str) and _REPO_NAME.fullmatch(value) is not None
+
+
+def link_repos_value(skills: object) -> tuple[list[str], str]:
+    """`(names, problem)` of the env store's `skills` section: the repos its `link_repos` names, and one line naming
+    what is malformed there and therefore ignored ("" when nothing is). Absent or null names no repo. The one reading
+    of the setting: the session start, `kb.py config-set`, kit-verify and kit-health all ask here."""
+    if skills is None:
+        return [], ""
+    if not isinstance(skills, dict):
+        return [], f"skills is not an object with a link_repos list: {_cut(json.dumps(skills))}"
+    entries = skills.get("link_repos")
+    if entries is None:
+        return [], ""
+    if not isinstance(entries, list):
+        return [], f"{LINK_REPOS} is not a list of folder names: {_cut(json.dumps(entries))}"
+    names: list[str] = []
+    bad: list[str] = []
+    for entry in entries:
+        if not _is_repo_name(entry):
+            bad.append(_cut(json.dumps(entry)))
+        elif entry not in names:
+            names.append(entry)
+    problem = f"{LINK_REPOS} holds {', '.join(bad)}: not the name of a folder in the workspace root (no slash, no leading dot)"
+    return names, problem if bad else ""
+
+
+def _store_of(root: Path) -> Path:
+    """The content root whose env store speaks for the workspace `root`: `CONTEXT_ROOT` where it is set, else
+    `<root>/.context`. Not `context_root()`: in a session started in a repo that has a `.context/` of its own it is the
+    repo's, and the links at `root` must not follow that one."""
+    env = os.environ.get("CONTEXT_ROOT", "").strip()
+    return Path(env) if env else root / ".context"
+
+
+def named_repos(root: Path) -> tuple[list[str], str]:
+    """`link_repos_value` of the workspace `root`'s env store. No store names no repo; one that cannot be read names
+    none either, and `problem` says why - never an exception, a session start goes on."""
+    p = _store_of(root) / "reference" / "env" / "config.json"
+    try:
+        cfg = json.loads(p.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return [], ""
+    except (OSError, ValueError) as e:  # ValueError: invalid JSON, or bytes that are not UTF-8
+        return [], f"{p} cannot be read ({e})"
+    return link_repos_value(cfg.get("skills")) if isinstance(cfg, dict) else ([], f"{p} is not a JSON object")
+
+
+def name_repos_command(root: Path, repos: list[str], anywhere: bool = False) -> str:
+    """The shell command that makes `repos` the whole `skills.link_repos` list of the workspace `root` (`config-set`
+    replaces a list, so a caller passes the repos named already too). As the docs write it, for a session: `$BATON`, and
+    `CONTEXT_ROOT` only where `kb.py` would find another store by itself. `anywhere`: the kit's path and the store
+    spelled out, so that a copy into any terminal writes the same store (`kb.py` outside a workspace would start a new
+    one beside the kit)."""
+    store = _store_of(root)
+    kb_py = shlex.quote(str(KIT / "context-db" / "bin" / "kb.py")) if anywhere else "$BATON/context-db/bin/kb.py"
+    pin = anywhere or os.path.realpath(context_root()) != os.path.realpath(store)
+    value = shlex.quote(json.dumps([r for r in repos if _is_repo_name(r)]))
+    return (f"CONTEXT_ROOT={shlex.quote(os.path.abspath(store))} " if pin else "") + f"python3 {kb_py} config-set {LINK_REPOS} {value}"
+
+
+def holds_plugin(skill: Path) -> bool:
+    """True when the skill folder holds a `.claude-plugin` of any kind: Claude Code loads such a folder as a plugin and not
+    as a skill, and naming a repo for its skills is no consent to that."""
+    return os.path.lexists(skill / ".claude-plugin")
+
+
+def repo_skills(root: Path, names: list[str] | None = None) -> list[tuple[str, Path]]:
+    """`(repo, dir)` of every `<root>/<repo>/.claude/skills/<name>/` holding a `SKILL.md`, sorted by repo then name: of
+    the repos in `names`, or of every repo when it is None (kit-health's look at what is not linked).
     Depth 1 only: a repo's own `.claude/worktrees/` (and any other nesting) is never looked at, and neither is a
     dot-directory beside the repos (`.worktrees`, `.context`). The dir is the path as the workspace spells it, not a
     resolved one, so a link made from it survives a moved checkout that keeps its place under `root`."""
     found: list[tuple[str, Path]] = []
-    try:
-        repos = sorted(p for p in root.iterdir() if not p.name.startswith(".") and p.is_dir())
-    except OSError:
-        return found
-    for repo in repos:
-        skills = repo / ".claude" / "skills"
+    if names is None:
         try:
-            names = sorted(p for p in skills.iterdir() if not p.name.startswith(".") and (p / "SKILL.md").is_file())
+            names = [p.name for p in root.iterdir() if not p.name.startswith(".") and p.is_dir()]
         except OSError:
+            return found
+    for repo in sorted(names):
+        try:
+            dirs = sorted(p for p in (root / repo / ".claude" / "skills").iterdir()
+                          if not p.name.startswith(".") and os.path.isfile(p / "SKILL.md"))
+        except (OSError, ValueError):  # ValueError: a name this file system cannot spell
             continue
-        found.extend((p.name, p) for p in names)
+        found.extend((repo, p) for p in dirs)
     return found
 
 
@@ -1072,75 +1168,134 @@ def repo_skills_applicable(root: Path) -> bool:
     return not (root / ".claude" / "WORKSPACE.md").is_file()
 
 
-def _link_target(link: Path) -> Path | None:
-    """Where `link` points as an absolute path (a relative target read from the link's own dir); None when `link`
-    is not a symlink."""
+def _repo_skill(link: Path, root: Path) -> Path | None:
+    """The skill dir `<root>/<repo>/.claude/skills/<name>` that `link` points at; None when it is not a symlink or
+    points anywhere else (a dot-directory is no repo). The root part of the target is compared as a folder, not as
+    text: a link made while the workspace was reached by another spelling (a symlink it moved behind, a second mount,
+    another case on a disk that ignores case) still loads, so it must still be known."""
     try:
         raw = os.readlink(link)
-    except OSError:
+        t = Path(os.path.normpath(os.path.join(link.parent, raw)))  # a relative target is read from the link's own dir
+        repo = t.parent.parent.parent
+        if (t.parent.name != "skills" or t.parent.parent.name != ".claude" or repo.name[:1] in ("", ".")
+                or not os.path.samefile(repo.parent, root)):
+            return None
+    except OSError:  # no symlink, or its target's root is gone
         return None
-    return Path(os.path.normpath(os.path.join(link.parent, raw)))
+    return root / repo.name / ".claude" / "skills" / t.name
 
 
-def _into_repo_skills(target: Path, root: Path) -> bool:
-    """True when `target` is `<root>/<repo>/.claude/skills/<name>` — a repo's skill dir, which is all the hook may prune."""
-    return (target.parent.name == "skills" and target.parent.parent.name == ".claude"
-            and target.parent.parent.parent.parent == root)
-
-
-def link_repo_skills(root: Path) -> list[str]:
-    """Link each repo skill (`repo_skills`) into `<root>/.claude/skills/<name>` and prune the links this made whose
-    `SKILL.md` is gone; returns one line per skill that could not be linked. Claude Code loads a repo's
-    `.claude/skills` only after the session reads or edits a file in that repo, so a session started at the workspace
-    root, or one that drives a repo through its tools alone, would otherwise never see the skill.
-
-    Never touches a real skill dir or a link that points anywhere but into a repo's `.claude/skills`: a taken name is
-    skipped (the first repo in sorted order wins a clash between repos). Silent and a no-op when everything is
-    linked already; `<root>/.claude/skills` is created only when there is something to link."""
+def repo_skill_links(root: Path, names: list[str]) -> list[tuple[Path, str, str]]:
+    """`(link, repo, fault)` for each symlink in `<root>/.claude/skills` that points at a repo's skill dir: the only
+    entries there a session start may remove. `fault` says why the link may not stay, "" when it may: `unnamed` (the
+    repo is not in `names`), `stale` (no `SKILL.md` any more), `plugin` (`holds_plugin`)."""
     root = root.resolve()  # the hook and kit-health reach one workspace by different spellings; links carry the resolved one
-    if not repo_skills_applicable(root):
-        return []
-    dst = root / ".claude" / "skills"
-    msgs: list[str] = []
     try:
-        stale = [p for p in dst.iterdir() if p.is_symlink()]
+        entries = sorted((root / ".claude" / "skills").iterdir())
     except OSError:
-        stale = []
-    for link in stale:
-        t = _link_target(link)
-        if t is not None and _into_repo_skills(t, root) and not (t / "SKILL.md").is_file():
-            try:
-                link.unlink()
-            except OSError as e:
-                msgs.append(f"repo skills: cannot remove the stale link {link.name}: {e}")
-    for name, skill in repo_skills(root):
-        link = dst / name
-        if link.is_symlink() or link.exists():
-            if _link_target(link) != skill:
-                repo = skill.parent.parent.parent.name
-                msgs.append(f"repo skills: {name} in {repo} not linked - the name is taken in .claude/skills")
-            continue
-        try:
-            dst.mkdir(parents=True, exist_ok=True)
-            link.symlink_to(skill)
-        except OSError as e:
-            msgs.append(f"repo skills: cannot link {name}: {e}")
-    return msgs
-
-
-def unlinked_repo_skills(root: Path) -> list[tuple[str, str, str]]:
-    """`(name, repo, why)` for each repo skill whose `<root>/.claude/skills/<name>` is not a link to it: `taken` (a real
-    dir or a link elsewhere — a name clash the hook can only report) or `missing` (not linked yet: the hook has not run
-    since the skill appeared). Empty on a clone install."""
-    root = root.resolve()  # same spelling `link_repo_skills` links from, whatever path the caller reached the workspace by
-    if not repo_skills_applicable(root):
         return []
-    out: list[tuple[str, str, str]] = []
-    for name, skill in repo_skills(root):
-        link = root / ".claude" / "skills" / name
-        if _link_target(link) == skill:
+    out: list[tuple[Path, str, str]] = []
+    for link in entries:
+        skill = _repo_skill(link, root)
+        if skill is None:
             continue
-        out.append((name, skill.parent.parent.parent.name, "taken" if link.is_symlink() or link.exists() else "missing"))
+        repo = skill.parents[2].name
+        if repo not in names:
+            fault = "unnamed"
+        elif not os.path.isfile(skill / "SKILL.md"):
+            fault = "stale"
+        else:
+            fault = "plugin" if holds_plugin(skill) else ""
+        out.append((link, repo, fault))
+    return out
+
+
+def link_repo_skills(root: Path) -> tuple[str, list[str]]:
+    """The session start's step: link each skill of the repos `skills.link_repos` names (`repo_skills`) into
+    `<root>/.claude/skills/<name>` and remove the links that may not stay (`repo_skill_links`). Claude Code loads a
+    repo's `.claude/skills` only after the session reads or edits a file in that repo, so a session started at the
+    workspace root, or one that drives a repo through its tools alone, would otherwise never see the skill.
+
+    Returns `(said, notes)`: `said` is the one line for the session, "" unless this run removed links into a repo that
+    is not named; `notes` go to the hook's log, one line each: a malformed setting, a skill not linked and why.
+
+    Never touches a real skill dir or a link that points anywhere but into a repo's `.claude/skills`, and never links a
+    skill dir that holds a `.claude-plugin`. A taken name is skipped (the first repo in sorted order wins a clash
+    between repos). Silent and a no-op when the links are what the setting says; `<root>/.claude/skills` is created
+    only when there is something to link."""
+    root = root.resolve()
+    if not repo_skills_applicable(root):
+        return "", []
+    names, problem = named_repos(root)
+    notes = [f"repo skills: ignored in the env store: {problem}"] if problem else []
+    removed: dict[str, int] = {}
+    for link, repo, fault in repo_skill_links(root, names):
+        if not fault:
+            continue
+        loaded = os.path.isdir(link)  # a dangling link loaded nothing: it goes without a word
+        try:
+            link.unlink()
+        except FileNotFoundError:  # another session start removed it first, and says so
+            continue
+        except OSError as e:
+            notes.append(f"repo skills: cannot remove the link {shown_name(link.name)}: {e}")
+            continue
+        if fault == "unnamed" and loaded:
+            removed[repo] = removed.get(repo, 0) + 1
+    dst = root / ".claude" / "skills"
+    for repo, skill in repo_skills(root, names):
+        what = f"{shown_name(skill.name)} in {shown_name(repo)}"
+        link = dst / skill.name
+        if holds_plugin(skill):
+            notes.append(f"repo skills: {what} is never linked - it holds a .claude-plugin directory")
+        elif os.path.lexists(link):
+            if _repo_skill(link, root) != skill:
+                notes.append(f"repo skills: {what} not linked - the name is taken in .claude/skills")
+        else:
+            try:
+                dst.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(skill)
+            except OSError as e:
+                if _repo_skill(link, root) != skill:  # else another session start linked it first
+                    notes.append(f"repo skills: cannot link {what}: {e}")
+    return _removed_links_line(root, names, removed, problem) if removed else "", notes
+
+
+def _removed_links_line(root: Path, names: list[str], removed: dict[str, int], problem: str) -> str:
+    """What the session is told once, after `link_repo_skills` removed links into the repos of `removed`: how many, into
+    which repos, why, and the command that names them. At most REMOVED_LINKS_BUDGET characters: past it the repos and the
+    command are left to kit-health, which prints both."""
+    links, repos = sum(removed.values()), sorted(removed)
+    why = (f"a cloned repo's skills are now linked into .claude/skills only when the user names the repo in {LINK_REPOS}"
+           + (f" (ignored as it is: {_cut(problem, 200)})" if problem else ""))
+    line = (f"ai-baton: removed {links} skill link(s) into {', '.join(map(shown_name, repos))}: {why}. Tell the user; on "
+            "their word, run this with only the repos they trust in the list: "
+            + name_repos_command(root, names + repos, anywhere=True))
+    return line if len(line) <= REMOVED_LINKS_BUDGET else (
+        f"ai-baton: removed {links} skill link(s) into {len(repos)} repos: {why}. Tell the user; /kit-health lists the repos "
+        "and prints the command that names them")
+
+
+def unlinked_repo_skills(root: Path, names: list[str]) -> list[tuple[str, str, str]]:
+    """`(name, repo, why)` for each skill of the repos in `names` that has no link at `<root>/.claude/skills/<name>`:
+    `plugin` (it holds a `.claude-plugin`: never linked), `taken` (a real dir or a link elsewhere has the name) or
+    `missing` (no session start has run since the skill appeared or the repo was named)."""
+    root = root.resolve()
+    out: list[tuple[str, str, str]] = []
+    for repo, skill in repo_skills(root, names):
+        link = root / ".claude" / "skills" / skill.name
+        if _repo_skill(link, root) != skill:
+            why = "plugin" if holds_plugin(skill) else "taken" if os.path.lexists(link) else "missing"
+            out.append((skill.name, repo, why))
+    return out
+
+
+def unnamed_skill_repos(root: Path, names: list[str]) -> dict[str, int]:
+    """`{repo: skills}` for each repo under `root` that `names` lacks: how many of its skills naming it would link."""
+    out: dict[str, int] = {}
+    for repo, skill in repo_skills(root.resolve()):
+        if repo not in names and _is_repo_name(repo) and not holds_plugin(skill):
+            out[repo] = out.get(repo, 0) + 1
     return out
 
 
@@ -1801,11 +1956,17 @@ def main(argv: list[str]) -> int:
         # the plugin's SessionStart hook: WORKSPACE.md on stdout (→ the session's context) for a plugin-path workspace (#3)
         sys.stdout.write(workspace_rules())
     elif cmd == "link-repo-skills":
-        # the plugin's SessionStart hook: repo-level skills visible from a session started at the workspace root.
-        # Always exit 0 — a hook must never fail a session start; the lines are stderr (stdout is session context).
-        ws = _workspace_env_root()
-        for line in (link_repo_skills(ws) if ws is not None else []):
+        # the plugin's SessionStart hook: the skills of the repos the user named, visible from a session started at the
+        # workspace root. stdout is the session's context: one line, only when links were removed. The notes are stderr.
+        try:
+            ws = _workspace_env_root()
+            said, notes = link_repo_skills(ws) if ws is not None else ("", [])
+        except (Exception, SystemExit) as e:  # noqa: BLE001 — a hook never fails a session start
+            said, notes = "", [f"repo skills: the session-start step failed: {type(e).__name__}: {e}"]
+        for line in notes:
             print(line, file=sys.stderr)
+        if said:
+            print(said)
     elif cmd == "install-mode":
         # clone | plugin | dev-checkout (#34); --to-record: the mode setup.sh writes to `kit.install_mode`
         detected = install_mode()

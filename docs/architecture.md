@@ -36,7 +36,7 @@ flowchart TB
 
   subgraph HK["hooks"]
     H1["settings.json SessionEnd → sync.sh (clone)"]
-    H2["hooks/hooks.json SessionStart → kit_profile.py session-env + workspace-rules (plugin)"]
+    H2["hooks/hooks.json SessionStart → kit_profile.py session-env + workspace-rules + link-repo-skills (plugin)"]
     H3["git hooks: pre-push (main guard) · commit-msg (commit style)"]
     H4["PreToolUse deny + PostToolUse + SessionStart → ctx_adapter.py → ctx verbs (both paths; silent until the store is adopted)"]
     MC["ctx MCP server (plugin.json / the workspace .mcp.json) → ctx_adapter.py mcp → ctx mcp"]
@@ -75,8 +75,10 @@ flowchart TB
 - **Hooks and sync**: on a clone, `settings.json` runs `sync.sh` at `SessionEnd` (a fetch that holds a new release
   tag with a preview until `make claude_sync` fast-forwards `.claude/` to it, never a commit), and `hooks/pre-push` and `hooks/commit-msg` are git hooks installed by `setup.sh` /
   `sync.sh` (`core.hooksPath`). On a plugin install `hooks/hooks.json` runs at `SessionStart`: `session-env`
-  re-exports plugin `userConfig` identity as `WORKSPACE_*`, plus `CLAUDE_PROJECT_DIR` and `BATON`, and
-  `workspace-rules` injects `WORKSPACE.md`. On both paths the ctx-store adapter (`context-db/bin/ctx_adapter.py`) runs
+  re-exports plugin `userConfig` identity as `WORKSPACE_*`, plus `CLAUDE_PROJECT_DIR` and `BATON`,
+  `workspace-rules` injects `WORKSPACE.md`, and `link-repo-skills` links the skills of the repositories
+  `skills.link_repos` names into the workspace's `.claude/skills` (none by default; `docs/plugin-setup.md` § Skills of
+  your own repositories). On both paths the ctx-store adapter (`context-db/bin/ctx_adapter.py`) runs
   at `PreToolUse`, `PostToolUse` and `SessionStart`, a silent no-op until ctx-store is installed and a store is named
   (`docs/troubleshooting.md` § ctx-store hooks); its swarm STOP deny and the outbound lint (§ Outbound lint below)
   run at `PreToolUse` without ctx. After every context write the `PostToolUse` pass also commits and

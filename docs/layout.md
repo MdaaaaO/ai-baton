@@ -16,7 +16,8 @@ content root may be its own private git repository: the kit then commits and pus
 it at session start (`docs/context-sync.md`, the `context.sync` config key).
 
 > **Plugin install:** the tree below is the clone's. On a plugin install the kit is not in `<workspace root>/.claude/`
-> (that directory holds only workspace settings such as your `settings.local.json`), the root `CLAUDE.md` has no `@.claude/WORKSPACE.md` line
+> (that directory holds only workspace settings such as your `settings.local.json`, the rendered agent files and links to
+> the skills of the repositories you name, `docs/plugin-setup.md`), the root `CLAUDE.md` has no `@.claude/WORKSPACE.md` line
 > (the SessionStart hook injects `WORKSPACE.md`) and the root `Makefile` has no `workspace.mk` include; `.context/`,
 > the repos and the rest of the workspace are the same.
 

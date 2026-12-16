@@ -105,7 +105,8 @@ Layout (all under `.context/reference/env/`, created by `kb.py init`):
                        swarm.lease_minutes (120) / swarm.standby_hours (24) / swarm.digest_hours (4) / swarm.resources ([]) / swarm.units ({}) /
                        swarm.ci_workflow (ci) / swarm.ci_command (make -C context-db ci) / swarm.fix_rounds (2) /
                        swarm.budget.{epic_usd,worker_usd,worker_minutes (none), worker_forks (4), split_turns (10),
-                       hard_stop (false)}, kit.install_mode
+                       hard_stop (false)}, skills.link_repos ([]: the repos whose own skills a session at the
+                       workspace root sees, plugin install only), kit.install_mode
                        (written by setup.sh: clone | plugin | dev-checkout)
   _templates/<type>.md optional overrides of the engine's doc templates (`new.sh` looks here first)
   <system>.md          one doc per system (slack, tracker, github, aws, notion, …); one `## <kind>`
@@ -218,9 +219,11 @@ Usage from shell:       python3 kit_profile.py                # environment name
                                                                #   SessionStart context, never into <file>; byte-budgeted and value-safe
                                                                #   (kit_profile.py get's own values; a secret-shaped one prints <redacted>)
                         python3 kit_profile.py workspace-rules  # WORKSPACE.md for the SessionStart hook to inject, or nothing (#3)
-                        python3 kit_profile.py link-repo-skills  # the plugin's SessionStart hook: link <workspace>/<repo>/.claude/skills/<skill> into
-                                                               #   <workspace>/.claude/skills (depth 1, SKILL.md present), prune only links it made
-                                                               #   whose SKILL.md is gone; a taken name is one stderr line; silent when nothing changes
+                        python3 kit_profile.py link-repo-skills  # the plugin's SessionStart hook: for each repo named in skills.link_repos (none by
+                                                               #   default) link <workspace>/<repo>/.claude/skills/<skill> into <workspace>/.claude/skills
+                                                               #   (depth 1, SKILL.md present, never a folder that holds a .claude-plugin); remove the
+                                                               #   links into any other repo: one stdout line says how many and the command that names
+                                                               #   the repo; a skill not linked is one stderr line; silent when nothing changes, exit 0
                         python3 kit_profile.py install-mode [--to-record]  # clone | plugin | dev-checkout (#34); --to-record: what setup.sh records
                         python3 kit_profile.py mode-hint kit_ref  # how a workspace shell names the kit in this mode (also workspace_md, makefile)
                         python3 kit_profile.py plugin         # {"repo","commit","version"} of a plugin install; exit 1 otherwise

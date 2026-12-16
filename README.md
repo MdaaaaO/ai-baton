@@ -48,11 +48,11 @@ git clone https://github.com/MdaaaaO/ai-baton.git .claude && sh .claude/setup.sh
 > **Never use your home directory as the workspace root.** `~/.claude` is Claude Code's own config directory;
 > `setup.sh` refuses `$HOME` as the workspace root.
 
-**What it leaves on disk.** `setup.sh` creates a `.context/` tree beside your repos (memory, the env store, the
-context DB), seeds a root `CLAUDE.md` and a root `Makefile` include only where none exists, and points Claude Code's
-auto-memory directory at `.context/memory` through one symlink. It never writes into your repos. To remove it:
-[`docs/troubleshooting.md` § 4 Uninstalling](docs/troubleshooting.md), or `claude plugin uninstall ai-baton@ai-baton-kit`
-on the plugin path.
+**What it leaves on disk.** `setup.sh` creates `.context/` beside your repos (memory, env store, context DB), seeds a
+root `CLAUDE.md` and `Makefile` include only where none exists, and symlinks Claude Code's auto-memory to
+`.context/memory`. It never writes into your repos. A plugin install links a repo's skills into `.claude/skills` only
+after [you name the repo](docs/plugin-setup.md#skills-of-your-own-repositories). To remove it:
+[Uninstalling](docs/troubleshooting.md#4-uninstalling), or `claude plugin uninstall ai-baton@ai-baton-kit`.
 
 Both paths set `$BATON`, the kit root the docs write as `$BATON/…`: `.claude` on a clone, the plugin cache on a
 plugin install. You never set it (`docs/glossary.md`).

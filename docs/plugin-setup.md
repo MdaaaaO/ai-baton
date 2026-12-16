@@ -69,6 +69,30 @@ step 3 fills your identity and your repos without a question.
    (`new-environment.md` § Checklist, steps 2–3, with `python3 $BATON/context-db/bin/kb.py config-set …`), then run
    `/env-init` to discover the facts.
 
+## Skills of your own repositories
+
+A repository can bring skills of its own in `<repo>/.claude/skills/`. Claude Code loads them only after the session works
+with a file in that repository. To have them from the start in a session at the workspace root, name the repository:
+
+```sh
+python3 $BATON/context-db/bin/kb.py config-set skills.link_repos '["widgets", "gadgets"]'
+```
+
+The value is the whole list: folder names one level below the workspace root, no path, no leading dot. The next session
+start links each `<root>/<repo>/.claude/skills/<skill>/` that holds a `SKILL.md` as `<root>/.claude/skills/<skill>`, and
+the sessions after it have the skill. `python3 $BATON/context-db/bin/kit_profile.py link-repo-skills` links it at once, so
+that the next session has it. Take a name out of the list, and the next start removes its links.
+
+- **Nothing is linked until you name a repository**, and cloning one changes nothing. The setting is yours: you run the
+  command, or a session does when you tell it to; no hook and no script writes it.
+- **Name only a repository you trust with the whole workspace.** Its skills then load in every session at the root. The
+  name is the folder's: whatever you clone into that folder later is linked too.
+- A skill folder that holds a `.claude-plugin` directory is never linked: Claude Code loads such a folder as a plugin,
+  not as a skill.
+
+`/kit-health` § 4 lists the linked skills by repository, and the repositories with skills that are not named. What the
+step logs and prints: [`troubleshooting.md`](troubleshooting.md) § Skills of your repositories.
+
 ## Install prompt (paste into Claude Code)
 
 Start Claude Code in your workspace root and paste:
@@ -132,6 +156,18 @@ Verifying a release has what the release manifest and its attestation check prov
    Then restart Claude Code.
 4. Run `/kit-health` again: it re-stamps `HEALTH-<env>.md` with the new `kit_version`, checks the cache against
    the newly installed release's own attested manifest, and § 6 lists the units that changed.
+
+**Updating from v0.13.0 to v0.18.0.** Those versions linked the skills of every repository in the workspace. Now a cloned
+repository's skills load at the root only after you name the repository (§ Skills of your own repositories). The first
+session start after the update removes the other links and prints one line with the command that names the repositories.
+Claude Code has read the links by then, so that one session still has the skills. To remove the links before it starts,
+run the step by hand between the update and the restart, with the plugin root of step 3 of § Steps:
+
+```sh
+CLAUDE_PROJECT_DIR=<workspace root> python3 <plugin root>/context-db/bin/kit_profile.py link-repo-skills
+```
+
+Restart every session that still runs the old version: its hook links them again at the next `/clear` or compaction.
 
 `setup.sh` needs no re-run; the step 3 line with `--refresh-seeds` added shows how your seeded files differ from
 the current templates. The exception: an update that moves the ctx-store pin (and the first update that brought

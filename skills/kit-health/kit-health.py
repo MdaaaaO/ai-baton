@@ -21,7 +21,8 @@ Sections:
   3. config     — the env fact store (`.context/reference/env/`): config completeness, renamed flags,
                   a retired capability key (`slack.enabled`, `github.signed_commits`) still in config.json
   4. machine    — this machine's wiring: environment name, CLAUDE.md imports, Makefile include, memory
-                  symlink, pr-review config vs github.org, the review agents' rendered `tools:` lists (#809), required CLIs, systems.* reachable from a shell,
+                  symlink, pr-review config vs github.org, the repo skills linked into `.claude/skills`, the review agents' rendered
+                  `tools:` lists (#809), required CLIs, systems.* reachable from a shell,
                   the auto-compact backstop (`autoCompactWindow` / `CLAUDE_CODE_AUTO_COMPACT_WINDOW`),
                   free disk on `/`/`$HOME`/the scratch root with the usual build/package caches (those on the
                   same filesystem) named above DISK_WARN_PCT; the scratch dirs of ended sessions with their
@@ -1752,26 +1753,56 @@ def memory_wiring(r: Report) -> None:
         r.add(WARN, "machine", f"auto-memory: `memory_check.py` did not answer ({line or f'exit {rc}'})")
 
 
+REPO_SKILL_FAULTS = {  # why a link should not be there (`kit_profile.repo_skill_links`); `stale` is left to the next session start
+    "unnamed": "it leads into `{repo}`, a repo that `skills.link_repos` does not name",
+    "plugin": "its folder in `{repo}` holds a `.claude-plugin` directory, which Claude Code loads as a plugin, not as a skill",
+}
+REPO_SKILL_WAITS = {  # why a skill of a named repo has no link (`kit_profile.unlinked_repo_skills`)
+    "missing": "not linked yet, the next session start does it",
+    "taken": "not linked, the name is taken in `.claude/skills` (rename one of the two to have both)",
+    "plugin": "never linked, the folder holds a `.claude-plugin` directory",
+}
+
+
 def repo_skills_wiring(r: Report, ws: Path | None = None) -> None:
-    """§ 4's repo-skill row: the SessionStart hook links each `<repo>/.claude/skills/<skill>` into the workspace's
-    `.claude/skills` (`kit_profile.link_repo_skills`). A skill it could not link because the name is taken (a real
-    skill dir, a link elsewhere, or the same name in two repos) is one WARN naming it; one not linked yet only needs
-    a new session. Nothing is said on a clone install, where the hook does not apply."""
+    """§ 4's repo-skill rows: which skills of which repos the SessionStart hook has linked into the workspace's
+    `.claude/skills` (`kit_profile.link_repo_skills`), so the user sees what every session at the root loads. One ERR
+    per link that should not be there (`REPO_SKILL_FAULTS`): a session start removes it, so one still there could not be
+    removed or came back since. All else is a plain line, never a finding: the skills of a named repo that are not
+    linked and why, a named repo with none to link, and the repos with skills that `skills.link_repos` does not name,
+    with the command that names them. A malformed setting is kit-verify's error (§ 1). Nothing is said on a clone
+    install, where the hook does not apply."""
     ws = root() if ws is None else ws
     if not kit_profile.repo_skills_applicable(ws):
         return
-    unlinked = kit_profile.unlinked_repo_skills(ws)
-    taken = [u for u in unlinked if u[2] == "taken"]
-    for name, repo, _why in taken:
-        r.add(WARN, "machine", f"repo skill `{name}` in `{repo}` is not linked into `.claude/skills` — the name is taken; "
-              f"rename one of them, or remove the other if it is not wanted")
-    waiting = [u for u in unlinked if u[2] == "missing"]
-    if waiting:
-        r.raw(f"- repo skills: {len(waiting)} not linked yet ({', '.join(f'`{n}`' for n, _, _ in waiting)}) — the next session start links them")
-    if not taken:
-        total = len(kit_profile.repo_skills(ws))
-        if total:
-            r.add(OK, "machine", f"repo skills: {total - len(waiting)} of {total} linked into `.claude/skills`")
+    shown = kit_profile.shown_name
+    names, _problem = kit_profile.named_repos(ws)
+    linked: dict[str, list[str]] = {}
+    for link, repo, fault in kit_profile.repo_skill_links(ws, names):
+        if fault in REPO_SKILL_FAULTS:
+            r.add(ERR, "machine", f"repo skills: the link `{shown(link.name)}` in `.claude/skills` should not be there: "
+                  f"{REPO_SKILL_FAULTS[fault].format(repo=shown(repo))} — delete the link (a session start deletes it too; "
+                  "when it cannot, `hooks.log` in the scratch dir says why)")
+        elif not fault:
+            linked.setdefault(repo, []).append(f"`{shown(link.name)}`")
+    if linked:
+        r.add(OK, "machine", f"repo skills: {sum(map(len, linked.values()))} linked into `.claude/skills` — "
+              + "; ".join(f"`{shown(repo)}`: {', '.join(found)}" for repo, found in sorted(linked.items())))
+    waiting: dict[str, list[str]] = {}
+    for name, repo, why in kit_profile.unlinked_repo_skills(ws, names):
+        waiting.setdefault(why, []).append(f"`{shown(name)}` in `{shown(repo)}`")
+    for why, found in sorted(waiting.items()):
+        r.raw(f"- repo skills: {REPO_SKILL_WAITS[why]}: {', '.join(found)}")
+    with_skills = {repo for repo, _skill in kit_profile.repo_skills(ws, names)}
+    without = [f"`{shown(repo)}`" for repo in names if repo not in with_skills]
+    if without:
+        r.raw(f"- repo skills: named in `skills.link_repos`, but with no skill to link in this workspace: {', '.join(without)}")
+    others = kit_profile.unnamed_skill_repos(ws, names)
+    if others:
+        r.raw("- repo skills: " + ", ".join(f"`{shown(repo)}` ({n})" for repo, n in others.items()) + " — skills of repos "
+              "that `skills.link_repos` does not name: a session sees them only once it works in that repo. To link those "
+              "of a repo you trust, name it (the command sets the whole list, so take out what you do not want): "
+              f"`{kit_profile.name_repos_command(ws, names + list(others))}`")
 
 
 def agent_tools_wiring(r: Report, ws: Path | None = None) -> None:

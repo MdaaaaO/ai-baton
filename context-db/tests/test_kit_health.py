@@ -350,43 +350,115 @@ class AutoCompactCheck(unittest.TestCase):
 
 
 class RepoSkillsWiring(unittest.TestCase):
-    """`repo_skills_wiring()`: § 4 warns on a repo skill the SessionStart hook could not link into the workspace's
-    `.claude/skills/` (a taken name); one not linked yet is a plain line, a clone install says nothing."""
+    """`repo_skills_wiring()`: § 4 lists the repo skills linked into the workspace's `.claude/skills/`, an ERR only for a
+    link that should not be there (into a repo `skills.link_repos` does not name, or to a folder that holds a
+    `.claude-plugin`). Everything else is a plain line, the repos that are not named with the command that names them; a
+    clone install says nothing."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.ws = Path(self.tmp.name).resolve()
+        self.store = self.ws / ".context"
+        (self.store / "reference" / "env").mkdir(parents=True)
+        patched = mock.patch.dict(os.environ, {"CONTEXT_ROOT": str(self.store)})
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.name_repos("alpha", "beta")
         for repo, name in (("alpha", "crafting"), ("alpha", "shared"), ("beta", "stash")):
-            d = self.ws / repo / ".claude" / "skills" / name
-            d.mkdir(parents=True)
-            (d / "SKILL.md").write_text(f"---\nname: {name}\n---\n", encoding="utf-8")
-        (self.ws / ".claude" / "skills" / "shared").mkdir(parents=True)  # the workspace's own: a name clash
+            self.skill(repo, name)
+        self.dst = self.ws / ".claude" / "skills"
+        (self.dst / "shared").mkdir(parents=True)  # the workspace's own: a name clash
         self.kh = load_kit_health()
+
+    def skill(self, repo: str, name: str) -> Path:
+        d = self.ws / repo / ".claude" / "skills" / name
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(f"---\nname: {name}\n---\n", encoding="utf-8")
+        return d
+
+    def name_repos(self, *repos: str) -> None:
+        (self.store / "reference" / "env" / "config.json").write_text(
+            json.dumps({"environment": "ci", "skills": {"link_repos": list(repos)}}), encoding="utf-8")
 
     def check(self):
         r = self.kh.Report()
         self.kh.repo_skills_wiring(r, self.ws)
         return r, "\n".join(r.lines)
 
-    def test_a_name_clash_is_one_warning_naming_the_skill_and_repo(self):
+    def counts(self, r) -> tuple[int, int, int]:
+        return r.counts[self.kh.ERR], r.counts[self.kh.WARN], r.counts[self.kh.OK]
+
+    def test_the_linked_skills_are_listed_by_repo(self):
+        (self.dst / "shared").rmdir()
         kit_profile.link_repo_skills(self.ws)
         r, text = self.check()
-        self.assertEqual(r.counts[self.kh.WARN], 1, text)
+        self.assertEqual(self.counts(r), (0, 0, 1), text)
+        self.assertIn("3 linked into `.claude/skills` — `alpha`: `crafting`, `shared`; `beta`: `stash`", text)
+        self.assertEqual(len(r.lines), 1, text)
+
+    def test_a_name_clash_and_a_skill_not_linked_yet_are_plain_lines_with_the_reason(self):
+        r, text = self.check()
+        self.assertEqual(self.counts(r), (0, 0, 0), text)
+        self.assertIn("the name is taken in `.claude/skills` (rename one of the two to have both): `shared` in `alpha`", text)
+        self.assertIn("not linked yet, the next session start does it: `crafting` in `alpha`, `stash` in `beta`", text)
+        kit_profile.link_repo_skills(self.ws)
+        r, text = self.check()
+        self.assertEqual(self.counts(r), (0, 0, 1), text)
+        self.assertIn("2 linked", text)
         self.assertIn("`shared` in `alpha`", text)
+        self.assertNotIn("not linked yet", text)
 
-    def test_not_yet_linked_is_a_plain_line_not_a_warning(self):
-        r, text = self.check()
-        self.assertEqual(r.counts[self.kh.WARN], 1, text)  # only the clash
-        self.assertIn("not linked yet", text)
-        self.assertIn("`stash`", text)
-
-    def test_all_linked_is_ok(self):
-        (self.ws / ".claude" / "skills" / "shared").rmdir()
+    def test_a_repo_that_is_not_named_is_information_with_the_command(self):
+        self.name_repos("beta")
+        self.skill("gamma", "extra")
         kit_profile.link_repo_skills(self.ws)
         r, text = self.check()
-        self.assertEqual((r.counts[self.kh.WARN], r.counts[self.kh.OK]), (0, 1), text)
-        self.assertIn("3 of 3 linked", text)
+        self.assertEqual(self.counts(r), (0, 0, 1), text)  # no finding: nothing to walk
+        self.assertEqual(r.findings, [])
+        self.assertIn("`alpha` (2), `gamma` (1) — skills of repos that `skills.link_repos` does not name", text)
+        self.assertIn("""`python3 $BATON/context-db/bin/kb.py config-set skills.link_repos '["beta", "alpha", "gamma"]'`""", text)
+
+    def test_nothing_named_and_no_repo_with_skills_says_nothing(self):
+        for repo in ("alpha", "beta"):
+            shutil.rmtree(self.ws / repo)
+        self.name_repos()
+        r, text = self.check()
+        self.assertEqual(r.lines, [], text)
+
+    def test_a_named_repo_without_a_skill_is_information(self):
+        self.name_repos("alpha", "beta", "not-cloned-here")
+        r, text = self.check()
+        self.assertEqual(self.counts(r), (0, 0, 0), text)
+        self.assertIn("with no skill to link in this workspace: `not-cloned-here`", text)
+
+    def test_a_link_into_a_repo_that_is_not_named_is_an_error(self):
+        kit_profile.link_repo_skills(self.ws)
+        self.name_repos("alpha")  # and no session start has removed the link, or none could
+        r, text = self.check()
+        self.assertEqual(self.counts(r), (1, 0, 1), text)
+        self.assertIn("the link `stash` in `.claude/skills` should not be there: it leads into `beta`, a repo that "
+                      "`skills.link_repos` does not name — delete the link", r.findings[0][2])
+        self.assertIn("1 linked into `.claude/skills` — `alpha`: `crafting`", text)
+
+    def test_a_link_to_a_folder_that_holds_a_claude_plugin_dir_is_an_error(self):
+        kit_profile.link_repo_skills(self.ws)
+        (self.ws / "beta" / ".claude" / "skills" / "stash" / ".claude-plugin").mkdir()
+        r, text = self.check()
+        self.assertEqual(self.counts(r), (1, 0, 1), text)
+        self.assertIn("the link `stash`", r.findings[0][2])
+        self.assertIn("its folder in `beta` holds a `.claude-plugin` directory", r.findings[0][2])
+        self.assertNotIn("never linked", text)  # not while the link is there
+        kit_profile.link_repo_skills(self.ws)  # the next session start
+        r, text = self.check()
+        self.assertEqual(self.counts(r), (0, 0, 1), text)
+        self.assertIn("never linked, the folder holds a `.claude-plugin` directory: `stash` in `beta`", text)
+
+    def test_a_folder_name_reaches_the_report_spelled_on_one_line(self):
+        self.skill("alpha", "two\nlines")
+        r, text = self.check()
+        self.assertIn('`"two\\nlines"` in `alpha`', text)
+        self.assertTrue(all(len(line.splitlines()) == 1 for line in r.lines), r.lines)
 
     def test_a_clone_install_says_nothing(self):
         (self.ws / ".claude" / "WORKSPACE.md").write_text("rules\n", encoding="utf-8")
