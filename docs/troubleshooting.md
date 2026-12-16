@@ -175,6 +175,9 @@ A `macos n/3` check of `ci` that ends `cancelled` with no steps and the annotati
 of type hosted even after multiple attempts" never got a machine: GitHub drops a job its hosted pool cannot serve in
 about 15 minutes, whatever the job's `timeout-minutes` says. Nothing to fix in the change. `ci-retry.yml` re-runs the
 failed jobs of such a run on its own, and the next attempt takes the other macOS pool (`docs/contributing.md`
-§ Where CI runs); its notice in the `ci-retry` run says what it decided. It stops after the fourth attempt, and it
-leaves a run alone when any other job failed, when a newer push or a person cancelled the run, or when the pull
-request's head moved on — re-run such a run by hand (*Re-run failed jobs*) once the real failure is fixed.
+§ Where CI runs); its notice in the `ci-retry` run says what it decided. It retries at least once per run (more,
+up to four attempts, only if a re-run's completion starts `ci-retry` again — not yet observed), and it leaves a run
+alone when any other job failed, when a newer push or a person cancelled the run, or when the pull request's head
+moved on. Re-run by hand (*Re-run failed jobs*) only when another job really failed and its fix is in, or when the
+last automatic attempt was dropped too. A run a newer push superseded, or one whose pull request moved on, needs
+nothing: the newer run is the one that counts, and re-running the old one would cancel it.

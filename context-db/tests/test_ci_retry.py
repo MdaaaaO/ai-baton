@@ -1,8 +1,9 @@
 """.github/scripts/ci-retry.sh and .github/workflows/ci-retry.yml — re-run a `ci` run's failed jobs only when every job
 that did not succeed is one GitHub never gave a machine. The script runs for real with a stub `gh` first on PATH
-(no network, no token) that answers from recorded, trimmed API answers of real `ci` runs (run ids, job names and
-shapes kept; job ids renumbered; fields cut to the ones the script reads) and logs every call, so a test sees
-whether the re-run was requested.
+(no network, no token) that answers from trimmed API answers and logs every call, so a test sees whether the re-run
+was requested. The job lists are recorded from real `ci` runs (job names and shapes kept; job ids renumbered; fields
+cut to the ones the script reads); the run around them — its id, event and conclusion, the annotations, the other
+jobs beside them — is composed per case, so a run id names where a job list came from, not that run's whole answer.
 Stdlib unittest. Run: make -C .claude/context-db test."""
 from __future__ import annotations
 import json
@@ -130,11 +131,11 @@ class CiRetry(unittest.TestCase):
                             [{"annotation_level": "failure", "message": (notes or {}).get(j["id"], DROPPED)}])
         self.answer(RERUN.format(repo=REPO, run=run_id), "", method="POST")
 
-    def pull_request(self, branch, *, newest, open_prs):
+    def pull_request(self, branch, *, newest, open_prs, ref=None):
         self.answer(f"repos/{REPO}/actions/workflows/{WF_ID}/runs?branch={branch.replace('/', '%2F')}&event=pull_request&per_page=1",
                     {"total_count": 3, "workflow_runs": [{"id": newest}]})
         self.answer(f"repos/{REPO}/commits/{self.sha}/pulls",
-                    [{"number": n, "state": state, "head": {"ref": branch, "sha": head}} for n, state, head in open_prs])
+                    [{"number": n, "state": state, "head": {"ref": ref or branch, "sha": head}} for n, state, head in open_prs])
 
     # --- running the script -----------------------------------------------------------------------------------
     def decide(self, **env) -> str:
@@ -194,6 +195,31 @@ class CiRetry(unittest.TestCase):
                 self.given(49709670365, ONE_DROPPED, notes={70009: note})
                 self.assertNoRerun(self.decide(), "was cancelled before it got a machine, not dropped")
 
+    def test_a_bare_job_with_an_unknown_or_no_annotation_is_a_warning(self):
+        # a bare job in a FAILED run that no known cancel explains: an anomaly or GitHub's new wording, never a quiet no
+        for body in ([], [{"message": "The job was not picked up by a hosted runner"}]):
+            with self.subTest(body=body):
+                self.given(49838472900, ONE_DROPPED)
+                self.answer(f"repos/{REPO}/check-runs/70009/annotations?per_page=100", body)
+                self.assertNoRerun(self.decide(), "unrecognised annotation on job 'macos 2/3", level="warning")
+
+    def test_the_drop_annotation_matches_in_any_case(self):
+        self.given(49838472900, ONE_DROPPED, notes={70009: DROPPED.lower()})
+        self.decide()
+        self.assertTrue(self.reran(), self.calls())
+
+    def test_a_drop_needs_every_part_of_the_bare_shape(self):
+        # cancelled AND no steps AND no runner: drop any one and the job ran, whatever its annotation says
+        for odd in (job(70009, M2, "cancelled", 0, 3), job(70009, M2, "cancelled", 1000027045, 0),
+                    job(70009, M2, "failure", 0, 0)):
+            with self.subTest(job=odd):
+                self.given(49838472900, [*ONE_DROPPED[:8], odd, ONE_DROPPED[9]])
+                self.assertNoRerun(self.decide(), "after it got a machine")
+
+    def test_a_job_not_yet_completed_is_not_rerun(self):
+        self.given(49838472900, [*ONE_DROPPED[:8], job(70009, M2, "cancelled", 0, 0, status="in_progress"), ONE_DROPPED[9]])
+        self.assertNoRerun(self.decide(), f"job '{M2}' is in_progress")
+
     def test_a_job_cancelled_while_it_ran_is_not_a_drop(self):
         self.given(49706000551, BY_NEWER_PUSH, notes={70024: BY_PUSH})
         self.assertNoRerun(self.decide(), "job 'test-isolation' concluded cancelled after it got a machine")
@@ -212,27 +238,43 @@ class CiRetry(unittest.TestCase):
         self.given(49838472900, ONE_DROPPED, attempt=1, latest=2, status="completed")
         self.assertNoRerun(self.decide(RUN_ATTEMPT=1), "attempt 2 has started since")
 
+    def test_an_older_attempt_is_judged_by_its_own_answer(self):
+        # the latest attempt still runs; the one that finished is judged on its own status and jobs
+        self.given(49838472900, ONE_DROPPED, attempt=1, latest=2)
+        self.answer(f"repos/{REPO}/actions/runs/49838472900",
+                    {"id": 49838472900, "status": "in_progress", "conclusion": None, "run_attempt": 2, "event": "push",
+                     "head_sha": "58fcae537da6e4fa74a858854dcc7f12cb4a27ad", "head_branch": "main", "workflow_id": WF_ID})
+        self.assertNoRerun(self.decide(RUN_ATTEMPT=1), "attempt 2 has started since")
+
     def test_a_run_still_going_is_not_rerun(self):
         self.given(49838472900, ONE_DROPPED, status="in_progress", conclusion=None)
         self.assertNoRerun(self.decide(), "the run is in_progress")
 
     def test_api_errors_warn_and_never_rerun(self):
-        cases = {
-            "the run": f"repos/{REPO}/actions/runs/49838472900",
-            "the jobs": f"repos/{REPO}/actions/runs/49838472900/attempts/1/jobs?per_page=100",
-            "the annotations": f"repos/{REPO}/check-runs/70009/annotations?per_page=100",
+        run, pr = 49838472900, 49709670365
+        push = lambda: self.given(run, ONE_DROPPED)  # noqa: E731
+        older = lambda: self.given(run, ONE_DROPPED, attempt=1, latest=2)  # noqa: E731
+        cases = {  # every GET the script makes
+            "the run": (push, f"repos/{REPO}/actions/runs/{run}"),
+            "the attempt": (older, f"repos/{REPO}/actions/runs/{run}/attempts/1"),
+            "the jobs": (push, f"repos/{REPO}/actions/runs/{run}/attempts/1/jobs?per_page=100"),
+            "the annotations": (push, f"repos/{REPO}/check-runs/70009/annotations?per_page=100"),
+            "the branch's runs": (lambda: self.given_pr(newest=pr, open_prs=[(42, "open", self.sha)]),
+                                  f"repos/{REPO}/actions/workflows/{WF_ID}/runs?branch=fix%2Fretry-dropped-job&event=pull_request&per_page=1"),
+            "the pulls": (lambda: self.given_pr(newest=pr, open_prs=[(42, "open", self.sha)]),
+                          f"repos/{REPO}/commits/{self.sha}/pulls"),
         }
-        for what, path in cases.items():
+        for what, (setup, path) in cases.items():
             for broken in (None, "<html>502 Bad Gateway</html>", "null"):
                 with self.subTest(what=what, answer=broken):
-                    self.given(49838472900, ONE_DROPPED)
+                    setup()
                     key = self.answers / re.sub(r"[^A-Za-z0-9._-]", "_", f"GET {path}")
                     if broken is None:
                         key.unlink()
                     else:
                         key.write_text(broken)
                     (self.answers / "calls.log").unlink(missing_ok=True)
-                    self.assertNoRerun(self.decide(), path, level="warning")
+                    self.assertNoRerun(self.decide(RUN_ATTEMPT=1), path, level="warning")
 
     def test_a_page_that_misses_jobs_is_unreadable_not_green(self):
         self.given(49838472900, ONE_DROPPED)
@@ -284,6 +326,14 @@ class CiRetry(unittest.TestCase):
         self.given_pr(newest=49710350360, open_prs=[(42, "open", self.sha)])
         self.assertNoRerun(self.decide(), "a newer ci run (49710350360) exists")
 
+    def test_two_open_pull_requests_at_the_head_are_not_rerun(self):
+        self.given_pr(newest=49709670365, open_prs=[(42, "open", self.sha), (43, "open", self.sha)])
+        self.assertNoRerun(self.decide(), "more than one open pull request")
+
+    def test_an_open_pull_request_of_another_branch_does_not_count(self):
+        self.given_pr(newest=49709670365, open_prs=[(44, "open", self.sha)], ref="other/branch")
+        self.assertNoRerun(self.decide(), "no open pull request")
+
     def test_a_closed_pull_request_is_not_rerun(self):
         self.given_pr(newest=49709670365, open_prs=[(42, "closed", self.sha)])
         self.assertNoRerun(self.decide(), "no open pull request")
@@ -314,6 +364,18 @@ class CiRetryWorkflow(unittest.TestCase):
         self.assertIn("MAIN_SHA: ${{ github.sha }}", self.CODE)
         self.assertIn('"repos/$REPO/contents/.github/scripts/ci-retry.sh?ref=$MAIN_SHA"', self.CODE)
         self.assertIn('bash "$RUNNER_TEMP/ci-retry.sh"', self.CODE)
+
+    def test_the_script_judges_the_ci_run_with_the_workflow_token(self):
+        # the run and attempt are the EVENT's (github.run_id / run_attempt would be ci-retry's own)
+        env = self.CODE.split("        env:\n", 1)[1].split("        run: |", 1)[0]
+        pairs = dict(re.findall(r"^ {10}(\w+): (.+?)(?:  #.*)?$", env, re.M))
+        self.assertEqual(pairs, {"GH_TOKEN": "${{ github.token }}", "REPO": "${{ github.repository }}",
+                                 "RUN_ID": "${{ github.event.workflow_run.id }}",
+                                 "RUN_ATTEMPT": "${{ github.event.workflow_run.run_attempt }}",
+                                 "MAIN_SHA": "${{ github.sha }}"})
+
+    def test_a_failed_fetch_is_a_warning_not_a_red_run(self):
+        self.assertRegex(self.CODE, r'> "\$RUNNER_TEMP/ci-retry\.sh" \\\n +\|\| \{ echo "::warning title=ci-retry::[^"]*"; exit 0; \}\n')
 
     def test_no_expression_inside_the_shell(self):
         run = self.CODE.split("run: |\n", 1)[1]

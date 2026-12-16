@@ -8,13 +8,15 @@
 #
 # A job counts as dropped only when ALL of these hold for it in the run's latest attempt: it concluded
 # `cancelled`, it has no steps and no runner (runner_id 0 or null), and its check run carries GitHub's
-# annotation "... not acquired by Runner ...". A job cancelled in the queue by a newer push or by a person looks
-# the same in every field but the annotation, so the annotation is what decides.
+# annotation "... not acquired by Runner ..." (any case). A job cancelled in the queue by a newer push or by a person
+# looks the same in every field but the annotation ("... higher priority waiting request ...", "... canceled by @..."),
+# so the annotation is what decides; a bare job with any other annotation, or none, is a warning and no re-run.
 #
 # It re-runs only when, in this order:
 #   - the run completed with conclusion `failure` (a run a newer push or a person cancelled concludes `cancelled`);
-#   - the attempt that just finished is below CI_RETRY_MAX_ATTEMPTS (default 4: four attempts in all) — a re-run's
-#     completion starts this workflow again, so this cap is what ends the loop;
+#   - the attempt that just finished is below CI_RETRY_MAX_ATTEMPTS (default 4: four attempts in all) — the cap
+#     that ends the loop IF a re-run's completion starts ci-retry.yml again (unproven for a re-run asked with
+#     github.token, see the workflow's header; without it there is one automatic retry per run);
 #   - every job that is neither `success` nor `skipped` is dropped (one job whose steps ran, or one cancelled
 #     for any other reason, and nothing is re-run);
 #   - for a pull_request run: it is the newest `ci` run of its branch, and an open pull request still has the
@@ -23,7 +25,8 @@
 # Every "no" is one `::notice` line saying why; an API answer that is missing or unreadable is one `::warning`
 # line and no re-run, never a guess. Exit status is 0 either way: this script never turns a run red.
 # It reads job metadata only — no checkout, no code of the run it judges. Needs: actions write (the re-run;
-# read for runs and jobs), checks read (annotations), pull-requests read + contents read (the head check).
+# read for runs and jobs), checks read (annotations), pull-requests read (the head check); the workflow's
+# contents read is for fetching this script.
 set -uo pipefail
 
 : "${REPO:?}" "${RUN_ID:?}"
@@ -79,9 +82,13 @@ while IFS=$'\t' read -r id name jstatus jconclusion shape; do
   [ "$shape" = bare ] || no "job '$name' concluded $jconclusion after it got a machine"
   get notes "repos/$REPO/check-runs/$id/annotations?per_page=100" \
     'if type != "array" then error("not a list") else [.[] | (.message // "") | gsub("[\\r\\n]"; " ")] | join(" | ") end'
-  [[ "$notes" == *"not acquired by Runner"* ]] \
-    || no "job '$name' was cancelled before it got a machine, not dropped (${notes:-no annotation})"
-  dropped+=("$name")
+  # GitHub's wording, any case: a drop; a cancel by a newer push or a person: no; anything else is unknown, so a warning
+  case "${notes,,}" in
+    *"not acquired by runner"*) dropped+=("$name") ;;
+    *"higher priority waiting request"* | *"canceled by @"*)
+      no "job '$name' was cancelled before it got a machine, not dropped ($notes)" ;;
+    *) warn "unrecognised annotation on job '$name', which never got a machine (${notes:-none})" ;;
+  esac
 done <<< "$jobs"
 
 [ "$attempt" = "$latest" ] || no "every bad job was dropped, but attempt $latest has started since"
