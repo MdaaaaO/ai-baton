@@ -3,8 +3,8 @@ name: sign-queue
 description: "Commits and pushes in a signed-commits repo from a process with no signing identity: enqueues a job drained on the host by `make sign`. Use when committing, pushing or rebasing there, or when asked why signing happens on the host. Inert when `systems.signed_commits` is false."
 compatibility: "Designed for Claude Code; needs signed_commits (systems.*)"
 metadata:
-  version: "28"
-  updated: "2026-11-04"
+  version: "29"
+  updated: "2026-12-16"
   reviewed: "2026-11-04"
   requires: "signed_commits"
 ---

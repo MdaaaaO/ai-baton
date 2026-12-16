@@ -2,8 +2,8 @@
 name: epic-discover
 description: "Opens an epic with the owner: goal interview rounds plus constraints, risks, verification plan, caps and grants; writes tracking issue, context doc, task ledger. Use when starting an epic or a swarm. Not for one ticket (`ticket-open`) or child tickets."
 metadata:
-  version: "2"
-  updated: "2026-11-10"
+  version: "3"
+  updated: "2026-12-16"
   reviewed: "2026-11-10"
 user-invocable: true
 argument-hint: "<the epic's request> [<owner/repo>]"
