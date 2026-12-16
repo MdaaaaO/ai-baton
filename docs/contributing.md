@@ -305,8 +305,8 @@ no machine in about 15 minutes (no steps, the annotation "not acquired by Runner
 says — that limit counts from the moment a machine has the job. `ci-retry.yml` runs when `ci` completes with
 `failure`: when every job that did not succeed was dropped that way, it re-runs the failed jobs, so the next attempt
 goes to the other pool; a job whose steps ran, a run cancelled by a newer push or by a person, a pull request whose
-head moved on, or a fourth attempt, and it does nothing and says why in one notice (whether a re-run's
-completion starts `ci-retry` again, so that the cap matters, is not yet observed: `ci-retry.yml`'s header). The decision is
+head moved on, or a fourth attempt, and it does nothing and says why in one notice. A re-run's completion starts
+`ci-retry` again, so the cap of four attempts is what ends the loop. The decision is
 `.github/scripts/ci-retry.sh` (main's copy, read through the API; `tests/test_ci_retry.py` runs it on recorded
 answers, and `CI_RETRY_DRY=1 REPO=<o>/<r> RUN_ID=<id> .github/scripts/ci-retry.sh` asks it about a real run without
 re-running anything).

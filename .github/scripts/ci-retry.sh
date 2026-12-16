@@ -14,9 +14,8 @@
 #
 # It re-runs only when, in this order:
 #   - the run completed with conclusion `failure` (a run a newer push or a person cancelled concludes `cancelled`);
-#   - the attempt that just finished is below CI_RETRY_MAX_ATTEMPTS (default 4: four attempts in all) — the cap
-#     that ends the loop IF a re-run's completion starts ci-retry.yml again (unproven for a re-run asked with
-#     github.token, see the workflow's header; without it there is one automatic retry per run);
+#   - the attempt that just finished is below CI_RETRY_MAX_ATTEMPTS (default 4: four attempts in all) — a re-run's
+#     completion starts ci-retry.yml again (see its header), so this cap is what ends the loop;
 #   - every job that is neither `success` nor `skipped` is dropped (one job whose steps ran, or one cancelled
 #     for any other reason, and nothing is re-run);
 #   - for a pull_request run: it is the newest `ci` run of its branch, and an open pull request still has the

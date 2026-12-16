@@ -8,11 +8,12 @@
 # did not succeed was dropped that way — never after a job whose steps ran, never for a run a newer push or a
 # person cancelled, never past four attempts in all, never for a pull request whose head moved on. The script
 # holds the whole decision and says why in one notice line; a missing or unreadable API answer is a warning and
-# no re-run. Not yet shown: whether a re-run asked with github.token fires `workflow_run` when it completes
-# (GitHub starts no workflow for most events github.token causes; auto-merge.yml uses a PAT for that reason). If
-# it does, this workflow judges every attempt up to the cap of four and auto-merge sees the green one; if it does
-# not, there is one automatic retry per run, and auto-merge waits for the pull request's next event or the owner.
-# Check it on the first real retry after merge and record the answer here.
+# no re-run.
+#
+# A re-run asked for with github.token does fire `workflow_run` when it completes, unlike a push or a merge by that
+# token (the reason auto-merge.yml uses a PAT). Tried on 2026-12-16: a `pr-title` run that github-actions[bot] re-ran
+# started auto-merge four seconds after it ended. So this workflow judges every attempt, the cap of four is what ends
+# the loop, and auto-merge sees the attempt that went green.
 #
 # Runs on GitHub-hosted runners like every workflow (docs/contributing.md § Where CI runs). `workflow_run` always
 # executes the copy of this file on main; the job checks out nothing and reads main's copy of the script through
