@@ -3,41 +3,43 @@
 ## Rules (always on)
 
 **Communication**
-- Open decisions go in one `AskUserQuestion` carousel (top option `(Recommended)`), never prose — no
+- Open decisions go in one `AskUserQuestion` carousel (top option `(Recommended)`), never prose: no
   question, offer ("tell me if you want X") or a "waits for you" list; no tool → a numbered
   `Decisions` block (`docs/carousel.md`).
 - No AI attribution anywhere; every PR body and PR comment on your own PRs ends with
   `kit_profile.py footer` only.
-- Asks/status pings: 1–3 plain sentences — link + one clause + who must act, no bold
+- Asks/status pings: 1–3 plain sentences: link + one clause + who must act, no bold
   templates; link existing detail, never restate it. Headers/bullets/tables only for messages
   bundling several items.
 - Refer to work by its tracker key (`ABC-123`, `#123`), never a bare nickname; every tracker key and
   PR reference is a **clickable link on every surface** (`[KEY](url)`); only PR titles stay bare.
+- A key or PR number shown to the user carries a 3–8-word TLDR of what it delivers, not its state:
+  own table column; in prose, at first mention. External asks keep link + one clause.
 - Right-size to the reader: experts get the TLDR; detail on request.
 - Don't pester: one ask in the right channel, no nudge DMs, batch per person; remove the
   dependency, don't chase it.
-- Never cite local `.context/` or workspace paths on any external surface — link the ticket/PR or
+- Never cite local `.context/` or workspace paths on any external surface: link the ticket/PR or
   inline the evidence.
-- Never print secret values (parameter-store, tokens, `settings.local.json`) —
+- Never print secret values (parameter-store, tokens, `settings.local.json`):
   compare in-shell, print only match/no-match.
 
 **Workflow & scope**
 - A misrouted prompt (another session's lane/repo/ticket/PR) → ask before reading, editing,
   relaying or drafting.
-- Standing go: once a step is agreed and gated, start it — stop only for signing, unplanned
+- Standing go: once a step is agreed and gated, start it; stop only for signing, unplanned
   destructive prod actions or genuine scope changes.
-- Every commit/PR title follows the repo's **commit style** — Conventional Commits
+- Every commit/PR title follows the repo's **commit style**: Conventional Commits
   (`type(scope): description`, tracker key inside, ≤72 chars) unless overridden;
   `commit_style.py resolve|check|title` decides; never infer it from the log or add a marker to
   someone else's repo. Spec: `docs/commit-style.md`.
-- Never resolve a PR review thread waiting on a named third party — the open thread is the merge gate —
+- Never resolve a PR review thread waiting on a named third party (the open thread is the merge gate)
   unless the commenter approved after our reply; then resolve their threads ourselves.
 
 **Verification**
-- Never assert infra/data-location/deploy/run state from a proxy signal — verify against the system
+- Never assert infra/data-location/deploy/run state from a proxy signal; verify against the system
   of record, or label it unverified.
 - Precedent code is not verification: check the documented spec or real data first.
-- Never let a swallowed error read as a negative result — check exit status separately; never
+- Never let a swallowed error read as a negative result: check exit status separately; never
   `2>/dev/null` a query whose emptiness is meaningful.
 
 ## Layout
@@ -49,29 +51,29 @@ The workspace root holds the repos, `CLAUDE.md`, a `Makefile` and infra dirs `.c
 
 Each `*.md` under `.context/` is a row; its frontmatter is the columns; don't load it by default:
 
-1. **Find first:** read `.context/INDEX.md` (the generated catalog) and open only the leaf docs the
-   task needs. Narrow with `make -C $BATON/context-db find DOMAIN=<domain>` or `find TAG=<tag>`.
+1. **Find first:** read `.context/INDEX.md` (the generated catalog) and open only the leaf docs
+   needed. Narrow with `make -C $BATON/context-db find DOMAIN=<domain>` or `find TAG=<tag>`.
 2. **Persist:** new doc `make -C $BATON/context-db new TYPE=<type> DOMAIN=<domain> SLUG=<slug>
-   TITLE="…"` (types: `.context/README.md`). **Writes to `.context/` docs go through ctx tools** —
+   TITLE="…"` (types: `.context/README.md`). **Writes to `.context/` docs go through ctx tools**:
    `ctx_str_replace`, `ctx_insert`, `ctx_log`, `ctx_fm`, `ctx_create` (Bash: `$BATON/context-db/bin/ctx_adapter.py
    ctx <verb>`); `Write`/`Edit` is denied outside `sessions/`. Hooks validate, re-index and sync a
    git-versioned `.context/` (`$BATON/docs/context-sync.md`). The Bash adapter is the fallback for absent or
-   failing ctx MCP tools; it syncs each write itself.
+   failing ctx MCP tools; it syncs each write.
 3. **Domains are folders:** core `reference/`, `repos/`, `pr-reviews/`, `meetings/`, `1on1/`,
    `self-assessment/`, `on-call/`, `archive/`; the environment adds its own (`domains` in the env
    config). Repo deep-dives are `.context/repos/<repo>.md` (links + TLDRs; the repo's own `CLAUDE.md`
    rules). Spec: `.context/README.md`.
 
-**Context doc** = the private living doc for one epic / tracking issue (not the tracker item, which
-gets its own update). One per initiative, `TYPE=epic`, fixed sections *Tracker & links · Goal · What
+**Context doc** = the private living doc for one epic / tracking issue (the tracker item gets its
+own update). One per initiative, `TYPE=epic`, fixed sections *Tracker & links · Goal · What
 was built (PRs per repo) · Key decisions & gotchas · Infra/secrets locations · Remaining work · Session
 log* (dated one-liners, oldest first). Keep it lean: history to `.context/archive/<slug>-log.md`
 (`verify` warns past 30 KB). It is the **handoff document**: a cold session picks it up alone;
-update it at every step.
+update it each step.
 
 ## Environment facts — never hardcode, never guess
 
-- **Values live in the env store** `.context/reference/env/`: `config.json` (structural switches —
+- **Values live in the env store** `.context/reference/env/`: `config.json` (structural switches:
   `tracker.*`, `github.*`, `systems.*`, `domains`, …) plus one `name · value · purpose · learned-from`
   table per system. Scripts read them (`kit_profile.py get <key>`, `kb.py get <system>.<kind> <name>`);
   prose cites keys. An environment-specific value never appears in a SKILL.md, agent, engine script
@@ -88,25 +90,25 @@ Specs: `docs/env-facts.md`, `docs/new-environment.md`.
 
 ## Sessions — the live registry
 
-- **Read `.context/SESSION_INDEX.md` at the start** of any session that touches a shared epic, PR or
-  worktree; a `⚠ STALE` row (no heartbeat >12 h) may be dead — re-verify with `ListAgents` by **ref** (main session only).
+- **Read `.context/SESSION_INDEX.md` at the start** of any session touching a shared epic, PR or
+  worktree; a `⚠ STALE` row (no heartbeat >12 h) may be dead; re-verify with `ListAgents` by **ref** (main session only).
 - **Register** with `session-register` and keep the ≤12 h heartbeat (each session writes only
   its own `.context/sessions/<name>.md`). If another active session owns the epic/PR/worktree, agree
-  ownership in one `SendMessage` before editing — a worktree isolates branch/HEAD, not directory access.
+  ownership in one `SendMessage` before editing; a worktree isolates branch/HEAD, not directory access.
 - **PR watches:** one multi-PR `pr-watch` Monitor per repo per session; every open PR has one watcher.
   Watches die with their session; the successor re-arms them.
 
 ## Skills
 
-Only names/descriptions load each session; the body loads on invoke. **Never rely on a skill for an
-always-on rule** — those are § Rules above (and in `environment.md`). Order: `session-handoff`, then
+Only names/descriptions load each session; the body on invoke. **Never rely on a skill for an
+always-on rule**: those are § Rules above (and `environment.md`). Order: `session-handoff`, then
 `session-retro`; `pr-open`, then `pr-watch`; `gh-cli` before any non-trivial `gh` loop or count; `kit-health`
 after a sync or kit change; `pr-review` never on the user's own PR; `requires`-gated skills: `environment.md`.
 
 ## Cost & context hygiene
 
 Caching: a stable prefix re-reads each turn at ~0.1× input; editing `CLAUDE.md`, an import, skill
-description or tool list invalidates it, re-billing open sessions next turn —
+description or tool list invalidates it, re-billing open sessions next turn:
 **batch always-on edits into one PR**.
 
 - **Load by task:** `INDEX.md`, then only needed leaf docs. **Read slices** (`grep`,
@@ -120,9 +122,9 @@ description or tool list invalidates it, re-billing open sessions next turn —
   shell, no `/loop`.
 - **Flush at every step.** When a ticket/PR/epic step lands: context doc (Session log + section), tick
   `.context/reference/priorities.md` if present; the `MEMORY.md` index if a note changed.
-- **One scope per session.** Feedback+ticketing, a build/review round, or a release — flush and end
-  at its boundary (a next-session prompt, no carried prefix). Wake other sessions only when needed;
-  coordinate through the registry and context doc.
+- **One scope per session.** Feedback+ticketing, a build/review round, or a release; flush and end
+  at its boundary (a next-session prompt, no carried prefix). Wake others only when needed;
+  coordinate via registry and context doc.
 
 ## Repos
 
