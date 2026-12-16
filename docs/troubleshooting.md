@@ -13,7 +13,7 @@ Runs three things every session: `kit_profile.py session-env` (exports the plugi
 install) and `kit_profile.py link-repo-skills` (see the end of this section). The hook always `exit 0`s — Claude Code itself never sees it as failed — so the only signal is what it
 prints and where its stderr went:
 
-- **A failing call** leaves one line in `<scratch>/hooks.log`, as every command of `hooks/hooks.json` does (§ The
+- **A failing call** leaves one line in `<scratch>/hooks.log`, as every command of `hooks/hooks.json` and of `settings.json` does (§ The
   hooks log below); `link-repo-skills` also keeps its notes there when it passes. Find the scratch directory the
   same way any skill does:
 
@@ -38,22 +38,23 @@ never touches a real skill dir. A name that is already taken is skipped with one
 linked` line in `hooks.log`, and `/kit-health` § 4 warns about it. It does nothing on a clone install, where
 `.claude/` is the kit checkout itself.
 
-### The hooks log (`hooks/hooks.json`)
+### The hooks log (both installs)
 
-Every command in `hooks/hooks.json` runs through `hooks/log-fail.sh`. A command that exits non-zero leaves one
+Every command in `hooks/hooks.json` (plugin) and in the root `settings.json` (clone) runs through `hooks/log-fail.sh`. A command that exits non-zero leaves one
 line in `<scratch>/hooks.log`: `<UTC time> hook <command> exit <code>: <error line>`, the error line cut to 200
 characters (the first stderr line, or the last when the first opens a Python traceback). The line never holds the
 hook's input, but an error line can name a path the input gave, such as the transcript path; the log stays in your
 own scratch directory. The log is written only when it is a regular file or absent (a symlink or a FIFO is refused),
-and it takes no more lines once it reaches 1 MiB. A hook that Claude Code kills at its `timeout` leaves no line.
-A clone install (`settings.json`) still discards these errors.
+and it takes no more lines once it reaches 1 MiB. A hook that Claude Code kills at its `timeout` leaves no line. A clone install needs `.claude/hooks/log-fail.sh`, which
+ships with the checkout.
 
 ### SessionEnd (`settings.json`, clone only)
 
 A plugin install has no SessionEnd hook (`docs/sync.md`'s banner). On a clone, the SessionEnd hook runs
-`sync.sh` in the background with both streams thrown away and its own exit code ignored
+`sync.sh` in the background through `hooks/log-fail.sh`, with both streams thrown away and its own exit code ignored
 (`… >/dev/null 2>&1 || true`) — by design, since an async hook's output is not visible anywhere a person would
-see it. `sync.sh` does not rely on that output surfacing: it writes `.sync-status` (`ok <sha>` / `error <reason>`
+see it. The caller still sees nothing, but a non-zero exit leaves one line in `hooks.log` (§ The hooks log): exit 3,
+when another sync holds the lock, reads `hook sh <path to sync.sh> exit 3: sync.sh: skipped, lock busy — …`. `sync.sh` does not rely on that output surfacing: it writes `.sync-status` (`ok <sha>` / `error <reason>`
 / `offline …` / `pending …`) and appends to `sync.log` on every run, and `sync-check.sh` reads `.sync-status` at
 the next `session-register` so a refused pull is never silent for long. `docs/sync.md` § What `sync.sh` does has
 the full state table; to see a failure immediately rather than at the next registration, run
@@ -97,9 +98,8 @@ ctx tool answering `NO_STORE` means the store is not adopted: `python3 $BATON/co
 When a turn ends, `context-db/bin/carousel_check.py hook` reads the end of the final reply. A reply that ends on a
 prose ask in a turn with no `AskUserQuestion` call is blocked once: the model gets one `carousel check: …` line and
 answers again in the same turn, so you see one extra turn. The rule, the once-guard and what stays silent:
-`docs/carousel.md` § Two leaks that are breaches too. An input the check cannot judge blocks nothing; on a plugin
-install it leaves one line in `hooks.log` (§ The hooks log). To see what it makes of a reply, save the reply's text
-and run `python3 $BATON/context-db/bin/carousel_check.py check <file>`: it prints the ask kind, or nothing.
+`docs/carousel.md` § Two leaks that are breaches too. An input the check cannot judge blocks nothing; it leaves one line in `hooks.log` (§ The hooks log). To see what it makes of a reply, save the
+reply's text and run `python3 $BATON/context-db/bin/carousel_check.py check <file>`: it prints the ask kind, or nothing.
 
 ## 2. Start here: `/kit-health`
 
