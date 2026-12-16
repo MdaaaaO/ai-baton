@@ -26,16 +26,16 @@ inherited by the detached heartbeat). Missing id or transcript => exit 3, empty 
 treat that as "no stats", never as an error.
 
 Spend is a LIST-PRICE ESTIMATE priced per API request by the model that served it, from the built-in table
-(`MODEL_PRICES`: a dated row per model on the price page, two for Haiku 5.5, which costs more on a prompt over 100,000
+(`MODEL_PRICES`: every model on the price page, as checked on `PRICED_AT`; Haiku 5.5 costs more on a prompt over 100,000
 tokens). A cache write against the 1-hour TTL (`cache_creation.ephemeral_1h_input_tokens`) is billed at its own, higher
 rate, not the 5-minute one. A model without a row counts at the default row (Opus 5.5) and is named in the block and in
 `unpriced_models`. A workspace's own rows win: `cost.prices` in the env config (`models`, `default`, a `priced_at` date),
-and SESSION_STATS_PRICES="in,cw,cr,out[,cw_1h]" over that `default`; a default row set either way also prices Opus,
-Fable and Mythos. The 1h rate defaults to 2x the input price when a row has only 4 numbers. Subagents are billed too: every Agent/fork child writes its
-own transcript under <project>/<session-id>/subagents/*.jsonl, and those are summed into
-`subagents_cost` and `spend_total_usd_est` (main + subagents). Before 2026-09-22 the figure was
-main-session only; this session's review-runners alone cost ~3.4x the main prefix, so the total
-is the number to quote. Discounts/batch are ignored.
+and SESSION_STATS_PRICES="in,cw,cr,out[,cw_1h]" over that `default`; a default row set either way also prices every
+Opus, Fable and Mythos model. The 1h rate defaults to 2x the input price when a row has only 4 numbers. Subagents are
+billed too: every Agent/fork child writes its own transcript under <project>/<session-id>/subagents/*.jsonl, and those
+are summed into `subagents_cost` and `spend_total_usd_est` (main + subagents). Before 2026-09-22 the figure was
+main-session only; subagents can cost more than the main session, so the total is the number to quote. Discounts/batch
+are ignored.
 
 Split hint: when the avg context over the last SESSION_STATS_SPLIT_WINDOW turns (default 20)
 is >= SESSION_STATS_SPLIT_THRESHOLD tokens (default 150_000), `fmt_block`/`fmt_line` append one line
@@ -72,17 +72,17 @@ PRICED_AT = "2026-12-16"
 DEFAULT_PRICES = (4.0, 5.0, 0.2, 20.0, 8.0)  # Opus 5.5; a model id without a row counts at it too
 LONG_PROMPT = 100_000  # tokens; a request whose prompt is longer, cache reads and writes included, pays a model's second row
 # (model-id substrings, prices[, prices over LONG_PROMPT]) — first match wins. An id ends with its version: `opus-5` is no row
-# for a later opus-5-6, which `unpriced` then names.
+# for a later opus-5-6, which `unpriced` then names, and `fable-5-2` none for a dated fable-5-20260601.
 MODEL_PRICES = (
     ("fable-5-2|mythos-5-2", (8.0, 10.0, 0.2, 40.0, 16.0)),
     ("fable-5-1|mythos-5-1", (10.0, 12.5, 0.25, 50.0, 20.0)),
     ("fable-5|mythos-5", (10.0, 12.5, 1.0, 50.0, 20.0)),
     ("opus-5-5", DEFAULT_PRICES),
     ("opus-5|opus-4-8|opus-4-7|opus-4-6|opus-4-5", (5.0, 6.25, 0.5, 25.0, 10.0)),
-    ("opus-4-1|opus-4", (15.0, 18.75, 1.5, 75.0, 30.0)),
+    ("opus-4-1|opus-4-0|opus-4", (15.0, 18.75, 1.5, 75.0, 30.0)),
     ("sonnet-5-5", (2.0, 2.5, 0.1, 10.0, 4.0)),
     ("sonnet-5", (2.0, 2.5, 0.2, 10.0, 4.0)),
-    ("sonnet-4-6|sonnet-4-5|sonnet-4", (3.0, 3.75, 0.3, 15.0, 6.0)),
+    ("sonnet-4-6|sonnet-4-5|sonnet-4-0|sonnet-4", (3.0, 3.75, 0.3, 15.0, 6.0)),
     ("haiku-5-5", (0.1, 0.125, 0.01, 0.5, 0.2), (0.5, 0.625, 0.05, 2.5, 1.0)),
     ("haiku-4-5", (1.0, 1.25, 0.1, 5.0, 2.0)),
 )
@@ -110,7 +110,7 @@ def config_prices() -> dict:
     raw = raw if isinstance(raw, dict) else {}
     default = _rates(raw.get("default"))
     if raw.get("default") is not None and default is None:
-        print("session_stats: cost.prices.default is malformed (need 4 or 5 non-negative numbers) — dropped, built-in default row in use",
+        print("session_stats: cost.prices.default is malformed (need 4 or 5 non-negative numbers) — dropped, the built-in table is in use",
               file=sys.stderr)
     models = []
     for k, v in (raw.get("models") if isinstance(raw.get("models"), dict) else {}).items():
@@ -183,8 +183,9 @@ def _row(model: str | None, prompt: int = 0) -> tuple[float, float, float, float
     for key, p in config_prices()["models"] + [(k, own) for k in ("opus", "fable", "mythos") if own]:
         if key in m:
             return p
+    m = m.replace(".", "-")  # a gateway's spelling: anthropic/claude-opus-4.8
     for ids, p, *long in MODEL_PRICES:
-        if re.search(rf"(?:{ids})(?!-?\d{{1,2}}\b)", m):
+        if re.search(rf"(?:{ids})(?!\w|-\d{{1,2}}\b)", m):
             return long[0] if long and prompt > LONG_PROMPT else p
     return None
 

@@ -614,6 +614,18 @@ class UnpricedModelInTheBasis(unittest.TestCase):
         self.assertNotIn("No price row", md)
 
 
+class SampleDollars(unittest.TestCase):
+    """The smoke run of reference/metrics.md reads like a real report only while the sample's dollars are its tokens at the
+    built-in rows. A failure here after a price change: recompute `usd`, in control.sample.json too."""
+
+    def test_the_daily_sample_is_priced_from_the_table(self):
+        sample = KIT / "skills" / "cost-report" / "fixtures" / "daily.sample.json"
+        for r in json.loads(sample.read_text(encoding="utf-8"))["rows"]:
+            p = cost_report.session_stats.price_for(r["model"])
+            usd = (r["inp"] * p[0] + r["cwrite"] * p[1] + r["cached"] * p[2] + r["outp"] * p[3]) / 1e6
+            self.assertAlmostEqual(r["usd"], usd, delta=0.006, msg=f"{r['d']} {r['model']}")
+
+
 class RunDefaultReport(unittest.TestCase):
     """`run` (behind `make cost-report`) chains the SKILL's private-mode default run in one call."""
 

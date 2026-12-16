@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -57,13 +58,13 @@ PRICE_PAGE = {
     "claude-fable-5-1 claude-mythos-5-1": (10, 12.50, 20, 0.25, 50),
     "claude-fable-5 claude-mythos-5": (10, 12.50, 20, 1, 50),
     "claude-opus-5-5": (4, 5, 8, 0.20, 20),
-    "claude-opus-5 claude-opus-4-8 claude-opus-4-7 claude-opus-4-6 claude-opus-4-5-20251101": (5, 6.25, 10, 0.50, 25),
-    "claude-opus-4-1-20250805 claude-opus-4-20250514": (15, 18.75, 30, 1.50, 75),
+    "claude-opus-5 claude-opus-4-8 claude-opus-4-7 claude-opus-4-6 claude-opus-4-5": (5, 6.25, 10, 0.50, 25),
+    "claude-opus-4-1 claude-opus-4-0 claude-opus-4": (15, 18.75, 30, 1.50, 75),
     "claude-sonnet-5-5": (2, 2.50, 4, 0.10, 10),
     "claude-sonnet-5": (2, 2.50, 4, 0.20, 10),
-    "claude-sonnet-4-6 claude-sonnet-4-5-20250929 claude-sonnet-4-20250514": (3, 3.75, 6, 0.30, 15),
+    "claude-sonnet-4-6 claude-sonnet-4-5 claude-sonnet-4-0 claude-sonnet-4": (3, 3.75, 6, 0.30, 15),
     "claude-haiku-5-5": (0.10, 0.125, 0.20, 0.01, 0.50),
-    "claude-haiku-4-5-20251001": (1, 1.25, 2, 0.10, 5),
+    "claude-haiku-4-5": (1, 1.25, 2, 0.10, 5),
 }
 
 
@@ -158,14 +159,19 @@ class Transcript(unittest.TestCase):
         self.assertRegex(ss.PRICED_AT, r"^\d{4}-\d{2}-\d{2}$")
         for ids, (p_in, cw_5m, cw_1h, cr, out) in PRICE_PAGE.items():
             for model in ids.split():
-                for spelling in (model, f"{model}[1m]", f"us.anthropic.{model}-v1:0"):
+                dotted = re.sub(r"(\d)-(\d)$", r"\1.\2", model)
+                for spelling in (model, f"{model}-20260601", f"{model}@20260601", f"{model}[1m]", f"{model}-1m",
+                                 f"us.anthropic.{model}-v1:0", f"anthropic/{dotted}"):
                     self.assertEqual(ss.price_for(spelling), (p_in, cw_5m, cr, out, cw_1h), spelling)
         self.assertEqual(ss.price_for("claude-haiku-5-5", 100_000), (0.1, 0.125, 0.01, 0.5, 0.2))
         self.assertEqual(ss.price_for("claude-haiku-5-5", 100_001), (0.5, 0.625, 0.05, 2.5, 1.0))
         self.assertEqual(ss.price_for("claude-sonnet-5-5", 900_000), ss.price_for("claude-sonnet-5-5"))  # one level only
         self.assertEqual(ss.DEFAULT_PRICES, ss.price_for("claude-opus-5-5"))
-        for model in (None, "claude-next-9", "claude-opus-5-6", "claude-opus-4-10", "claude-3-7-sonnet-20250219"):
-            self.assertEqual(ss.price_for(model), ss.DEFAULT_PRICES, model)  # a later point release is not priced as the last one
+        no_row = ["anthropic/claude-opus-5.6", "claude-3-7-sonnet-20250219", "claude-fable-5-3-20270101", "claude-next-9",
+                  "claude-opus-4-10", "claude-opus-5-6"]
+        self.assertEqual(ss.unpriced(no_row), no_row)  # a later point release is not priced as the last one
+        for model in (None, *no_row):
+            self.assertEqual(ss.price_for(model), ss.DEFAULT_PRICES, model)
         os.environ["SESSION_STATS_PRICES"] = "1,2,3,4,9"
         try:
             self.assertEqual(ss.prices(), (1.0, 2.0, 3.0, 4.0, 9.0))
@@ -206,8 +212,15 @@ class Transcript(unittest.TestCase):
                 os.environ.pop("SESSION_STATS_PRICES", None)
                 self.assertEqual(ss.prices(), ss.DEFAULT_PRICES, cfg)
                 self.assertEqual(ss.price_for("claude-sonnet-4"), (3.0, 3.75, 0.3, 15.0, 6.0), cfg)
+                self.assertEqual(ss.price_for("claude-fable-5-1"), (10.0, 12.5, 0.25, 50.0, 20.0), cfg)  # its own row, not the default one
         with self._with_config(None):
             self.assertEqual(ss.priced_at(), ss.PRICED_AT)
+
+    def test_a_config_row_is_a_substring_and_the_first_match_wins(self):
+        longer, shorter = ("opus-5-5", [4, 5, 0.2, 20, 8]), ("opus-5", [5, 6.25, 0.5, 25, 10])
+        for rows in ((longer, shorter), (shorter, longer)):
+            with self._with_config({"models": dict(rows)}):
+                self.assertEqual(ss.price_for("claude-opus-5-5"), tuple(rows[0][1]), rows)
 
     def test_priced_at_is_the_date_of_the_default_row_in_use(self):
         good = [10, 12.5, 1, 50, 20]
@@ -303,11 +316,14 @@ class Transcript(unittest.TestCase):
         self.assertEqual(block.count("claude-next-9"), 1)
         self.assertNotIn("synthetic", block)
 
-    def test_the_config_template_shows_rows_of_the_built_in_table(self):
+    def test_a_copy_of_the_config_templates_rows_changes_nothing(self):
+        """The example shows rows of the built-in table and no `default`: that one would price every Opus, Fable and Mythos
+        model alike and name none of them."""
         shown = json.loads((BIN.parents[1] / "environment-template" / "config.json").read_text(encoding="utf-8"))["cost"]["prices"]
-        self.assertEqual(tuple(shown["default"]), ss.DEFAULT_PRICES)
-        for model, row in shown["models"].items():
-            self.assertEqual(tuple(row), ss.price_for(model), model)
+        def priced(cfg):
+            with self._with_config(cfg):
+                return {m: (ss.price_for(m), ss.unpriced([m])) for m in [*" ".join(PRICE_PAGE).split(), "claude-opus-5-6", "claude-next-9"]}
+        self.assertEqual(priced(shown), priced(None))
 
     def test_usage_records_last_wins_on_streamed_chunks(self):
         """A streamed request writes several assistant lines under one requestId as the response
