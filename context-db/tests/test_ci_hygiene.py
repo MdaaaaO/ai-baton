@@ -464,6 +464,7 @@ class WorkflowShape(unittest.TestCase):
         block = self.TEXT.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
         self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", block)
         self.assertNotRegex(block, r"cancel-in-progress: true")
+        self.assertIn("group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}", block)
 
     def test_every_ctx_store_install_is_retried_a_bounded_number_of_times(self):
         steps = re.findall(r"- name: Install the pinned ctx-store[^\n]*\n        run: \|\n((?:          .*\n)+)", self.TEXT)

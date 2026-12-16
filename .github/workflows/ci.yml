@@ -23,10 +23,11 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request cancels the run it supersedes; a push to main never cancels the run of the merge
-# before it, so every merged commit keeps a hosted run of its own.
+# A newer push to a pull request cancels the run it supersedes (one group per ref). A push to main gets a group of its
+# own per commit: GitHub keeps one pending run per group, so a shared group would drop the queued run of a second merge
+# when a third arrives; with one group per commit every merged commit keeps a hosted run of its own.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
