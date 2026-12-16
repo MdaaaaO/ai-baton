@@ -31,7 +31,7 @@ SEARCH = "mcp__" + "tracker__search_issues"  # an MCP id shape, assembled so no 
 JIRA = {"systems": {"jira": True}, "config": {"tracker": {"mcp_tools": {"search": SEARCH}}}}
 RUNNER_BASE = ["Bash", "Read", "Write", "Grep", "Glob", "Agent"]
 
-# The audit behind each base list (PR #966's table): (file, the text that asks for the tool, agent, tool).
+# The audit behind each base list (the pull request's audit table): (file, the text that asks for the tool, agent, tool).
 AUDIT = (
     ("agents/review-runner.md", "bin/kgh", "review-runner", "Bash"),
     ("agents/review-runner.md", "Write `$CTX/triage.json`", "review-runner", "Write"),
