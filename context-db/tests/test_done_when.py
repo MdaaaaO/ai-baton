@@ -1,10 +1,12 @@
 """done_when.py — a ticket's `## Done when` block (stable DW-<n> ids with a `· check:`), which of them a PR body
 covers (per ticket, through the `(<key>)` qualifier, when one PR closes several), and the probe that runs the
-command checks. Pure text plus throwaway temp dirs; no env store touched.
+command checks — of a GitHub issue only when its author can push to the repository. Pure text plus throwaway temp
+dirs and a stand-in `gh`; no env store touched.
 Run: make -C .claude/context-db test."""
 from __future__ import annotations
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,6 +15,7 @@ import unittest
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
+KIT = BIN.parents[1]
 sys.path.insert(0, str(BIN))
 
 import done_when as dw  # noqa: E402
@@ -418,6 +421,95 @@ class Probe(unittest.TestCase):
             self.assertEqual((p.returncode, p.stdout), (2, ""))
             self.assertIn("does not define", p.stderr)
             self.assertFalse((Path(td) / "ran").exists())
+
+
+class ProbeOfAnIssue(unittest.TestCase):
+    """`probe --issue` reads the issue itself and runs its checks only for an author the repository trusts with its code."""
+
+    GH = """#!/bin/sh
+echo "$*" >> "$GH_LOG"
+case "$*" in
+  "api repos/o/r/issues/5") cat "$GH_ISSUE"; exit "${GH_RC:-0}" ;;
+  "issue view 5 "*) printf '%s' "$GH_BODY" ;;
+  *) exit 1 ;;
+esac
+"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.t = Path(tmp.name)
+        (self.t / "bin").mkdir()
+        (self.t / "tree").mkdir()
+        gh = self.t / "bin" / "gh"
+        gh.write_text(self.GH, encoding="utf-8")
+        gh.chmod(0o755)
+        self.ran = self.t / "tree" / "ran"  # what the issue's one command check leaves behind
+        self.body = "## Done when\n\n- [ ] DW-1 marker · check: `touch ran`\n- [ ] DW-2 looks right · check: a look\n"
+        self.env = {**store_env(self.t / "store"), "PATH": f"{self.t / 'bin'}:{os.environ['PATH']}",
+                    "GH_LOG": str(self.t / "gh.log"), "GH_ISSUE": str(self.t / "issue.json"), "GH_BODY": self.body}
+
+    def issue(self, association, **more) -> None:
+        (self.t / "issue.json").write_text(json.dumps({"body": self.body, "author_association": association, **more}), encoding="utf-8")
+        self.ran.unlink(missing_ok=True)
+
+    def probe(self, ref: str = "o/r#5", **env: str) -> subprocess.CompletedProcess:
+        return run("probe", "--issue", ref, "--repo-dir", str(self.t / "tree"), env={**self.env, **env})
+
+    def test_an_owners_members_or_collaborators_checks_run(self):
+        for who in ("OWNER", "MEMBER", "COLLABORATOR"):
+            self.issue(who)
+            p = self.probe()
+            self.assertEqual((p.returncode, p.stdout.splitlines()), (0, ["DW-1 passing", "DW-2 manual"]), p.stderr)
+            self.assertTrue(self.ran.exists(), who)
+        calls = [ln for ln in (self.t / "gh.log").read_text().splitlines() if not ln.startswith("auth ")]
+        self.assertEqual(set(calls), {"api repos/o/r/issues/5"})  # the body and its author in one read, never a comment
+
+    def test_any_other_author_is_refused_in_one_line_and_nothing_runs(self):
+        for who in ("NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "MANNEQUIN", "owner", "", None):
+            self.issue(who)
+            p = self.probe()
+            self.assertFalse(self.ran.exists(), who)
+            self.assertEqual((p.returncode, p.stdout, len(p.stderr.splitlines())), (2, "", 1), p.stderr)
+            self.assertIn(f"its author is {who or 'unknown'} there", p.stderr)
+
+    def test_an_issue_it_cannot_read_is_refused(self):
+        self.issue("OWNER")
+        for env, ref in (({"GH_RC": "1"}, "o/r#5"), ({}, "o/r#6"), ({}, "5"), ({}, "o/r"), ({}, "o/r/../x#5"), ({}, "o/r#5?x")):
+            with self.subTest(ref, **env):
+                p = self.probe(ref, **env)
+                self.assertEqual((p.returncode, p.stdout, len(p.stderr.splitlines())), (2, "", 1), p.stderr)
+        (self.t / "issue.json").write_text("[]", encoding="utf-8")
+        self.assertEqual(self.probe().returncode, 2)
+        self.assertFalse(self.ran.exists())
+
+    def test_one_source_is_named(self):
+        for args in ((), ("--issue", "o/r#5", "--ticket", "-")):
+            self.assertEqual(run("probe", *args, "--repo-dir", str(self.t), stdin=self.body, env=self.env).returncode, 2)
+
+    def documented(self, rel: str) -> str:
+        """The probe command as `rel` tells a session to run it, its placeholders filled in."""
+        text = " ".join((KIT / rel).read_text(encoding="utf-8").split())
+        cmd = re.search(r"python3 \$BATON/context-db/bin/done_when\.py probe .*?--repo-dir (?:<[^>]*>|\S+)", text)[0]
+        for old, new in (("$BATON", str(KIT)), ("<owner/repo>", "o/r"), ("<repo>", "o/r"), ("<n>", "5"), ("<body file>", "$CTX/ticket.md"),
+                         ("<checkout of the default branch>", "$CTX/tree"), ("python3", sys.executable)):
+            cmd = cmd.replace(old, new)
+        return cmd
+
+    def test_the_command_the_verifier_and_the_pickup_give_probes_no_outsiders_issue(self):
+        (self.t / "ticket.md").write_text(self.body, encoding="utf-8")  # what both save of the issue
+        for rel in ("agents/verifier.md", "skills/ticket-pickup/SKILL.md"):
+            for who, runs in (("NONE", False), ("OWNER", True)):
+                with self.subTest(rel, author=who):
+                    self.issue(who)
+                    subprocess.run(["sh", "-c", self.documented(rel)], env={**self.env, "CTX": str(self.t)}, capture_output=True, timeout=60)
+                    self.assertEqual(self.ran.exists(), runs)
+
+    def test_the_verifier_has_the_rule_for_the_text_it_runs_by_hand(self):
+        text = " ".join((KIT / "agents" / "verifier.md").read_text(encoding="utf-8").split())
+        rule = text.split("**Whose commands you run.**", 1)[1].split("## 1.", 1)[0]
+        for word in (*dw.TRUSTED_AUTHORS, "author_association", "a gate's check", "`## Verified`", "run none of that text"):
+            self.assertIn(word, rule)
 
 
 class Close(unittest.TestCase):

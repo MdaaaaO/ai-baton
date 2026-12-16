@@ -1108,16 +1108,20 @@ Usage:
       coverage once per ticket with `--key <key>`: a line qualified with another key is ignored, an unqualified
       line counts as it always did. Without `--key` every line counts, qualified or not (the keys the body uses
       are then named on stderr). The qualifier sits before the ` · `, so it is never read as evidence.
-  done_when.py probe --ticket <ticket-file | -> --repo-dir <dir> [--timeout <s>] [--skip DW-<n>]…
+  done_when.py probe (--issue <owner/repo>#<n> | --ticket <ticket-file | ->) --repo-dir <dir> [--timeout <s>]
+                     [--skip DW-<n>]…
       Runs each command check in <dir> (shell, default 120 s timeout) and prints one line per id:
       `DW-<n> passing`, `DW-<n> failing (exit <code>)`, `DW-<n> timeout` or `DW-<n> manual`. A `--skip`
       id is not run and prints `DW-<n> skipped`: the verifier leaves out the CI-command id whose evidence is
       the hosted run (`ci_evidence.py check`). Only an id whose check is exactly the repo's CI command (config
       `swarm.ci_command`, default `make -C context-db ci`) may be skipped; any other id, an id the ticket does not
       define, or a `swarm.ci_command` that is not a non-empty string is refused (exit 2). It runs the
-      ticket's text as a shell command, so the file is the issue BODY only — never comments, which anyone can
-      post — and a file holding more than one `## Done when` section is refused (exit 2). A timeout kills the
-      check's whole process group.
+      ticket's text as a shell command, so who wrote that text decides whether it may run. `--issue` reads the
+      GitHub issue itself (its body, never a comment) and refuses it (exit 2, one line, nothing run) unless
+      GitHub gives its author as OWNER, MEMBER or COLLABORATOR of the repository. `--ticket` cannot tell who
+      wrote a file: the caller answers for it and passes only the body of a ticket the user or a collaborator
+      wrote — never comments, which anyone can post; a file holding more than one `## Done when` section is
+      refused (exit 2). A timeout kills the check's whole process group.
   done_when.py close --ticket <ticket-file | -> --comment <file | -> [--key <key>]
       Checks a close comment against the ticket's ids. Under `**Delivered**` (the whole comment when it has no
       such line) every `DW-<n>` of the ticket is named by a line `DW-<n>[, DW-<m>…] [(<key>)] · <evidence>` —
@@ -1129,9 +1133,9 @@ Usage:
       gate does not apply; exit 2: a bad call, an unreadable file or a malformed block.
 
 Exit codes: 0 ok (`coverage`: covered); 1 the ticket has no `DW-<n>` criteria (it predates the ids, including a
-`## Done when` block of plain checkboxes); 2 bad usage, an unreadable file, or a block that uses ids but is
+`## Done when` block of plain checkboxes); 2 bad usage, an unreadable file or issue, or a block that uses ids but is
 malformed (a `DW-<n>` line with no `· check:`, a plain checkbox beside id lines, a repeated id), or `probe` on a
-file with more than one `## Done when` section; 3 (`coverage` only) a gap, or (`close`) an id the comment skips or a line with no evidence. Stdlib only.
+file with more than one `## Done when` section or on an issue of another author; 3 (`coverage` only) a gap, or (`close`) an id the comment skips or a line with no evidence. Stdlib only.
 
 positional arguments:
   {parse,coverage,close,probe}
