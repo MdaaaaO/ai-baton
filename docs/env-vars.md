@@ -145,13 +145,17 @@ itself — settings.local.json env or a shell export); full spec `docs/packaging
 | `PR_TITLE` | empty | `.github/scripts/check-pr-issue.sh` | the PR title, passed in by the pr-issue CI check | internal |
 | `PR_BODY` | empty | `.github/scripts/check-pr-issue.sh` | the PR body, passed in by the pr-issue CI check | internal |
 | `PR_AUTHOR` | empty | `.github/scripts/check-pr-issue.sh` | the PR author's login, passed in by the pr-issue CI check | internal |
-| `GH_TOKEN` | unset (falls back to the local `gh` login) | `.github/scripts/check-pr-issue.sh`, `.github/scripts/main-guard.sh`, `skills/kit-health/kit-health.py` | the token `gh` calls authenticate with; also how kit-health tells a sandbox proxy-token machine from a normal login | internal |
-| `REPO` | empty | `.github/scripts/main-guard.sh` | the repo in `<owner>/<repo>` form, passed in by the main-guard workflow step | internal |
+| `GH_TOKEN` | unset (falls back to the local `gh` login) | `.github/scripts/check-pr-issue.sh`, `.github/scripts/ci-retry.sh`, `.github/scripts/main-guard.sh`, `skills/kit-health/kit-health.py` | the token `gh` calls authenticate with; also how kit-health tells a sandbox proxy-token machine from a normal login | internal |
+| `REPO` | empty | `.github/scripts/ci-retry.sh`, `.github/scripts/main-guard.sh` | the repo in `<owner>/<repo>` form, passed in by the ci-retry and main-guard workflow steps | internal |
 | `SHA` | empty | `.github/scripts/main-guard.sh` | the pushed commit's full sha, passed in by the main-guard workflow step | internal |
 | `ACTOR` | empty | `.github/scripts/main-guard.sh` | the login that pushed, passed in by the main-guard workflow step | internal |
 | `FORCED` | `false` | `.github/scripts/main-guard.sh` | whether the push was forced, passed in by the main-guard workflow step | internal |
 | `MAIN_GUARD_ATTEMPTS` | `6` | `.github/scripts/main-guard.sh` | how many times the commit-to-PR lookup retries before an empty result is flagged as a direct push | internal |
 | `MAIN_GUARD_PAUSE_SECONDS` | `10` (seconds) | `.github/scripts/main-guard.sh` | how long main-guard.sh waits between retries | internal |
+| `RUN_ID` | empty | `.github/scripts/ci-retry.sh` | the `ci` run to judge, passed in by the ci-retry workflow step | internal |
+| `RUN_ATTEMPT` | the run's latest attempt | `.github/scripts/ci-retry.sh` | the attempt that finished, passed in by the ci-retry workflow step | internal |
+| `CI_RETRY_MAX_ATTEMPTS` | `4` | `.github/scripts/ci-retry.sh` | how many attempts a `ci` run gets in all; the attempt that reaches it is not re-run | internal |
+| `CI_RETRY_DRY` | unset | `.github/scripts/ci-retry.sh` | when set, ci-retry.sh decides and says so but never re-runs (asks about a real run safely) | internal |
 | `HEARTBEAT_DETACHED` | unset | `skills/session-register/heartbeat.sh` | internal flag the script sets on its own detached re-exec, so the child knows not to fork again | internal |
 
 ## Third-party version pins — `.github/versions.env`

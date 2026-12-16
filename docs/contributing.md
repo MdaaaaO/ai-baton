@@ -299,15 +299,27 @@ blocks). The three macOS shards and `forced-signing` run when the diff touches a
 `hooks/` or `ci.yml`, and on every push to `main`; `auto-merge.yml` lists them in `GATED`. A newer push to a pull
 request cancels its running `ci`; a push to `main` never cancels the run of the merge before it.
 
-Every workflow runs on a GitHub-hosted runner — `ubuntu-latest`, except the three `macos` shards (`macos-15-intel`) and
-its `python-floor` job (`ubuntu-24.04`, for the 3.9 build) — free for a public repository, and GitHub's hardening guide
+The three macOS shards take their pool from the run's attempt: an odd attempt runs on `macos-15-intel`, an even one on
+`macos-15` (Apple silicon), under the same check names. Both pools run dry at times, and GitHub cancels a job that gets
+no machine in about 15 minutes (no steps, the annotation "not acquired by Runner"), whatever its `timeout-minutes`
+says — that limit counts from the moment a machine has the job. `ci-retry.yml` runs when `ci` completes with
+`failure`: when every job that did not succeed was dropped that way, it re-runs the failed jobs, so the next attempt
+goes to the other pool; a job whose steps ran, a run cancelled by a newer push or by a person, a pull request whose
+head moved on, or a fourth attempt, and it does nothing and says why in one notice. A re-run's completion starts
+`ci-retry` again, so the cap of four attempts is what ends the loop. The decision is
+`.github/scripts/ci-retry.sh` (main's copy, read through the API; `tests/test_ci_retry.py` runs it on recorded
+answers, and `CI_RETRY_DRY=1 REPO=<o>/<r> RUN_ID=<id> .github/scripts/ci-retry.sh` asks it about a real run without
+re-running anything).
+
+Every workflow runs on a GitHub-hosted runner — `ubuntu-latest`, except the three `macos` shards (`macos-15-intel` or
+`macos-15`, above) and its `python-floor` job (`ubuntu-24.04`, for the 3.9 build) — free for a public repository, and GitHub's hardening guide
 says a self-hosted runner "should almost never be used for public repositories". A job triggered by a pull request
 runs the PR's code, which can come from anyone: a fork's PR runs with no secrets (GitHub's rule), so `ci` and
 `pr-title` still check it; the reviewer needs its token and does not run for a fork — the owner reviews outside PRs
 by hand. Workflow runs from outside contributors wait for the owner's approval (repository setting), and
 `.github/CODEOWNERS` puts every change to `.github/workflows/` and `.github/scripts/` (the scripts those workflows
 call) under the owner's review. `release` and `main-guard`
-(push to main) and `auto-merge` (`workflow_run`, always the copy on main) check out no pull request.
+(push to main), `auto-merge` and `ci-retry` (`workflow_run`, always the copy on main) check out no pull request.
 `tests/test_ci_hygiene.py` fails when any workflow names a self-hosted runner. Each hosted job is a fresh VM, so
 parallel reviews never race on one shared Claude Code install.
 The `kit-verify`, `test-isolation`, `macos`, `macos-2`, `macos-3` and `forced-signing` jobs run `python3 context-db/bin/ctx_adapter.py install`

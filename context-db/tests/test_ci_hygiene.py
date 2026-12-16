@@ -2,6 +2,7 @@
 runners, and `kit-health --ci` runs against a blank store without writing anything.
 Stdlib unittest. Run: make -C .claude/context-db test."""
 from __future__ import annotations
+import json
 import os
 import re
 import subprocess
@@ -265,20 +266,46 @@ class MacosLeg(unittest.TestCase):
     """The BSD/macOS fallbacks in skills/_lib/portable.sh (no flock, no setsid, BSD date) were exercised by
     PATH-manipulation tests on a Linux runner only, never on a real macOS interpreter — a real macOS job
     proves the fallbacks, not just the tests that stand in for them, and must be gated so it doesn't run (and
-    cost) on every unrelated PR. The runner is an x64 label, never `macos-latest` (arm64): that pool's capacity
-    notice twice cancelled the leg unrun on main (#673), and the BSD surface is the same on both."""
+    cost) on every unrelated PR. The pool follows the run's attempt — odd on `macos-15-intel`, even on `macos-15` —
+    because both pools run dry at times and GitHub drops a job that gets no machine whatever timeout-minutes says;
+    ci-retry.yml starts the next attempt (test_ci_retry.py), and the check names stay what auto-merge.yml gates on."""
 
     TEXT = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+    RUNS_ON = ("runs-on: ${{ contains(fromJSON('[\"2\",\"4\",\"6\",\"8\"]'), github.run_attempt) "
+               "&& 'macos-15' || 'macos-15-intel' }}")
 
-    def test_declares_three_macos_jobs_on_an_x64_runner(self):
+    @staticmethod
+    def pool(runs_on: str, attempt: int) -> str:
+        """The label `runs-on` picks for an attempt, by the one expression shape ci.yml uses (run_attempt is a string)."""
+        m = re.fullmatch(r"runs-on: \$\{\{ contains\(fromJSON\('(\[[^']*\])'\), github\.run_attempt\) "
+                         r"&& '([\w.-]+)' \|\| '([\w.-]+)' \}\}", runs_on)
+        assert m, runs_on
+        return m.group(2) if str(attempt) in json.loads(m.group(1)) else m.group(3)
+
+    def test_each_macos_job_alternates_the_two_pools_by_attempt(self):
         for name in MACOS_JOBS:
             with self.subTest(job=name):
                 job = job_block(self.TEXT, name)
-                self.assertRegex(job, r"runs-on: macos-\d+-intel\n")
-                self.assertNotIn("runs-on: macos-latest", job)
+                runs_on = re.search(r"^    (runs-on: .+)$", job, re.M).group(1)
+                self.assertEqual(runs_on, self.RUNS_ON)
+                # ci-retry.sh stops at attempt 4; the list goes on to 8 for re-runs by hand
+                for attempt in range(1, 9):
+                    self.assertEqual(self.pool(runs_on, attempt), "macos-15-intel" if attempt % 2 else "macos-15", attempt)
+                self.assertNotIn("macos-latest", job)
                 budget = re.search(r"timeout-minutes: (\d+)\n", job)
                 self.assertIsNotNone(budget, f"{name} declares no timeout-minutes")
-                self.assertGreaterEqual(int(budget.group(1)), 30)  # the queue wait counts against it
+                self.assertGreaterEqual(int(budget.group(1)), 30)  # a shard has run 29 minutes
+
+    def test_the_check_names_stay_one_per_shard(self):
+        for n, name in enumerate(MACOS_JOBS, 1):
+            self.assertIn(f"\n    name: macos {n}/3 (portable.sh, bash/sh/dash parse)\n", "\n" + job_block(self.TEXT, name), name)
+
+    def test_the_pool_is_explained_once(self):
+        # the explanation lives on `macos`; the other two shards point to it in one line
+        self.assertEqual(self.TEXT.count("ci-retry.yml starts the next attempt"), 1)
+        for name in ("macos-2", "macos-3"):
+            self.assertIn("the comment on `macos` (shard 1/3) below", job_block(self.TEXT, name), name)
+        self.assertIn("not acquired by Runner", job_block(self.TEXT, "macos"))
 
     def test_the_macos_jobs_run_one_shard_each(self):
         for n, name in enumerate(MACOS_JOBS, 1):
@@ -508,8 +535,34 @@ class Hosting(unittest.TestCase):
             seen += 1
             self.assertNotIn("self-hosted", text, f"{wf.name}: names a self-hosted runner")  # inline list or `- self-hosted`
             for runner in re.findall(r"runs-on:\s*(.+)", text):
-                self.assertRegex(runner.strip(), r"^(ubuntu|macos|windows)-", f"{wf.name}: runs-on {runner.strip()} is not a GitHub-hosted label")
+                for label in self.labels(runner.strip()):
+                    self.assertRegex(label, self.HOSTED, f"{wf.name}: runs-on {runner.strip()} is not a GitHub-hosted label")
         self.assertGreater(seen, 0)
+
+    HOSTED = r"^(ubuntu|macos|windows)-[\w.-]+$"
+
+    @staticmethod
+    def labels(runs_on: str) -> list[str]:
+        """Every label a `runs-on:` value can resolve to: the value itself, or for an expression the two literals of
+        `${{ <condition> && '<label>' || '<label>' }}` — the only expression shape allowed, with a condition that holds
+        no `&&`/`||` of its own (so neither branch can yield anything but a literal)."""
+        if not runs_on.startswith("${{"):
+            return [runs_on]
+        m = re.fullmatch(r"\$\{\{\s*(?P<cond>.+?)\s*&&\s*'(?P<a>[^']+)'\s*\|\|\s*'(?P<b>[^']+)'\s*\}\}", runs_on)
+        if not m or "&&" in m.group("cond") or "||" in m.group("cond"):
+            return [runs_on]  # an expression of another shape fails the label check as it stands
+        return [m.group("a"), m.group("b")]
+
+    def test_the_label_reader_accepts_only_hosted_literals(self):
+        ok = "${{ contains(fromJSON('[\"2\"]'), github.run_attempt) && 'macos-15' || 'macos-15-intel' }}"
+        self.assertEqual(self.labels(ok), ["macos-15", "macos-15-intel"])
+        for bad in ("${{ inputs.runner }}",
+                    "${{ github.run_attempt == '2' && 'macos-15' || vars.RUNNER }}",
+                    "${{ x || vars.RUNNER && 'macos-15' || 'ubuntu-latest' }}",
+                    "${{ x && 'my-mac' || 'ubuntu-latest' }}",
+                    "[self-hosted, linux]"):
+            with self.subTest(runs_on=bad):
+                self.assertFalse(all(re.match(self.HOSTED, label) for label in self.labels(bad)), bad)
 
     def test_comment_triggered_jobs_only_answer_writers(self):
         """A comment event runs main's copy with the secrets: every job it can start checks the commenter's

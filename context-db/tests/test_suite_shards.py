@@ -225,7 +225,9 @@ class GatedNamesReport(unittest.TestCase):
 
     @staticmethod
     def shard_block(block, n):
-        """a macos job block with its own shard number and name taken out."""
+        """a macos job block with its own shard number and name taken out, and its job-level comment lines: the runner
+        pool is explained once, on `macos`, and the other two point to it in one line."""
+        block = re.sub(r"(?m)^    #.*\n", "", block)
         block = block.replace(f"TEST_SHARD={n}/3", "TEST_SHARD=N/3").replace(f"macos {n}/3", "macos N/3")
         block = block.replace(f"(shard {n} of 3)", "(shard N of 3)").split("\n\n  # ", 1)[0]  # not the next job's comment
         return re.sub(r"^  macos(-\d)?:\n", "  macos:\n", block)

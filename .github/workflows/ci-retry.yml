@@ -1,0 +1,57 @@
+# ci-retry — start the next attempt of a `ci` run whose only bad jobs are ones GitHub never gave a machine.
+#
+# A hosted job that waits about 15 minutes for a machine is cancelled by GitHub with no steps and the annotation
+# "The job was not acquired by Runner of type hosted even after multiple attempts", whatever its timeout-minutes
+# says. The macOS pools run dry at times, so the three macOS jobs of ci.yml take the other pool on the next
+# attempt (ci.yml § macos). This workflow starts that attempt: when `ci` completes with `failure`, main's copy of
+# .github/scripts/ci-retry.sh reads the run and its jobs and re-runs the failed jobs only when every job that
+# did not succeed was dropped that way — never after a job whose steps ran, never for a run a newer push or a
+# person cancelled, never past four attempts in all, never for a pull request whose head moved on. The script
+# holds the whole decision and says why in one notice line; a missing or unreadable API answer is a warning and
+# no re-run.
+#
+# A re-run asked for with github.token does fire `workflow_run` when it completes, unlike a push or a merge by that
+# token (the reason auto-merge.yml uses a PAT). Tried on 2026-12-16: a `pr-title` run that github-actions[bot] re-ran
+# started auto-merge four seconds after it ended. So this workflow judges every attempt, the cap of four is what ends
+# the loop, and auto-merge sees the attempt that went green.
+#
+# Runs on GitHub-hosted runners like every workflow (docs/contributing.md § Where CI runs). `workflow_run` always
+# executes the copy of this file on main; the job checks out nothing and reads main's copy of the script through
+# the API at the commit this run comes from — it reads job metadata, never a pull request's code.
+name: ci-retry
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+permissions:
+  actions: write  # actions/runs/<id>/rerun-failed-jobs; includes reading runs and jobs
+  checks: read  # check-runs/<id>/annotations: what tells a dropped job from one cancelled in the queue
+  pull-requests: read  # commits/<sha>/pulls: is the pull request still open at this head?
+  contents: read  # the fetch of ci-retry.sh below, through the contents API
+
+# One run at a time per ci run: each attempt's completion is its own event.
+concurrency:
+  group: ci-retry-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    name: retry
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-run the jobs GitHub never gave a machine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          MAIN_SHA: ${{ github.sha }}  # the main commit this copy of the workflow comes from
+        run: |
+          gh api -H 'Accept: application/vnd.github.raw' \
+            "repos/$REPO/contents/.github/scripts/ci-retry.sh?ref=$MAIN_SHA" > "$RUNNER_TEMP/ci-retry.sh" \
+            || { echo "::warning title=ci-retry::could not read .github/scripts/ci-retry.sh at $MAIN_SHA — no re-run"; exit 0; }
+          bash "$RUNNER_TEMP/ci-retry.sh"
