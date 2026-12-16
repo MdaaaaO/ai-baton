@@ -64,8 +64,8 @@ Each `*.md` under `.context/` is a row; its frontmatter is the columns; don't lo
    config). Repo deep-dives are `.context/repos/<repo>.md` (links + TLDRs; the repo's own `CLAUDE.md`
    rules). Spec: `.context/README.md`.
 
-**Context doc** = the private living doc for one epic / tracking issue (the tracker item gets its
-own update). One per initiative, `TYPE=epic`, fixed sections *Tracker & links · Goal · What
+**Context doc** = the private living doc for one epic / tracking issue (not the tracker item, updated
+separately). One per initiative, `TYPE=epic`, fixed sections *Tracker & links · Goal · What
 was built (PRs per repo) · Key decisions & gotchas · Infra/secrets locations · Remaining work · Session
 log* (dated one-liners, oldest first). Keep it lean: history to `.context/archive/<slug>-log.md`
 (`verify` warns past 30 KB). It is the **handoff document**: a cold session picks it up alone;
