@@ -13,7 +13,8 @@ Subcommands (each regenerates SESSION_INDEX.md):
             stamps `session_id` with $CLAUDE_CODE_SESSION_ID when set, so a hook handed that id finds the row, and
             `registered` with the time a NEW or ended lane (re)starts — a re-register of a live one keeps it
             (`--successor-of <name>` also ends that predecessor's row as `superseded by <name>` when it is `active`,
-            12h+ stale with its owner gone — stats and ledger row included — else leaves it and says why)
+            12h+ stale with its owner gone — stats and ledger row included — else leaves it and says why — and
+            copies the open rows of its `asks.tsv` (user_asks.py) into this session's, ids kept, once it is ended)
   touch     refresh heartbeat + updated only — the <=12h keep-alive
   end       mark the session ended; writes the `## Session stats` block into the body and
             (with --next FILE) the `## Next session` hand-off prompt — omit --next when the session has
@@ -52,6 +53,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kit_profile as profile  # noqa: E402  — same dir
 import frontmatter  # noqa: E402  — the one frontmatter parser
 from fsutil import atomic_write, locked  # noqa: E402  — same dir
+import user_asks  # noqa: E402  — same dir: the open user actions a successor inherits
 
 # Heartbeats are stored in UTC; rendered to the terminal/ledger in the owner's local
 # zone so they're easy to eyeball against the wall clock.
@@ -521,6 +523,41 @@ def _predecessor_open_prs(name: str) -> str:
     return f"{head}\nunknown (no {OPEN_PRS_HEADING} heading — check `gh pr list --author @me`)" + note
 
 
+def _predecessor_user_asks(pred: str, name: str) -> str:
+    """The `predecessor <pred> open user actions:` block a successor sees at registration, after copying them:
+    the open rows of the predecessor's `asks.tsv` (live dir, else the archived one) go into `sessions/<name>/asks.tsv`
+    with their ids, only when the predecessor's row is `ended` (a predecessor still writing would leave two copies),
+    and a row the successor already holds is not copied twice. Closed rows stay in the predecessor's file. Prints the
+    table of what the successor now holds open, or `none`; an unreadable file is said, never read as no item."""
+    head = f"predecessor {pred} open user actions (asks.tsv):"
+    rows = None
+    for d in (os.path.join(SESS_DIR, pred), _archive_dir(pred)):
+        f = os.path.join(d, user_asks.FILE)
+        if os.path.isfile(f):
+            try:
+                rows = user_asks.read_file(f)
+            except (OSError, UnicodeDecodeError, user_asks.Fail) as e:
+                return f"{head}\nunreadable ({type(e).__name__}) — read sessions/{pred}/{user_asks.FILE} yourself"
+            break
+    pending = [r for r in rows or [] if user_asks.is_open(r)]
+    if not pending:
+        return head + "\nnone"
+    live = path_for(pred)
+    cands = _archived_candidates(pred)
+    doc = live if os.path.exists(live) else (os.path.join(SESS_DIR, "archive", cands[-1][1]) if cands else "")
+    meta = read_doc(doc)[0] if doc else None
+    if (meta or {}).get("status") != "ended":
+        return (f"{head} not copied: {pred} is not ended (copy them once it is: register again with --successor-of)\n"
+                + user_asks.render_table(user_asks.ordered(pending)).rstrip("\n"))
+    try:
+        new = user_asks.carry(pending, name, SESS_DIR)
+        mine = [r for r in user_asks.read(name, SESS_DIR) if user_asks.is_open(r)]
+    except (OSError, UnicodeDecodeError, user_asks.Fail) as e:
+        return f"{head} not copied ({type(e).__name__}: {e})\n" + user_asks.render_table(user_asks.ordered(pending)).rstrip("\n")
+    return (f"{head} {len(new)} copied to sessions/{name}/{user_asks.FILE}, ids kept\n"
+            + user_asks.render_table(user_asks.ordered(mine)).rstrip("\n"))
+
+
 def _row_role(line: str) -> str:
     """The `role` of one `prs.tsv` data row: its sixth column, `author` when absent or empty (a five-column row)."""
     c = line.rstrip("\r").split("\t")
@@ -908,6 +945,7 @@ def cmd_register(a) -> None:
         _supersede_predecessor(pred, a.name, a, ref_gone=getattr(a, "ref_gone", False))
         print(_predecessor_open_prs(pred))
         print(_predecessor_assignments(pred))
+        print(_predecessor_user_asks(pred, a.name))
 
 
 def cmd_retire(a) -> None:
@@ -1207,7 +1245,8 @@ def main() -> int:
         sp = sub.add_parser(name)
         if name == "register":
             sp.add_argument("--successor-of", default="", help="the predecessor's session name: print its PR list (`prs.tsv`, "
-                            "else `## Open PRs`) after registering (step 4 of session-register re-arms or drives each one); also ends that "
+                            "else `## Open PRs`) after registering (step 4 of session-register re-arms or drives each one) and copy "
+                            "its open user actions (`asks.tsv`, ids kept) once it is ended; also ends that "
                             "row as `superseded by <name>` when it is `active`, its heartbeat is over 12h old and its owner "
                             "process is gone, else leaves it and says why")
         if name == "register":

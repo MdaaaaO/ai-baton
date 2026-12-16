@@ -279,6 +279,16 @@ function renderPriorities(body, data) {
 // ── queues ─────────────────────────────────────────────────────────────────────────────────────────────
 function renderQueues(body, data) {
   const q = data.queues || {};
+  // the open user actions of every live lane, oldest first (user_asks.py list --all); a web link is a link
+  const ua = q.user_asks || {};
+  const asks = list(ua.rows);
+  put(body, heading('open user actions', asks.length + ' open'));
+  put(body, problemList(ua.problems));
+  put(body, asks.length
+    ? table([{ label: 'Since' }, { label: 'Lane' }, { label: 'Action' }, { label: 'Link' }, { label: 'State' }, { label: 'Id' }],
+      asks.map((r) => [stampText(r.since, true), r.session || '—', r.action || '—',
+        present(r.url) ? link(r.url, r.link) : (r.link || '—'), r.state || '—', r.id || '—']))
+    : empty('none — no open user action'));
   const pr = q.pr_review || {};
   const last = list(pr.last);
   put(body, heading('pr-review ledger', fmt(pr.rows, 0) + ' rows'));

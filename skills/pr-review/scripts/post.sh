@@ -67,8 +67,11 @@
 #     the APPROVE (the clean gate); a COMMENT posts whatever it says.
 # Check (--check, the runner's last step before it returns): reads the bundle, kb.json and request.draft.json with the checks the post
 #   makes (the files above, the anchors), and the config values the unattended path reads (a bad one exits 2 as it does there). Where the
-#   post would build an APPROVE (triage.json has no finding and auto_comment.approve_on_clean is live) it applies the body limit
-#   submit-review.sh enforces: at most 3 lines and 300 characters; any other draft posts as a COMMENT and has no such limit. It reads no
+#   post would build an APPROVE (triage.json has no finding, auto_comment.mode and approve_on_clean are live) it applies the APPROVE
+#   body rules of submit-review.sh: at most 3 lines and 300 characters, no attribution wording ("auto-approved", "by a bot"). For
+#   every draft, whatever event the post builds, it applies the rules it asks of `submit-review.sh body` (the one home the post
+#   path shares): no "Checked and fine", no "Not checked" beside a CI phrase, no body over 300 characters beside inline comments,
+#   and no empty body without inline comments (an APPROVE the gate refuses falls back to a COMMENT). A COMMENT has none of the APPROVE rules. It reads no
 #   ledger or GitHub, writes nothing and removes nothing: exit 0 with `check ok`, or exit 2 with the one line that names the cause.
 # Interactive (--interactive): the walk of reference/walk.md is unchanged; this builds $CTX/request.json from it: event
 #   and body from walk.json, one inline comment per finding whose decision is `post` (its `comment`, path, line, side, and
@@ -195,13 +198,11 @@ read_config(){ # the unattended config, for the post and for --check: sets ROOT,
 }
 aout=$(bash "$SUBMIT" anchors --request "$draft" --diffs "$ctx/diffs" 2>&1); arc=$?
 [ $arc -eq 0 ] || refuse 2 "$(grep -m1 '^error:' <<<"$aout" || printf '%s' "$aout" | head -1)"
-if [ "$check" = 1 ]; then # the body limit applies only where the post builds an APPROVE: no finding in triage.json and approve_on_clean live
+if [ "$check" = 1 ]; then # the body rules the post applies: the wording rules for the event it would build, the APPROVE limits only where it builds one
   read_config
-  if [ "$(jq 'length' "$ctx/triage.json")" = 0 ] && [ "$aoc" = live ]; then
-    bad=$(jq -r '[ (if (.body | rtrimstr("\n") | split("\n") | length) > 3 then "a body of \(.body | rtrimstr("\n") | split("\n") | length) lines (limit 3)" else empty end),
-      (if (.body|length) > 300 then "a body of \(.body|length) characters (limit 300)" else empty end)] | join(", ")' "$draft")
-    [ -z "$bad" ] || refuse 2 "request.draft.json would be refused as an unattended APPROVE (no finding, approve_on_clean live): $bad - shorten the body to a scope line of at most 3 lines and 300 characters"
-  fi
+  ev=COMMENT; { [ "$(jq 'length' "$ctx/triage.json")" = 0 ] && [ "$mode" = live ] && [ "$aoc" = live ]; } && ev=APPROVE
+  berr=$(bash "$SUBMIT" body --request "$draft" --event "$ev" 2>&1) \
+    || refuse 2 "request.draft.json would be refused as an unattended $ev: $(grep -m1 '^error:' <<<"$berr" | sed 's/^error: //' || true) - fix the body: the wording rules and, for an APPROVE (no finding, mode and approve_on_clean live), at most 3 lines and 300 characters"
   say "check ok - $at - nothing posted"; leave 0
 fi
 
@@ -241,10 +242,13 @@ flush(){ # flush EVENT N-INLINE LINK -> sets kb_added; unwritten[] holds what di
   # one line per post: each hit left unmarked is named (its text cut to 40 characters) with its one reason; the first 5 are named, the rest counted
   list_jq='[.[:5][] | "\"\(.[0])\" (\(.[1]))"] | join("; ") | . + (if $n > 5 then "; +\($n - 5) more" else "" end)'
   if [ "${ev#shadow}" != "$ev" ]; then :
-  elif [ -f "$f" ] && marks=$(python3 -I -c '
+  elif marks=$(python3 -I -c '
 import json, re, sys
 kbp, tp, pr, day = sys.argv[1:5]
-text = open(kbp, encoding="utf-8").read()
+try:
+    text, kb_ok = open(kbp, encoding="utf-8").read(), True
+except Exception:  # a missing or unreadable KB file: every hit is named with that one reason, by the same code below
+    text, kb_ok = "", False
 try:
     traps = json.load(open(tp, encoding="utf-8"))
     hits = [t.get("trap") for t in traps if isinstance(t, dict) and t.get("result") == "hit"] if isinstance(traps, list) else []
@@ -266,7 +270,8 @@ for ln in text.split("\n"):
         bullets.append((b.group(1).strip(), ln))
 targets, notes, h_of = [], [], {}
 def short(h):
-    t = " ".join(str(h).split())
+    t = " ".join(h.split()).replace(chr(34), chr(39)) if isinstance(h, str) else ""  # no double quote: the hit text cannot close its own entry
+    t = " ".join("".join(c for c in t if c.isprintable() or c == " ").split()) or "?"  # nor a control or format character; "?" is decided last
     return t if len(t) <= 40 else t[:39] + "\u2026"
 for h in hits:
     named = {ln for rule, ln in bullets if isinstance(h, str) and rule in h}
@@ -275,7 +280,7 @@ for h in hits:
         if ln not in targets:
             targets.append(ln); h_of[ln] = h
     else:
-        notes.append([short(h), "several bullets match" if len(named) > 1 else "no bullet named"])
+        notes.append([short(h), "KB not readable" if not kb_ok else "several bullets match" if len(named) > 1 else "no bullet named"])
 edits, mark = [], "[last hit: #%s, %s]" % (pr, day)
 for ln in targets:
     marks = MARK.findall(ln)
@@ -300,7 +305,7 @@ print(json.dumps({"edits": edits, "unmarked": len(notes), "notes": notes}))
     done < <(jq -c '.edits[]' <<<"$marks")
   else
     unmarked=$(jq '[.[]? | select(.result == "hit")] | length' "$ctx/traps.json" 2>/dev/null) || unmarked=0
-    [ "$unmarked" = 0 ] || unmarked_list=$(jq -r --argjson n "$unmarked" '[.[] | select(.result == "hit") | [(.trap // "?" | tostring | gsub("\\s+"; " ") | .[:40]), "KB not readable"]] | '"$list_jq" "$ctx/traps.json" 2>/dev/null) || unmarked_list=""
+    [ "$unmarked" = 0 ] || unmarked_list="no detail (the mark step failed)"
   fi
   # the review's own record goes to the ledger, never into the KB file (#788): one `kb_flush` row with the two counts. A traps.json
   # that cannot be read leaves traps_hit out (unknown), never 0. The row is written only after this run's posted or shadow row on

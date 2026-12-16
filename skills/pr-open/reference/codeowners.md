@@ -17,7 +17,7 @@ and not "OK".
 author is left out of the output (GitHub refuses a review request on it); an e-mail owner is skipped with a
 stderr note.
 
-## `check <o>/<r> --pr <n> [--ignore <github.review_bot>]` (pr-watch, head moves)
+## `check <o>/<r> --pr <n> [--ignore <login>]` (pr-watch, head moves; `<login>` is `kit_profile.py review-bot <o>/<r>`, passed only when it prints one)
 
 | Exit | Output | Do |
 |---|---|---|
