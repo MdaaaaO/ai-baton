@@ -216,6 +216,13 @@ class Transcript(unittest.TestCase):
         with self._with_config(None):
             self.assertEqual(ss.priced_at(), ss.PRICED_AT)
 
+    def test_a_copy_of_the_old_template_is_named_on_stderr(self):
+        for default, lines in (([15.0, 18.75, 1.5, 75.0, 30.0], 1), ([15, 18.75, 1.5, 75], 1), ([10, 12.5, 1, 50, 20], 0), (None, 0)):
+            err = io.StringIO()
+            with self._with_config({"default": default}), contextlib.redirect_stderr(err):
+                ss.prices(), ss.price_for("claude-fable-5-2")  # read twice, said once
+            self.assertEqual(err.getvalue().count("old template's block"), lines, default)
+
     def test_a_config_row_is_a_substring_and_the_first_match_wins(self):
         longer, shorter = ("opus-5-5", [4, 5, 0.2, 20, 8]), ("opus-5", [5, 6.25, 0.5, 25, 10])
         for rows in ((longer, shorter), (shorter, longer)):

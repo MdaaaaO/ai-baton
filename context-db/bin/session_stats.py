@@ -70,6 +70,7 @@ SPEND_BASIS = "TOTAL — main session + every subagent transcript, list-price es
 # input, cache write (5m TTL), cache read, output, cache write (1h TTL).
 PRICED_AT = "2026-12-16"
 DEFAULT_PRICES = (4.0, 5.0, 0.2, 20.0, 8.0)  # Opus 5.5; a model id without a row counts at it too
+OLD_TEMPLATE_ROW = (15.0, 18.75, 1.5, 75.0, 30.0)  # `cost.prices.default` as the config template gave it until PRICED_AT
 LONG_PROMPT = 100_000  # tokens; a request whose prompt is longer, cache reads and writes included, pays a model's second row
 # (model-id substrings, prices[, prices over LONG_PROMPT]) — first match wins. An id ends with its version: `opus-5` is no row
 # for a later opus-5-6, which `unpriced` then names, and `fable-5-2` none for a dated fable-5-20260601.
@@ -112,6 +113,9 @@ def config_prices() -> dict:
     if raw.get("default") is not None and default is None:
         print("session_stats: cost.prices.default is malformed (need 4 or 5 non-negative numbers) — dropped, the built-in table is in use",
               file=sys.stderr)
+    if default == OLD_TEMPLATE_ROW:  # a copy of the old template, which priced every Opus, Fable and Mythos model like this
+        print("session_stats: cost.prices is the old template's block: it counts every Opus, Fable and Mythos model at the retired "
+              "Opus 4.1 price — remove it from the env config to use the built-in table", file=sys.stderr)
     models = []
     for k, v in (raw.get("models") if isinstance(raw.get("models"), dict) else {}).items():
         if not k:
