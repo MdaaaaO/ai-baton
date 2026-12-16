@@ -1753,51 +1753,61 @@ def memory_wiring(r: Report) -> None:
         r.add(WARN, "machine", f"auto-memory: `memory_check.py` did not answer ({line or f'exit {rc}'})")
 
 
-REPO_SKILL_FAULTS = {  # why a link should not be there (`kit_profile.repo_skill_links`); `stale` is left to the next session start
-    "unnamed": "it leads into `{repo}`, a repo that `skills.link_repos` does not name",
-    "plugin": "its folder in `{repo}` holds a `.claude-plugin` directory, which Claude Code loads as a plugin, not as a skill",
-}
-REPO_SKILL_WAITS = {  # why a skill of a named repo has no link (`kit_profile.unlinked_repo_skills`)
-    "missing": "not linked yet, the next session start does it",
-    "taken": "not linked, the name is taken in `.claude/skills` (rename one of the two to have both)",
-    "plugin": "never linked, the folder holds a `.claude-plugin` directory",
+REPO_SKILL_WAITS = {  # why a skill of a named repo is not linked
+    "missing": "not linked (a session start does it; when it cannot, `hooks.log` in the scratch dir says why)",
+    "taken": "not linked, `.claude/skills` holds something else under that name (another skill, a dead link, or a folder "
+             "with a file added beside the links): rename or delete it there",
 }
 
 
 def repo_skills_wiring(r: Report, ws: Path | None = None) -> None:
-    """§ 4's repo-skill rows: which skills of which repos the SessionStart hook has linked into the workspace's
+    """§ 4's repo-skill rows: which skills of which repos a session start has linked into the workspace's
     `.claude/skills` (`kit_profile.link_repo_skills`), so the user sees what every session at the root loads. One ERR
-    per link that should not be there (`REPO_SKILL_FAULTS`): a session start removes it, so one still there could not be
-    removed or came back since. All else is a plain line, never a finding: the skills of a named repo that are not
-    linked and why, a named repo with none to link, and the repos with skills that `skills.link_repos` does not name,
-    with the command that names them. A malformed setting is kit-verify's error (§ 1). Nothing is said on a clone
-    install, where the hook does not apply."""
-    ws = root() if ws is None else ws
+    per skill that should not be there, linked from a repo that `skills.link_repos` does not name: a session start takes
+    it away, so it could not, or the setting changed since. All else is a plain line, never a finding: a link there that
+    leads anywhere else, the skills of a named repo that are not linked and why, a named repo with none to link, and the
+    repos with skills that the setting does not name, with the command that names them. A malformed setting is
+    kit-verify's error (§ 1). Nothing is said on a clone install, where the hook does not apply."""
+    ws = (root() if ws is None else ws).resolve()
     if not kit_profile.repo_skills_applicable(ws):
         return
     shown = kit_profile.shown_name
+    dst = ws / ".claude" / "skills"
     names, _problem = kit_profile.named_repos(ws)
-    linked: dict[str, list[str]] = {}
-    for link, repo, fault in kit_profile.repo_skill_links(ws, names):
-        if fault in REPO_SKILL_FAULTS:
-            r.add(ERR, "machine", f"repo skills: the link `{shown(link.name)}` in `.claude/skills` should not be there: "
-                  f"{REPO_SKILL_FAULTS[fault].format(repo=shown(repo))} — delete the link (a session start deletes it too; "
-                  "when it cannot, `hooks.log` in the scratch dir says why)")
-        elif not fault:
-            linked.setdefault(repo, []).append(f"`{shown(link.name)}`")
-    if linked:
-        r.add(OK, "machine", f"repo skills: {sum(map(len, linked.values()))} linked into `.claude/skills` — "
-              + "; ".join(f"`{shown(repo)}`: {', '.join(found)}" for repo, found in sorted(linked.items())))
+    wanted, linked = kit_profile.repo_skills(ws, names), kit_profile.linked_skills(ws)
+    listed: dict[str, list[str]] = {}
+    foreign: list[str] = []
+    for entry in sorted(dst.glob("*")):
+        source = os.path.realpath(entry / "SKILL.md")
+        skill = linked.get(entry) or kit_profile.repo_skill_dir(os.path.dirname(source), ws)
+        repo = skill.parts[-4] if skill else ""
+        if skill and repo not in names:
+            r.add(ERR, "machine", f"repo skills: `{shown(entry.name)}` in `.claude/skills` should not be there: it is linked "
+                  f"from `{shown(repo)}`, a repo that `skills.link_repos` does not name — delete it (a session start does so "
+                  "too, but not through a symlink, nor to a folder that holds more than links)")
+        elif entry in linked and (repo, skill) in wanted:
+            listed.setdefault(repo, []).append(f"`{shown(entry.name)}`")
+        elif not skill and (entry.is_symlink() or (entry / "SKILL.md").is_symlink()):
+            foreign.append(f"`{shown(entry.name)}` → `{json.dumps(source)}`")
+    if listed:
+        r.add(OK, "machine", f"repo skills: {sum(map(len, listed.values()))} linked into `.claude/skills` — "
+              + "; ".join(f"`{shown(repo)}`: {', '.join(found)}" for repo, found in sorted(listed.items())))
+    if foreign:
+        r.raw(f"- repo skills: other links in `.claude/skills`, which no session start touches: {', '.join(foreign)}")
     waiting: dict[str, list[str]] = {}
-    for name, repo, why in kit_profile.unlinked_repo_skills(ws, names):
-        waiting.setdefault(why, []).append(f"`{shown(name)}` in `{shown(repo)}`")
+    for repo, skill in wanted:
+        if skill not in linked.values():
+            why = "taken" if os.path.lexists(dst / skill.name) else "missing"
+            waiting.setdefault(why, []).append(f"`{shown(skill.name)}` in `{shown(repo)}`")
     for why, found in sorted(waiting.items()):
         r.raw(f"- repo skills: {REPO_SKILL_WAITS[why]}: {', '.join(found)}")
-    with_skills = {repo for repo, _skill in kit_profile.repo_skills(ws, names)}
-    without = [f"`{shown(repo)}`" for repo in names if repo not in with_skills]
+    without = [f"`{shown(repo)}`" for repo in names if repo not in {repo for repo, _skill in wanted}]
     if without:
         r.raw(f"- repo skills: named in `skills.link_repos`, but with no skill to link in this workspace: {', '.join(without)}")
-    others = kit_profile.unnamed_skill_repos(ws, names)
+    others: dict[str, int] = {}
+    for repo, _skill in kit_profile.repo_skills(ws):
+        if repo not in names:
+            others[repo] = others.get(repo, 0) + 1
     if others:
         r.raw("- repo skills: " + ", ".join(f"`{shown(repo)}` ({n})" for repo, n in others.items()) + " — skills of repos "
               "that `skills.link_repos` does not name: a session sees them only once it works in that repo. To link those "

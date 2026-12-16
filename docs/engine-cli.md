@@ -219,11 +219,11 @@ Usage from shell:       python3 kit_profile.py                # environment name
                                                                #   SessionStart context, never into <file>; byte-budgeted and value-safe
                                                                #   (kit_profile.py get's own values; a secret-shaped one prints <redacted>)
                         python3 kit_profile.py workspace-rules  # WORKSPACE.md for the SessionStart hook to inject, or nothing (#3)
-                        python3 kit_profile.py link-repo-skills  # the plugin's SessionStart hook: for each repo named in skills.link_repos (none by
-                                                               #   default) link <workspace>/<repo>/.claude/skills/<skill> into <workspace>/.claude/skills
-                                                               #   (depth 1, SKILL.md present, never a folder that holds a .claude-plugin); remove the
-                                                               #   links into any other repo: one stdout line says how many and the command that names
-                                                               #   the repo; a skill not linked is one stderr line; silent when nothing changes, exit 0
+                        python3 kit_profile.py link-repo-skills  # a SessionStart hook of the plugin: for each repo named in skills.link_repos (none by
+                                                               #   default) make <workspace>/.claude/skills/<skill>/ a folder of links, one per entry of
+                                                               #   <workspace>/<repo>/.claude/skills/<skill>/ (depth 1, SKILL.md present; no `hooks`, no dot
+                                                               #   entry), and take away what is linked from any other repo; stdout: the hook's JSON, only
+                                                               #   when something changed; stderr: one line per skill not linked; exit 0
                         python3 kit_profile.py install-mode [--to-record]  # clone | plugin | dev-checkout (#34); --to-record: what setup.sh records
                         python3 kit_profile.py mode-hint kit_ref  # how a workspace shell names the kit in this mode (also workspace_md, makefile)
                         python3 kit_profile.py plugin         # {"repo","commit","version"} of a plugin install; exit 1 otherwise

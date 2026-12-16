@@ -52,7 +52,7 @@ git clone https://github.com/MdaaaaO/ai-baton.git .claude && sh .claude/setup.sh
 root `CLAUDE.md` and `Makefile` include only where none exists, and symlinks Claude Code's auto-memory to
 `.context/memory`. It never writes into your repos. A plugin install links a repo's skills into `.claude/skills` only
 after [you name the repo](docs/plugin-setup.md#skills-of-your-own-repositories). To remove it:
-[Uninstalling](docs/troubleshooting.md#4-uninstalling), or `claude plugin uninstall ai-baton@ai-baton-kit`.
+[Uninstalling](docs/troubleshooting.md#4-uninstalling).
 
 Both paths set `$BATON`, the kit root the docs write as `$BATON/…`: `.claude` on a clone, the plugin cache on a
 plugin install. You never set it (`docs/glossary.md`).

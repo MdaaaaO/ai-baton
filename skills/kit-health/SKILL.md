@@ -26,7 +26,7 @@ A run proves the kit is sound (frontmatter, no environment value in a kit file, 
    an update is pending, lists the files it would change; § 4 carries the `.context/` git-sync line
    (`context-sync-status`: warns when a git store syncs nothing or commits wait for a push, RED on a pending
    conflict — `docs/context-sync.md`); on a plugin install, lists the repo skills linked at the workspace root
-   (`skills.link_repos`), RED on a link that should not be there; § 5 says whether `.context/` is an
+   (`skills.link_repos`), RED on one that should not be there, and the repos with skills that are not named: tell the user, with the command the row gives; § 5 says whether `.context/` is an
    adopted ctx store (not adopted: `ctx_adapter.py adopt`, once; behind the kit's settings/types: the same
    `adopt` brings it forward); § 6 lists the units changed since the
    last stamp. A stale row in § 3: `/env-init --refresh`, never a hand-dated row.

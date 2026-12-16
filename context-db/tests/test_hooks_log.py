@@ -6,7 +6,7 @@ one line naming the command and its exit code, never the payload. `hooks/log-fai
 is also checked on its own: a passing run writes nothing and passes stdin and stdout through, `--rc` hands the exit
 code back, `--keep-stderr` keeps a passing run's notes, a symlinked log, a FIFO at the log's path or a log at its size
 cap takes no line (and a FIFO never hangs the hook), and a run with no scratch dir writes nowhere. The first
-SessionStart command runs its three calls through the same wrapper: one line per failing call.
+SessionStart command runs its two calls through the same wrapper: one line per failing call.
 Stdlib unittest. Run: make -C .claude/context-db test T=test_hooks_log."""
 from __future__ import annotations
 import json
@@ -67,12 +67,11 @@ class Fixture(unittest.TestCase):
 
 class EveryCommandLeavesOneLine(Fixture):
     def test_the_file_has_the_commands_this_test_expects(self):
-        self.assertEqual(len(commands()), 10)
+        self.assertEqual(len(commands()), 11)
 
     def test_each_wrapped_command_that_raises_leaves_one_line_and_never_fails_the_session(self):
         self.assertTrue(all("log-fail.sh" in c for _, c in commands()))
-        wrapped = [(n, c) for n, c in commands() if "kit_profile.py" not in c]
-        self.assertEqual(len(wrapped), 9)  # the first SessionStart command has a test of its own below
+        wrapped = commands()[1:]  # the first SessionStart command has a test of its own below
         for name, cmd in wrapped:
             with self.subTest(name):
                 before = len(self.lines())
@@ -87,20 +86,20 @@ class EveryCommandLeavesOneLine(Fixture):
                 self.assertTrue(cmd.rstrip().endswith("|| true"))
 
     def test_the_first_session_start_command_leaves_one_line_per_failing_call(self):
-        [(_, cmd)] = [(n, c) for n, c in commands() if "kit_profile.py" in c]
+        cmd = commands()[0][1]
         r = self.run_sh(cmd, "{}", CLAUDE_ENV_FILE=str(self.tmp / "env"))
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         self.assertIn(f"session-env failed writing to {self.tmp / 'env'} - see {self.log}", r.stdout)
         self.assertIn("could not load WORKSPACE.md", r.stdout)
         lines = self.lines()
-        self.assertEqual(len(lines), 3, lines)
-        for line, sub in zip(lines, ("session-env", "workspace-rules", "link-repo-skills")):
+        self.assertEqual(len(lines), 2, lines)
+        for line, sub in zip(lines, ("session-env", "workspace-rules")):
             self.assertRegex(line, rf"^\d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\dZ hook kit_profile\.py {sub}( \S+)? exit 1: "
                                    rf"RuntimeError: stub kit_profile {sub} failed$")
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "no FIFOs on this platform")
     def test_a_fifo_at_the_log_path_never_hangs_the_first_command(self):
-        [(_, cmd)] = [(n, c) for n, c in commands() if "kit_profile.py" in c]
+        cmd = commands()[0][1]
         self.scratch.mkdir()
         os.mkfifo(self.log)
         r = self.run_sh(cmd, "{}", timeout=20, CLAUDE_ENV_FILE=str(self.tmp / "env"))
