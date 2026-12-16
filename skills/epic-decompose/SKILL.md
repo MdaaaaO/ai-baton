@@ -2,8 +2,8 @@
 name: epic-decompose
 description: "Splits a discovered epic into child tickets with areas, waves, budgets, refuses overlapping areas, ledgers them, asks the owner's go. Use when decomposing or re-planning an epic. Not for opening one (`epic-discover`) or running it (`swarm-run`)."
 metadata:
-  version: "5"
-  updated: "2026-12-02"
+  version: "6"
+  updated: "2026-12-16"
   reviewed: "2026-11-20"
 user-invocable: true
 argument-hint: "<epic key> [<owner/repo>]"

@@ -3,8 +3,8 @@ name: alerts-sweep
 description: "Forked sweep of the airflow-alerts Slack channel: classifies new messages against the pattern KB; returns a state-advance trailer, NO-OP, read-failed line or `NEEDS <system>.<kind> <name>`. Use when armed with `/loop 20m /alerts-sweep`; never writes."
 compatibility: "Designed for Claude Code; needs airflow, slack (systems.*)"
 metadata:
-  version: "17"
-  updated: "2026-11-04"
+  version: "18"
+  updated: "2026-12-16"
   reviewed: "2026-11-04"
   requires: "airflow,slack"
   facts: "slack.channel airflow-alerts,airflow.path alerts-state,airflow.path alerts-kb"

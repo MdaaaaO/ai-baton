@@ -3,8 +3,8 @@ name: notion-page-review
 description: "Reviews a Notion page tree (sub-pages, every thread) against the user's position, walks proposals in batches of 4, posts approved ones as replies or comments. Invoke when the user asks to \"go through\", \"catch up on\" or \"comment on\" a Notion page."
 compatibility: "Designed for Claude Code; needs notion (systems.*)"
 metadata:
-  version: "16"
-  updated: "2026-12-03"
+  version: "17"
+  updated: "2026-12-16"
   reviewed: "2026-11-04"
   requires: "notion"
   facts: "systems.slack"

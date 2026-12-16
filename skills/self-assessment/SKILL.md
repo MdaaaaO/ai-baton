@@ -2,8 +2,8 @@
 name: self-assessment
 description: "Composes the user's weekly self-assessment for a past ISO week or range from `.context/` and the systems of record, never live sessions: the week file plus the configured report block. Invoke when asked for \"self-assessment for last week\" or \"for W37\"."
 metadata:
-  version: "25"
-  updated: "2026-12-05"
+  version: "26"
+  updated: "2026-12-16"
   reviewed: "2026-11-10"
   facts: "self_assessment.ledger,self_assessment.ledger_url,self_assessment.sections"
 user-invocable: true
