@@ -14,7 +14,7 @@
 - Refer to work by its tracker key (`ABC-123`, `#123`), never a bare nickname; every tracker key and
   PR reference is a **clickable link on every surface** (`[KEY](url)`); only PR titles stay bare.
 - A key or PR number shown to the user carries a 3–8-word TLDR of what it delivers, not its state:
-  its own column in a table; in prose, at first mention.
+  a table column (a title will do); in prose, at first mention.
 - Right-size to the reader: experts get the TLDR; detail on request.
 - Don't pester: one ask in the right channel, no nudge DMs, batch per person; remove the
   dependency, don't chase it.
