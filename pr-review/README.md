@@ -6,7 +6,7 @@ per-user **state** lives outside this repo, in the workspace's `.context/state/p
 
 - `config.json` — tuning only: sweep repos, freshness window, footer, auto-approve gate, bundle caps,
   `.submitted` retention, the wording keys `voice_file` and `max_sentence_words`. Seeded from `config.example.json` here. The GitHub facts are not in it: the scripts
-  read the login (`WORKSPACE_GITHUB_LOGIN`), owner (`github.org`), bot list (`github.bots` + `github.review_bot`)
+  read the login (`WORKSPACE_GITHUB_LOGIN`), owner (`github.org`), bot list (`github.bots` + every review bot: `github.review_bot`, `github.review_bots`)
   and owner teams (`github.owner_teams`) through `kit_profile.py review-facts`, which names the key when one is unset.
 - `ledger.jsonl` — one JSON line per (repo, pr, head) event. Appends take `.ledger.lock`. Every status the scripts write, with the writer:
   `surfaced` (`pr-scan.sh --brief --mark`: a row a brief showed), `announced` (`pr-scan.sh`: an unseen row past `max_rows`, named but not shown),

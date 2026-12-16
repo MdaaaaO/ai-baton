@@ -107,4 +107,4 @@ it from config, or for a lane the user did not point at their own PRs. `--self` 
 
 ## Not in scope
 Our own PRs (`pr-open`, `pr-watch`, `pr-event-brief`) beyond the opt-in COMMENT above and `--self`; merging (`pr-merge.sh` in `pr-watch`);
-re-requesting the `github.review_bot`; review asks — Slack drafts only where `systems.slack` (`pr-open`); unattended REQUEST_CHANGES.
+re-requesting the repo's review bot (`review-bot <o/r>`); review asks — Slack drafts only where `systems.slack` (`pr-open`); unattended REQUEST_CHANGES.

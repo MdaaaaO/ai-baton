@@ -94,6 +94,56 @@ class ConfiguredValues(unittest.TestCase):
         base.update(over)
         return base
 
+    def test_a_login_only_in_review_bots_is_scanned_for(self):
+        # a per-repo review bot is an environment value as much as the machine-wide one; its owner/repo key too
+        login = "review" + "-bot-" + "one"
+        key = "acme" + "corp/gadget" + "-svc"
+        cfg = self.cfg()
+        cfg["github"]["review_bots"] = {key: login, "acme" + "corp/other": ""}
+        pats, errors = leak_shapes.configured_values(cfg, {})
+        self.assertEqual(errors, [])
+        matched = {h for _n, _w, h in leak_shapes.scan("posted by " + login + " on " + key + " today", pats)}
+        self.assertIn(login, matched)
+        self.assertIn(key, matched)
+
+    def test_a_review_bots_key_is_a_tracker_slug_and_its_login_stays(self):
+        login = "review" + "-bot-" + "one"
+        key = "acme" + "corp/gadget" + "-svc"
+        cfg = self.cfg()
+        cfg["github"]["review_bots"] = {key: login}
+        pats, _e = leak_shapes.configured_values(cfg, {})
+        self.assertEqual({w for _n, w, h in leak_shapes.scan(key, pats) if h == key}, {leak_shapes.TRACKER_REPO_WHAT})
+        self.assertEqual([h for _n, _w, h in leak_shapes.scan("gadget-svc", pats)], [])  # no bare name
+        pats, _e = leak_shapes.configured_values(cfg, {}, repo_dependencies={"gadget" + "-svc"})
+        self.assertNotIn(leak_shapes.TRACKER_REPO_WHAT, [w for _n, w, _h in leak_shapes.scan(key, pats)])
+        self.assertIn(login, [h for _n, _w, h in leak_shapes.scan(login, pats)])
+
+    def test_a_review_bots_key_is_cleared_for_a_public_repo_and_kept_otherwise(self):
+        import kit_profile
+        key = "acme" + "corp/gadget" + "-svc"
+        cfg = self.cfg()
+        cfg["github"]["review_bots"] = {key: ""}
+        pats, _e = leak_shapes.configured_values(cfg, {})
+        hits = leak_shapes.scan("see " + key, pats)
+        self.assertEqual(len(hits), 1)
+        real = kit_profile.repo_is_public
+        try:
+            for answer, kept in ((True, False), (False, True), (None, True)):
+                kit_profile.repo_is_public = lambda o, r, a=answer: a
+                out = kit_profile._resolve_same_owner_org_hits(hits, "acme" + "corp", "see " + key)
+                self.assertEqual(bool(out), kept, answer)
+        finally:
+            kit_profile.repo_is_public = real
+
+    def test_an_empty_review_bots_entry_is_no_pattern_and_a_non_string_one_is_a_loader_error(self):
+        cfg = self.cfg()
+        cfg["github"]["review_bots"] = {"acme" + "corp/other": "", "acme" + "corp/odd": 7}
+        pats, errors = leak_shapes.configured_values(cfg, {})
+        self.assertEqual(len([e for e in errors if "review_bots[" in e]), 1, errors)
+        self.assertEqual(leak_shapes.scan("an ordinary sentence with nothing configured", pats), [])
+        cfg["github"]["review_bots"] = ["x"]
+        self.assertTrue(any("review_bots is not an object" in e for e in leak_shapes.configured_values(cfg, {})[1]))
+
     def test_full_slug_and_bare_repo_name_are_both_patterns(self):
         pats, errors = leak_shapes.configured_values(self.cfg(), {})
         self.assertEqual(errors, [])

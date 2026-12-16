@@ -1,5 +1,5 @@
 {
-  "_facts_note": "Tuning only. The GitHub login (WORKSPACE_GITHUB_LOGIN), owner (github.org), bot list (github.bots + github.review_bot) and owner teams (github.owner_teams) are facts: the scripts read them through kit_profile.py review-facts, never from this file.",
+  "_facts_note": "Tuning only. The GitHub login (WORKSPACE_GITHUB_LOGIN), owner (github.org), bot list (github.bots + every review bot: github.review_bot, github.review_bots; a repo's own bot is kit_profile.py review-bot <owner/repo>) and owner teams (github.owner_teams) are facts: the scripts read them through kit_profile.py review-facts, never from this file.",
   "sweep_repos": [
     "<org>/<repo-a>",
     "<org>/<repo-b>"

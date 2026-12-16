@@ -250,7 +250,8 @@ def configured_values(cfg: dict, facts: dict, *, common: "set[str] | frozenset[s
                        repo_dependencies: "set[str] | frozenset[str]" = frozenset()) -> tuple[list[tuple[re.Pattern, str]], list[str]]:
     """(patterns, loader errors) — every literal value THIS environment has configured, as scan-ready patterns:
     every env-store fact row's value (`facts`, `kb.all_facts()`'s shape) + config keys that carry identity (org,
-    review bot, owner teams, Slack channels/domain, tracker site/project/board_sprint_prefix, `tracker.repos` —
+    review bot, `github.review_bots` (every login, and each `<owner/repo>` key as a slug tagged like a
+    `tracker.repos` one: a public repo of the org clears it, a `repo_dependencies` name is skipped, no bare name), owner teams, Slack channels/domain, tracker site/project/board_sprint_prefix, `tracker.repos` —
     full slug and bare name, skipping `COMMON_REPO_NAMES` — `tz_default`, `leaks.markers` (#95: product/org
     markers no shape knows), `.context/` domains). `cfg` is a loaded `kit_profile.load()` (or `{}`), `facts` a
     loaded `kb.all_facts()` (or `{}`) — this function does no I/O of its own, so a caller decides how (and
@@ -289,6 +290,18 @@ def configured_values(cfg: dict, facts: dict, *, common: "set[str] | frozenset[s
     if cfg:
         gh = cfg.get("github") or {}
         keep(gh.get("review_bot"), "github.review_bot")
+        rbots = gh.get("review_bots")
+        if rbots is not None and not isinstance(rbots, dict):
+            errors.append(f"github.review_bots is not an object ({type(rbots).__name__}) — its logins are not scanned for")
+        for repo_key, bot in (rbots if isinstance(rbots, dict) else {}).items():
+            # a key is a repository slug: the tracker's tag, so a public repo of the org clears it and the kit's own
+            # dependencies are skipped, exactly as for `tracker.repos`; its login is kept either way
+            if str(repo_key).rsplit("/", 1)[-1] not in repo_dependencies:
+                keep(repo_key, TRACKER_REPO_WHAT)
+            if isinstance(bot, str):
+                keep(bot, "github.review_bots")
+            else:
+                errors.append(f"github.review_bots[{repo_key}] is not a login string ({type(bot).__name__}) — not scanned for")
         for login in (gh.get("display_names") or {}):
             if keep_value(str(login)):
                 logins.append((re.compile(rf"(?<![\w-]){re.escape(str(login).strip())}{login_tail}"),
