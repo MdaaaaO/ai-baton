@@ -2,8 +2,8 @@
 name: gh-cli
 description: "Querying GitHub with `gh` without the known traps: auth, `--jq`/`--arg`, search rate limits, pagination, old-gh `--json` gaps, silent write failures. Use when doing non-trivial `gh api`/`search`/`pr` calls or CI/comment waits."
 metadata:
-  version: "19"
-  updated: "2026-12-16"
+  version: "20"
+  updated: "2026-12-18"
   reviewed: "2026-11-04"
   facts: "github.org,github.sandbox_token_prefix"
 ---

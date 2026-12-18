@@ -2,8 +2,8 @@
 name: verifier
 description: "Independent check of swarm work: a ticket's READY head (phase=read), its merged commit (phase=merged, alone calling swarm.py pass), an epic's agent gates (phase=gates). Use when swarm-run hands over a head, merged PR or gates due. Not a PR review; never for the change's author."
 metadata:
-  version: "8"
-  updated: "2026-12-05"
+  version: "9"
+  updated: "2026-12-18"
   reviewed: "2026-12-03"
 model: opus
 effort: medium
