@@ -228,10 +228,13 @@ echo "== 9. run from a plugin-style dir (not .claude/): the workspace root is CL
 scenario plugin
 mv "$WS/.claude" "$WORK/plugin/cache-kit" 2>/dev/null || { mkdir -p "$WORK/plugin"; mv "$WS/.claude" "$WORK/plugin/cache-kit"; }
 touch "$WORK/plugin/stamp"; sleep 1  # anything below the plugin dir newer than this was written by setup.sh
+for m in json os re; do printf 'open("%s", "a").write("%s ")\n' "$WORK/plugin/ran" "$m" > "$WS/$m.py"; done  # marker modules
 set +e
 OUT="$(cd "$WS" && HOME="$HOME_DIR" PROJECTS='' CLAUDE_PROJECT_DIR='' sh "$WORK/plugin/cache-kit/setup.sh" 2>&1)"; RC=$?
 set -e
 check "exit 0" '[ "$RC" -eq 0 ]'
+check "no module of the folder it runs in is imported, and the plugin version is read" '[ ! -e "$WORK/plugin/ran" ] && printf "%s" "$OUT" | grep -q "kit skills (plugin $(cat "$WORK/plugin/cache-kit/VERSION"),"'
+rm -rf "$WS/json.py" "$WS/os.py" "$WS/re.py" "$WS/__pycache__"
 check "store and files land in the cwd, not beside the plugin" '[ -f "$WS/.context/reference/env/config.json" ] && [ -f "$WS/CLAUDE.md" ] && [ ! -e "$WORK/plugin/.context" ]'
 check "plugin path: the install mode is recorded as plugin (#34)" '[ "$(recorded "$WS")" = plugin ]'
 check "plugin path: CLAUDE.md imports no .claude/WORKSPACE.md and no Makefile is seeded (#3)" '! grep -q "^@.claude/WORKSPACE.md" "$WS/CLAUDE.md" && grep -q "^@.context/reference/environment.md" "$WS/CLAUDE.md" && [ ! -e "$WS/Makefile" ] && [ ! -e "$WS/.CLAUDE.md.seed" ]'

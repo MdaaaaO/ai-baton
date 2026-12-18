@@ -52,7 +52,7 @@ Usage:
                                                  when pending; --off = only that list
   kb.py init --blank                           → create an empty store (never overwrites anything)
   kb.py init --personal                        → blank store + the zero-config GitHub-only fill: identity
-                                                 from `gh api user`, tracked repos from the workspace clones,
+                                                 from `gh api user`, tracked repos from your own workspace clones,
                                                  tz from the OS, every systems.* false — discovered, never asked
   kb.py path                                   → the store directory
 
@@ -1262,7 +1262,7 @@ def _main(argv: list[str]) -> int:
     cs.add_argument("--force", action="store_true", help="write even when the key or the value's shape differs from the template")
     i = sub.add_parser("init"); grp = i.add_mutually_exclusive_group(required=True)
     grp.add_argument("--blank", action="store_true")
-    grp.add_argument("--personal", action="store_true", help="blank store + the zero-config GitHub-only fill: identity from gh, repos from the workspace clones, tz from the OS — no questions")
+    grp.add_argument("--personal", action="store_true", help="blank store + the zero-config GitHub-only fill: identity from gh, repos from your own workspace clones, tz from the OS — no questions")
     sub.add_parser("path")
     mg = sub.add_parser("migrate")
     mg_mode = mg.add_mutually_exclusive_group()

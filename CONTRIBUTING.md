@@ -24,14 +24,14 @@ applies: **you must understand what you submit, whoever or whatever wrote it.**
 
 ## Development setup
 
-Develop in a worktree of a kit checkout, never in the checkout itself and never under the plugin cache
-(`$BATON` on a plugin install — the kit root, `docs/glossary.md` — overwritten on every update). Which checkout
-depends on how you installed the kit:
+Develop, and check out pull requests, in a worktree of a kit checkout, never in the checkout itself and never under
+the plugin cache (`$BATON` on a plugin install — the kit root, `docs/glossary.md` — overwritten on every update).
+Which checkout depends on how you installed the kit:
 
 | install | the kit checkout | once |
 |---|---|---|
 | clone (`.claude/` is the kit) | `.claude` | nothing: `sync.sh` sets the git hooks |
-| plugin | a plain clone beside your repos: `git clone https://github.com/MdaaaaO/ai-baton` | `git -C ai-baton config core.hooksPath hooks` (nothing else installs the hooks there) |
+| plugin | a plain clone beside your repos: `git clone https://github.com/MdaaaaO/ai-baton` | `git -C ai-baton config core.hooksPath "$PWD/ai-baton/hooks"` (nothing else installs the hooks there; if yours is the relative `hooks`, run this again) |
 
 Then, from the workspace root, with `<checkout>` from the table:
 
@@ -44,7 +44,7 @@ make -C context-db verify-skill UNIT=skills/<name>    # one skill only
 
 A session runs the installed kit, not your branch, on either install. To try a branch in a session, start
 Claude Code from the workspace root (project settings load from the start directory, not from the worktree) with
-`claude --plugin-dir .worktrees/kit_<topic>`; the checkout stays on `main` either way.
+`claude --plugin-dir .worktrees/kit_<topic>`.
 
 The kit checkout itself stays on a clean `main`. `hooks/pre-push` refuses any push to `main`, and
 `hooks/commit-msg` checks every commit subject. Tests use the standard library only and need no network.

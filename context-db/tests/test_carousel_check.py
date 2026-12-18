@@ -452,7 +452,7 @@ class Wiring(unittest.TestCase):
         self.assertTrue(cmd.startswith('sh "${CLAUDE_PLUGIN_ROOT}/hooks/log-fail.sh" python3 '), cmd)
 
     def test_both_install_paths_run_the_check_on_stop_and_never_fail(self):
-        for name, root in (("hooks/hooks.json", "${CLAUDE_PLUGIN_ROOT}"), ("settings.json", "${CLAUDE_PROJECT_DIR:-.}/.claude")):
+        for name, root in (("hooks/hooks.json", "${CLAUDE_PLUGIN_ROOT}"), ("settings.json", "$CLAUDE_PROJECT_DIR/.claude")):
             cmds = [c for c in self.stop_commands(KIT / name) if "carousel_check.py" in c]
             self.assertEqual(len(cmds), 1, name)
             self.assertIn(f"{root}/context-db/bin/carousel_check.py\" hook", cmds[0])

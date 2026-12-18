@@ -2,19 +2,21 @@
 # Versioned commit-msg hook for the kit repo (installed with hooks/pre-push via core.hooksPath by
 # setup.sh / sync.sh): every kit commit follows the repo's commit style — Conventional Commits by
 # default, resolved by context-db/bin/commit_style.py (repo marker → env config → default).
-# Other repos opt in with `git config core.hooksPath <abs>/.claude/hooks` — or rely on the same
+# Other repos opt in with `git config core.hooksPath <abs>/.claude/hooks`, always an absolute path — or rely on the same
 # check in sign-queue/enqueue.sh and the pr-open checklist. KIT_SKIP_COMMIT_STYLE=1 bypasses once.
 set -u
 [ "${KIT_SKIP_COMMIT_STYLE:-0}" = "1" ] && exit 0
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
-# The checker of the tree being committed first: core.hooksPath points at ONE checkout's hooks/, so in a
-# worktree whose branch changes the checker the hook-relative copy would judge by the old rule. The
-# hook-relative copy is the fallback (a plugin install, or another repo that opted in with core.hooksPath).
-checker="$top/context-db/bin/commit_style.py"
-[ -f "$checker" ] || checker="$here/../context-db/bin/commit_style.py"
+# The checker is this hook's own copy: core.hooksPath names ONE checkout's hooks/, and a commit in a worktree, on
+# somebody's branch or in another repo runs no code of the tree being committed. Changing the checker itself?
+# `KIT_COMMIT_STYLE_FROM_TREE=1 git commit …` judges by that tree's copy.
+checker="$here/../context-db/bin/commit_style.py"
+if [ "${KIT_COMMIT_STYLE_FROM_TREE:-0}" = "1" ] && [ -f "$top/context-db/bin/commit_style.py" ]; then
+  checker="$top/context-db/bin/commit_style.py"
+fi
 [ -f "$checker" ] || exit 0            # hook copied somewhere without the kit: nothing to check with
-# `check --quiet --dir <top> <file>` is a frozen CLI contract: this hook runs against checkers of every branch.
+# `check --quiet --dir <top> <file>` is a frozen CLI contract: with the variable the hook runs the checker of any branch.
 python3 "$checker" check --quiet --dir "$top" "$1"
 rc=$?
 case $rc in

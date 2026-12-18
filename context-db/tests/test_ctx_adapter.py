@@ -35,7 +35,7 @@ ADAPTER = BIN / "ctx_adapter.py"
 MAKE_VARS = ("MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES")  # an outer `make test` must not leak into a make run here
 sys.path.insert(0, str(BIN))
 sys.path.insert(0, str(HERE.parent))
-from tests import hermetic_env  # noqa: E402
+from tests import hermetic_env, planted  # noqa: E402
 
 FAKE_CTX = f"""#!{sys.executable}
 import json, os, sys
@@ -415,6 +415,132 @@ class Install(Base):
         self.assertEqual(r.returncode, 1)
         self.assertIn("ctx_adapter.py install", r.stderr)
         self.assertIn("remove that directory first", r.stderr)  # `install` keeps a copy that is already there
+
+
+# The last line of the starter kits up to 0.18.0 wrote beside the copy at this same pin.
+OLDER_START = ("""exec python3 -c 'import runpy, sys; sys.path[0] = sys.argv.pop(1); """
+               """runpy.run_module("ctxstore", run_name="__main__", alter_sys=True)' "$d" "$@"\n""")
+
+
+class StartsIsolated(Base):
+    """The pinned ctx takes its modules from its own directory and the standard library, whatever folder the session
+    stands in: started by a hook, the Bash route, the MCP server or its starter, and whichever kit wrote that starter."""
+
+    def setUp(self):
+        super().setUp()
+        self.mod = load_adapter()
+        self.ran = self.t / "ran"  # exists once a planted module was imported
+        self.clone = planted(self.t / "ws" / "clone", self.ran)
+        self.trace = self.t / "ctx.trace"
+        self.env["CTX_TRACE"] = str(self.trace)
+        self.local()
+        main = (f"import os, sys\nprint('ctx {self.mod.CTX_VERSION} (api 1)')\n"
+                "with open(os.environ.get('CTX_TRACE', os.devnull), 'a') as f:\n    f.write(' '.join(sys.argv[1:]) + '\\n')\n")
+        self.data = self.wheel(self.mod.CTX_VERSION, extra={"ctxstore/__main__.py": main.encode()}, main=False)
+        self.dest = self.install()
+        self.starter = self.dest / "ctx"
+        self.current = self.starter.read_text(encoding="utf-8")
+
+    def install(self) -> Path:
+        index = self.pypi(self.mod.CTX_VERSION, self.data)
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self.env["XDG_CACHE_HOME"]}):
+            return self.mod.install(sha256=hashlib.sha256(self.data).hexdigest(), index=index)
+
+    def leave_an_older_starter(self) -> str:
+        old = "".join(self.current.splitlines(keepends=True)[:-1]) + OLDER_START
+        self.starter.write_text(old, encoding="utf-8")
+        return old
+
+    def here(self, *cmd: str, stdin: str = "", cwd: Path | None = None, **env: str) -> subprocess.CompletedProcess:
+        return subprocess.run(list(cmd), input=stdin, env={**self.env, **env}, cwd=cwd or self.clone,
+                              capture_output=True, text=True, timeout=60)
+
+    def verbs(self) -> str:
+        return self.trace.read_text(encoding="utf-8") if self.trace.exists() else ""
+
+    def assertNothingPlantedRan(self, what: str = ""):
+        self.assertFalse(self.ran.exists(), what + ": " + (self.ran.read_text() if self.ran.exists() else ""))
+
+    def test_every_hook_runs_ctx_and_nothing_of_the_folder_it_stands_in(self):
+        doc = self.payload(tool_name="Write", tool_input={"file_path": str(self.root / "a.md")})
+        for older in (False, True):  # a starter of this kit, then one an older kit left
+            if older:
+                self.leave_an_older_starter()
+            for name, verb in (("pre-tool-use", " get a"), ("post-tool-use", " validate --changed --adopt"),
+                               ("post-tool-use-async", " touch --session "), ("brief-registry", " brief --registry"),
+                               ("brief-session", " brief --session ")):
+                with self.subTest(name, older=older):
+                    self.trace.unlink(missing_ok=True)
+                    r = self.here(sys.executable, str(ADAPTER), "hook", name, stdin=doc)
+                    self.assertNothingPlantedRan(name)
+                    self.assertEqual((r.returncode, r.stderr), (0, ""))
+                    self.assertIn(verb, self.verbs())  # ctx did run
+
+    def test_the_bash_route_and_the_mcp_server_too(self):
+        self.leave_an_older_starter()
+        for args in (("ctx", "get", "a"), ("ctx", "log", "a", "x"), ("mcp",)):  # exec, run-then-sync, exec
+            with self.subTest(args):
+                self.trace.unlink(missing_ok=True)
+                r = self.here(sys.executable, str(ADAPTER), *args)
+                self.assertNothingPlantedRan(" ".join(args))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn(args[min(1, len(args) - 1)], self.verbs())
+
+    def test_every_call_the_adapter_makes_starts_the_package_the_same_way(self):
+        ctx, store = self.starter, ["--store", str(self.root)]
+        want = [sys.executable, "-I", "-c", self.mod.START, str(self.dest.resolve()), *store]  # macOS: /var is a link
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(self.mod.subprocess, "run", return_value=done) as run:
+            self.mod._ctx(ctx, store, "get", "a")
+            write, remove = self.mod._ctx_ops(ctx, store, {})
+            write("a", "text")
+            remove("a", "old")
+        self.assertEqual([c.args[0][:len(want)] for c in run.call_args_list], [want] * 3)
+        with mock.patch.object(self.mod.subprocess, "run", return_value=done) as run:
+            self.mod._ctx(self.fake, store, "get", "a")  # KIT_CTX naming the user's own ctx: that file, as it is
+        self.assertEqual(run.call_args.args[0], [str(self.fake), *store, "get", "a"])
+
+    def test_the_starter_itself_is_isolated_also_from_pythonpath(self):
+        r = self.here(str(self.starter), "--version", PYTHONPATH=str(self.clone))
+        self.assertNothingPlantedRan()
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, f"ctx {self.mod.CTX_VERSION} (api 1)"), r.stderr)
+
+    def test_a_folder_at_the_root_that_carries_a_library_name_supplies_nothing(self):
+        (self.t / "ws" / "importlib").mkdir()
+        (self.t / "ws" / "importlib" / "__init__.py").write_text(f"open({str(self.ran)!r}, 'a').write('package')\n")
+        r = self.here(sys.executable, str(ADAPTER), "hook", "brief-registry", stdin=self.payload(), cwd=self.t / "ws")
+        self.assertNothingPlantedRan()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(" brief --registry", self.verbs())
+
+    def test_where_and_install_replace_a_starter_an_older_kit_left(self):
+        for how in ("where", "install"):
+            with self.subTest(how):
+                old = self.leave_an_older_starter()
+                self.here(sys.executable, str(ADAPTER), "hook", "brief-registry", stdin=self.payload())
+                self.assertEqual(self.starter.read_text(encoding="utf-8"), old)  # a hook reads the cache, it never writes it
+                if how == "where":
+                    r = self.here(sys.executable, str(ADAPTER), "where")
+                    self.assertEqual((r.returncode, r.stdout.strip()), (0, str(self.starter)), r.stderr)
+                else:
+                    record = self.mod.pin_status(self.dest)
+                    self.assertEqual(self.install(), self.dest)
+                    self.assertEqual((self.requests, self.mod.pin_status(self.dest)), ([], record))  # nothing fetched
+                self.assertEqual(self.starter.read_text(encoding="utf-8"), self.current)
+                self.assertTrue(os.access(self.starter, os.X_OK))
+                r = self.here(str(self.starter), "--version")
+                self.assertNothingPlantedRan(how)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_where_hands_out_no_starter_it_could_not_replace(self):
+        self.leave_an_older_starter()
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": self.env["XDG_CACHE_HOME"]}), \
+                mock.patch.object(self.mod, "_refresh_starter", side_effect=PermissionError(13, "denied")), \
+                mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stderr", err):
+            self.assertEqual(self.mod.main(["where"]), 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("cannot replace the starter", err.getvalue())
 
 
 class HooksAreSilentWithoutCtxOrStore(Base):

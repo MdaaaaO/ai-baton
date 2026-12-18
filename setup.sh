@@ -31,7 +31,7 @@
 #      .context/reference/env/ (config.json + per-system fact tables, `context-db/bin/kb.py`),
 #      blank when missing. With
 #      --personal the blank store is FILLED without a question (context-db/bin/personal.py): tracker =
-#      GitHub issues, tracked repos = the clones under the workspace root, identity from `gh api user`
+#      GitHub issues, tracked repos = the user's own clones under the workspace root, identity from `gh api user`
 #      (also written into settings.local.json where still empty; the pr-review config gets its sweep_repos), timezone from
 #      the OS, every systems.* false; a configured value is never overwritten, so it is idempotent. Then
 #      seeds the environment prose .context/reference/environment.md (from
@@ -447,9 +447,9 @@ else
 fi
 if [ -d "$HERE/.git" ]; then
   if [ "$(git -C "$HERE" config --get core.hooksPath 2>/dev/null)" = "$HERE/hooks" ]; then
-    echo "  kit git hooks installed (core.hooksPath=$KITREF/hooks: pre-push main guard + commit-msg style check)"
+    echo "  kit git hooks installed (core.hooksPath=$HERE/hooks: pre-push main guard + commit-msg style check)"
   else
-    git -C "$HERE" config core.hooksPath "$HERE/hooks" && echo "  installed the kit git hooks (core.hooksPath=$KITREF/hooks: pre-push main guard + commit-msg Conventional Commits check) — the kit's main is PR-only: branch + PR, then make claude_sync"
+    git -C "$HERE" config core.hooksPath "$HERE/hooks" && echo "  installed the kit git hooks (core.hooksPath=$HERE/hooks: pre-push main guard + commit-msg Conventional Commits check) — the kit's main is PR-only: branch + PR, then make claude_sync"
   fi
 fi
 if [ ! -f "$CONTEXT/README.md" ]; then
@@ -480,7 +480,7 @@ while IFS="$(printf '\t')" read -r tpl copy difftpl; do
   difftpl="${difftpl:-$tpl}"  # the file the copy was seeded from (the plugin path trims CLAUDE.md's import, #3)
   [ -f "$tpl" ] && [ -f "$copy" ] || continue
   tpl_t="$(git -C "$HERE" log -1 --format=%ct -- "$tpl" 2>/dev/null || echo 0)"
-  copy_t="$(python3 -c 'import os,sys; print(int(os.path.getmtime(sys.argv[1])))' "$copy" 2>/dev/null || echo 0)"
+  copy_t="$(python3 -I -c 'import os,sys; print(int(os.path.getmtime(sys.argv[1])))' "$copy" 2>/dev/null || echo 0)"
   if [ -z "$tpl_t" ] || [ "$tpl_t" = 0 ]; then  # no git history for the template (plugin install): nothing to compare against
     [ "$REFRESH" = 1 ] && { echo "  seed ${copy#"$PROJECTS"/}: cannot compare — the kit has no git history here; diff (copy → template):"; diff -u "$copy" "$difftpl" | sed 's/^/    /' || true; }
     continue
@@ -570,7 +570,7 @@ echo "== skills =="
 KIT_SKILLS="$(ls -1 "$HERE/skills" 2>/dev/null | tr '\n' ' ')"
 case "$MODE" in
   clone) echo "  workspace ($KITREF/skills): $KIT_SKILLS" ;;
-  plugin) echo "  kit skills (plugin $(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("version") or "?")' "$HERE/.claude-plugin/plugin.json" 2>/dev/null || echo "?"), $HERE/skills): $KIT_SKILLS" ;;
+  plugin) echo "  kit skills (plugin $(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("version") or "?")' "$HERE/.claude-plugin/plugin.json" 2>/dev/null || echo "?"), $HERE/skills): $KIT_SKILLS" ;;
   *) echo "  kit skills (dev checkout $HERE): $KIT_SKILLS" ;;
 esac
 echo "  user-level (~/.claude/skills): $(ls -1 "$HOME/.claude/skills" 2>/dev/null | tr '\n' ' ')"

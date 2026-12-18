@@ -29,7 +29,7 @@
       "args": {
         "key": "WORKSPACE_TZ"
       },
-      "verify": "an IANA zone name (`python3 -c 'import zoneinfo; zoneinfo.ZoneInfo(\"<tz>\")'` succeeds)",
+      "verify": "an IANA zone name (`python3 -I -c 'import zoneinfo; zoneinfo.ZoneInfo(\"<tz>\")'` succeeds)",
       "ttl_days": 0,
       "purpose": "the timezone dates render in"
     },

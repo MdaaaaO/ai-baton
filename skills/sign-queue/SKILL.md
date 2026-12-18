@@ -52,15 +52,17 @@ sh $BATON/skills/sign-queue/enqueue.sh <topic> <abs-worktree> <branch> <abs-msg-
 
 ## After the drain
 
-A failed job is parked as `<job>.failed`; the drain names it and its owning session. Read it (`make sign_show
-JOB=n`, `make sign_log JOB=n`), fix the worktree, delete the `.failed` file and enqueue again — or ask the user
-for `make sign_retry JOB=n` when the job itself was fine. A commit that was made but not pushed re-enqueues as a
-push-only retry. A push GitHub refuses with `GH007` (`! [remote rejected]`, "push would publish a private email
-address") is not a moved remote: the drain hints the fix — the no-reply `user.email`
+A failed job is parked as `<job>.failed`; the drain names it and its owning session. Read it
+(`python3 $BATON/skills/sign-queue/signq.py show n`, then `log n`), fix the worktree, delete the `.failed` file and
+enqueue again — or ask the user for `make sign_retry JOB=n` when the job itself was fine. A commit that was made but
+not pushed re-enqueues as a push-only retry. A push GitHub refuses with `GH007` (`! [remote rejected]`, "push would
+publish a private email address") is not a moved remote: the drain hints the fix — the no-reply `user.email`
 (`<id>+<login>@users.noreply.github.com`) and `git commit --amend --reset-author --no-edit -S` on the host; a
 rebase cannot change an author e-mail.
 
 ## User side
+
+In the workspace root, in the user's own terminal:
 
 ```
 make sign                # drain everything, non-interactive

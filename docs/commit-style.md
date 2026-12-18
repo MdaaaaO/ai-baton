@@ -57,12 +57,18 @@ Type → GitHub type label (`pr-open` step 3): `feat` → `enhancement`, `fix` �
 
 | where | how | deliberate bypass |
 |---|---|---|
-| the kit repo (`.claude/`) | `hooks/commit-msg`, installed with `hooks/pre-push` through `core.hooksPath` by `setup.sh` / `sync.sh` | `KIT_SKIP_COMMIT_STYLE=1 git commit …` |
+| the kit repo (`.claude/`, or a contributor's plain clone: the root `CONTRIBUTING.md`, under Development setup) | `hooks/commit-msg`, installed with `hooks/pre-push` through `core.hooksPath` by `setup.sh` / `sync.sh` | `KIT_SKIP_COMMIT_STYLE=1 git commit …` |
 | signed-commit repos | `skills/sign-queue/enqueue.sh` runs `check --dir <worktree> <msg-file>` and refuses the job | `SIGN_QUEUE_SKIP_STYLE=1` |
 | any direct commit / PR title | `pr-open` step 0: `check` the message file, `title` the PR title, before `git commit` / `gh pr create` | none — fix the subject |
 | another repo that wants the hook | `git -C <repo> config core.hooksPath <abs>/.claude/hooks` (the hook exits 0 when the kit is not next to it) | as the kit |
 
 Say so in the terminal line whenever a bypass was used, and why.
+
+**`core.hooksPath` is an absolute path, and the hook runs its own checker.** Git then runs the hooks of that one
+checkout, which stays on `main`, in every worktree and on every branch, and `hooks/commit-msg` judges with the
+`commit_style.py` beside it: the tree being committed supplies neither. `git config --get core.hooksPath` that prints a
+relative path was set by an older instruction; set it again with the absolute one. A contributor who changes
+`commit_style.py` itself commits with `KIT_COMMIT_STYLE_FROM_TREE=1`, which judges by the tree's copy.
 
 ## PR titles and merge strategy
 

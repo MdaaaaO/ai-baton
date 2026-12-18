@@ -108,7 +108,7 @@
       "target": "config",
       "tool": "user",
       "args": {},
-      "verify": "`NAME=value` where a sandbox proxy needs a placeholder token for `gh`; empty on a host where `gh` is natively logged in (kit-health warns when a sandbox is detected and this is still empty)",
+      "verify": "`NAME=value`, NAME one of GH_TOKEN, GITHUB_TOKEN, GH_ENTERPRISE_TOKEN (no other is applied), where a sandbox proxy needs a placeholder token for `gh`; empty on a host where `gh` is natively logged in (kit-health warns when a sandbox is detected and this is still empty)",
       "ttl_days": 0,
       "purpose": "the placeholder every gh-invoking script applies before calling `gh`"
     }

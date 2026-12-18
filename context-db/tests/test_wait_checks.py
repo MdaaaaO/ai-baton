@@ -131,12 +131,12 @@ class GhEnvAppliesTokenPrefix(unittest.TestCase):
         env_dir = self.tmp / "ws" / ".context" / "reference" / "env"
         env_dir.mkdir(parents=True)
         env_dir.joinpath("config.json").write_text(json.dumps(
-            {"github": {"sandbox_token_prefix": "FAKE_GH_TOKEN=shhh-token-value"}}))
+            {"github": {"sandbox_token_prefix": "GH_TOKEN=shhh-token-value"}}))
         self.bin.mkdir(parents=True, exist_ok=True)
         gh = self.bin / "gh"
         gh.write_text(
             "#!/bin/bash\n"
-            f'echo "FAKE_GH_TOKEN=${{FAKE_GH_TOKEN:-unset}} $*" >> {self.log}\n'
+            f'echo "GH_TOKEN=${{GH_TOKEN:-unset}} $*" >> {self.log}\n'
             'case "$*" in\n'
             f'  *"commits/{FULL}/check-runs"*) printf "build\\tcompleted\\tsuccess\\n" ;;\n'
             f'  *"commits/{FULL}/check-suites"*) : ;;\n'
@@ -153,13 +153,13 @@ class GhEnvAppliesTokenPrefix(unittest.TestCase):
                             capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         calls = self.log.read_text()
-        self.assertIn("FAKE_GH_TOKEN=shhh-token-value", calls,
+        self.assertIn("GH_TOKEN=shhh-token-value", calls,
                        "wait-checks.sh did not eval kit_profile.py gh-env before its gh calls")
         # the one call made to DETECT a native login (`gh auth token`, run before gh-env applies the
         # prefix) legitimately sees it unset — every call after that must carry the prefix
         api_calls = [ln for ln in calls.splitlines() if "commits/" in ln]
         self.assertTrue(api_calls, calls)
-        self.assertTrue(all(ln.startswith("FAKE_GH_TOKEN=shhh-token-value") for ln in api_calls), calls)
+        self.assertTrue(all(ln.startswith("GH_TOKEN=shhh-token-value") for ln in api_calls), calls)
 
 
 if __name__ == "__main__":

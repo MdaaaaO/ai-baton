@@ -430,11 +430,11 @@ def check_footer_surfaces(errors: list[str], kit: Path = KIT) -> None:
                       "use the same words in both (#807)")
 
 
-INSTALL_ONE_LINER = re.compile(r"claude plugin list --json\s*\|\s*python3 -c")
+INSTALL_ONE_LINER = re.compile(r"claude plugin list --json\s*\|\s*python3\s+(?:-I\s+)?-c")
 
 
 def check_readme_install(errors: list[str], kit: Path = KIT) -> None:
-    """The README's install block is what a newcomer runs first: no `claude plugin list --json | python3 -c …` lookup of
+    """The README's install block is what a newcomer runs first: no inline-Python lookup (`claude plugin list --json | …`) of
     the plugin root there — `/kit-setup` runs setup.sh from inside the session (#97). docs/plugin-setup.md keeps the
     manual form in prose as the fallback."""
     p = kit / "README.md"
@@ -1153,8 +1153,7 @@ def check_body(p: Path, rel, body: str, errors: list[str], is_agent: bool = Fals
     for n, line in enumerate(body.split("\n"), 1):
         for m in HARDCODED_KIT_PATH.finditer(line):
             errors.append(f"{rel}: body line {n} cites `{m.group(0)}` — the kit is not at `.claude/` on a plugin install; "
-                          "write `$BATON/…` (the kit root on both paths: settings.json on a clone, the SessionStart hook "
-                          "on the plugin path, #3)")
+                          "write `$BATON/…` (the kit root on both paths, exported by the SessionStart hook, #3)")
     for m in CROSS_SKILL.finditer(body):
         if m.group(1) != unit_dir.name:
             errors.append(f"{rel}: cites `{m.group(0)}` — cross-reference a skill by name (`{m.group(1)}`, `/{m.group(1)}`), never by "

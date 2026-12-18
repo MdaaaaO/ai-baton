@@ -44,7 +44,7 @@ Usage from shell:       python3 kit_profile.py                # environment name
                         python3 kit_profile.py zone           # the zone timestamps render in (UTC when WORKSPACE_TZ is unknown)
                         python3 kit_profile.py identity-env   # `export WORKSPACE_*=…` for identity set via plugin userConfig
                         python3 kit_profile.py identity-source <WORKSPACE_* var>  # option | env | `` (unset) — where the value comes from, never the value
-                        python3 kit_profile.py session-env    # identity-env + CLAUDE_PROJECT_DIR — the plugin's SessionStart hook (#3)
+                        python3 kit_profile.py session-env    # identity-env + CLAUDE_PROJECT_DIR + BATON, the kit root — the SessionStart hook (#3)
                         python3 kit_profile.py session-env --update <file>  # replace <file>'s begin/end block in place, atomically; other lines
                                                                #   untouched; also prints the "resolved profile" block to stdout — tracker
                                                                #   kind/key_regex/url_template, github.review_bot, the true systems.* flags, the
@@ -148,7 +148,7 @@ CORE_DOMAINS = ("reference", "repos", "meetings", "1on1", "self-assessment", "pr
 # `include .claude/workspace.mk`; update: the command that brings the kit to the latest release ({kit} {plugin} {market}).
 MODES: dict[str, dict] = {
     "clone": {"kit_ref": ".claude", "workspace_md": "import", "makefile": True,
-              "update": "`make claude_sync` (or `sh $BATON/sync.sh`)"},
+              "update": "`sh $BATON/sync.sh --accept` (or `make claude_sync` in the workspace root)"},
     "plugin": {"kit_ref": None, "workspace_md": "hook", "makefile": False,
                "update": "`claude plugin marketplace update {market} && claude plugin update {plugin}@{market}`, restart Claude Code"},
     "dev-checkout": {"kit_ref": None, "workspace_md": "hook", "makefile": False,
@@ -207,10 +207,11 @@ def context_root(ignore_env: bool = False) -> Path:
     documented once, in docs/layout.md's "Content root" paragraph.
     `CONTEXT_ROOT`, else the `.context/` beside the kit — also found from a kit worktree
     (`<root>/.worktrees/<name>/`), where the sibling is two levels up. On the plugin path the kit sits in
-    Claude Code's plugin cache: `CLAUDE_PROJECT_DIR` (hooks get it, and the SessionStart hook re-exports it), else
-    the nearest env store above the current directory — the Bash tool starts in the project dir but is not handed
-    `CLAUDE_PROJECT_DIR` (#3). The walk-up is the last resort and a plugin install's only: it runs when neither
-    variable is set, requires a real env store (`config.json`, not just a `.context/` dir), stops below `$HOME`, and
+    Claude Code's plugin cache: `CLAUDE_PROJECT_DIR` (hooks get it, and the SessionStart hook re-exports it for Bash,
+    #3), or the nearest env store above it, for a session started in a repo of the workspace. Only where that variable
+    is not set — a person in a terminal — does the walk-up start at the current directory: the folder a session has
+    moved to never decides which workspace it is in. The walk-up is the last resort and a plugin install's only: it
+    requires a real env store (`config.json`, not just a `.context/` dir), stops below `$HOME`, and
     the nearest store wins — as git picks the nearest repo. A clone never walks up (its store is beside the kit).
     `ignore_env=True` skips `CONTEXT_ROOT`: the workspace's live store, whatever a caller pointed this process at."""
     env = "" if ignore_env else os.environ.get("CONTEXT_ROOT", "").strip()
@@ -226,10 +227,10 @@ def context_root(ignore_env: bool = False) -> Path:
         return KIT.parent / ".context"  # a checkout: its store is beside it or named by a variable, never guessed
     home = Path.home().resolve()
     try:
-        cwd = Path.cwd().resolve()
+        start = (Path(proj) if proj else Path.cwd()).resolve()
     except OSError:  # the current directory was deleted under us
         return KIT.parent / ".context"
-    for base in (cwd, *cwd.parents):
+    for base in (start, *start.parents):
         if base == home:  # never `~/.context` (#68: the home dir is not a workspace root)
             break
         try:
@@ -873,12 +874,17 @@ def private_dir(path: Path) -> Path:
     return path
 
 
+# The variables `gh` reads a token from: the only names `github.sandbox_token_prefix` may carry. The helpers below put
+# the pair into the environment of the kit's own scripts, and a config value sets a token there and nothing else.
+GH_TOKEN_NAMES = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN")
+
+
 @lru_cache(maxsize=1)
 def gh_logged_in() -> bool:
     """True when `gh` holds a usable github.com token of its own — `gh auth token` succeeds with every token
     variable removed (keyring or hosts.yml; the token itself is discarded, never printed). A hosts.yml copied
     into a sandbox without its keyring does not count, so a sandbox keeps its placeholder."""
-    env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN")}
+    env = {k: v for k, v in os.environ.items() if k not in GH_TOKEN_NAMES}
     try:
         import subprocess
         r = subprocess.run(["gh", "auth", "token", "--hostname", "github.com"], env=env,
@@ -888,13 +894,26 @@ def gh_logged_in() -> bool:
     return r.returncode == 0 and bool(r.stdout.strip())
 
 
+@lru_cache(maxsize=None)
+def _warn_token_name(name: str) -> None:
+    """One stderr line per process for a prefix that is not applied — the name only, never the value."""
+    print(f"kit_profile: github.sandbox_token_prefix names {name!r}, not one of {', '.join(GH_TOKEN_NAMES)} — not applied",
+          file=sys.stderr)
+
+
 def configured_token_prefix() -> tuple[str, str] | None:
-    """`github.sandbox_token_prefix` as configured, split into (NAME, value); None when empty or no store."""
+    """`github.sandbox_token_prefix` as configured, split into (NAME, value); None when empty, no store, or a NAME that
+    is not one of `GH_TOKEN_NAMES` (said once on stderr)."""
     if not env_config():
         return None
     pref = str(get("github.sandbox_token_prefix", "") or "").strip()
     m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)=(.+)$", pref)
-    return (m.group(1), m.group(2)) if m else None
+    if m is None:
+        return None
+    if m.group(1) not in GH_TOKEN_NAMES:
+        _warn_token_name(m.group(1))
+        return None
+    return m.group(1), m.group(2)
 
 
 def gh_token_prefix() -> tuple[str, str] | None:
@@ -949,17 +968,20 @@ def plugin_install(kit: Path | None = None, environ: dict | None = None) -> dict
 
 
 def session_env(environ: dict | None = None) -> dict[str, str]:
-    """What the plugin's SessionStart hook exports into `$CLAUDE_ENV_FILE` so every later Bash command sees it: the
+    """What the SessionStart hook exports into `$CLAUDE_ENV_FILE` so every later Bash command sees it: the
     identity options (`identity_env`) plus `CLAUDE_PROJECT_DIR`, which hooks get and the Bash tool does not — without
     it the engine cannot find the workspace's `.context/` from a plugin install — and `BATON`, the kit root that skill
-    bodies call the engine through (`$BATON/context-db/bin/…`) (#3)."""
+    bodies call the engine through (`$BATON/context-db/bin/…`) (#3): the plugin root, or a clone's own `.claude/`.
+    Always an absolute path, so a kit command runs this kit from whatever folder the session has moved to."""
     env = os.environ if environ is None else environ
     out = identity_env(env)
     proj = str(env.get("CLAUDE_PROJECT_DIR", "")).strip()
     if proj:
         out["CLAUDE_PROJECT_DIR"] = proj
     root = str(env.get("CLAUDE_PLUGIN_ROOT", "")).strip()
-    if root:  # `$BATON/…` in skill bodies = the kit on both paths; a clone sets BATON=.claude in settings.json (#3)
+    if not root and install_mode() == "clone":
+        root = str(KIT_AS_CALLED)  # `<workspace>/.claude`, also where that is a symlink to a checkout
+    if root:  # `$BATON/…` in skill bodies = the kit on both paths (#3)
         out["BATON"] = root
     return out
 

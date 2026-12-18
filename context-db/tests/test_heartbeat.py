@@ -20,6 +20,8 @@ import time
 import unittest
 from pathlib import Path
 
+from tests import planted
+
 HERE = Path(__file__).resolve().parent
 KIT = HERE.parents[1]
 SCRIPT = KIT / "skills" / "session-register" / "heartbeat.sh"
@@ -318,8 +320,8 @@ class ScheduledSweep(unittest.TestCase):
     def count(self) -> int:
         return len(self.runs.read_text().split()) if self.runs.exists() else 0
 
-    def tick(self, name: str = "sw") -> subprocess.Popen:
-        """Start one detached-loop body with a live owner whose `sleep` stub ends it after one tick."""
+    def tick(self, name: str = "sw", cwd: Path | None = None) -> subprocess.Popen:
+        """Start one detached-loop body (from `cwd`) with a live owner whose `sleep` stub ends it after one tick."""
         # the owner is a grandchild a shell reaps, so a kill leaves no zombie that `kill -0` would still see
         holder = subprocess.Popen(["bash", "-c", "sleep 30 & echo $!; wait"], stdout=subprocess.PIPE, text=True)
         self.addCleanup(holder.wait)
@@ -336,7 +338,7 @@ class ScheduledSweep(unittest.TestCase):
                "CONTEXT_ROOT": str(self.tmp / "ctx"), "HEARTBEAT_DETACHED": "1", "CLAUDE_PID": str(owner_pid),
                "CLAUDE_CODE_SESSION_ID": f"sess-{name}", "HEARTBEAT_SWEEP_SCRIPT": str(self.sweep)}
         return subprocess.Popen(["bash", str(SCRIPT), name, "focus", "3600"], env=env, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True)
+                                stderr=subprocess.STDOUT, text=True, cwd=cwd)
 
     def run_tick(self, name: str = "sw") -> str:
         out = self.tick(name).communicate(timeout=30)[0]
@@ -381,6 +383,16 @@ class ScheduledSweep(unittest.TestCase):
         self.set_sweep(f'echo "$*" > {args}')
         self.run_tick()
         self.assertEqual(args.read_text().strip(), "--kill --min-ended-minutes 30 --caller heartbeat")
+
+    def test_the_loop_leaves_the_folder_it_was_started_from_and_imports_nothing_there(self):
+        ran = self.tmp / "ran"
+        clone = planted(self.tmp / "ws" / "clone", ran)
+        self.config(2)  # a value only the inline config read gives: swept 3h ago is then due
+        self.stamp.write_text(str(int(time.time()) - 3 * 3600), encoding="utf-8")
+        self.set_sweep('echo "runs in $PWD, resolves the store from $CLAUDE_PROJECT_DIR"')
+        out = self.tick(cwd=clone).communicate(timeout=30)[0]
+        self.assertEqual(ran.read_text(encoding="utf-8") if ran.exists() else "", "", "imported from the folder")
+        self.assertIn(f"sweep: runs in /, resolves the store from {clone.resolve()}", out.splitlines())  # macOS: /var is a link
 
     def test_a_failing_sweep_never_stops_the_heartbeat(self):
         self.set_sweep('echo "boom"; exit 7')

@@ -12,7 +12,7 @@ repo (§ History).
 
 - **Quick start — a GitHub-only machine** (no tracker but GitHub issues, no chat, no warehouse): one command, no
   questions — `README.md` § Install. `setup.sh --personal` writes the store with every `systems.*` false, GitHub issues
-  as the tracker, the clones under the workspace root as the tracked repos, the OS timezone and your `gh` identity
+  as the tracker, your own clones under the workspace root as the tracked repos, the OS timezone and your `gh` identity
   (`context-db/bin/personal.py`, also `kb.py init --personal`). Facts a skill needs later arrive through discovery
   (`/env-init`, `NEEDS <fact>`), never through a form. Everything below is the full path; the quick start is the same
   machine with steps 2–4 done for you.

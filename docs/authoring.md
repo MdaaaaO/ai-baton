@@ -54,6 +54,9 @@ Also failed: a bare value with a ` #` in it (YAML cuts it there — quote it), a
   literal fails; a script of another skill that a step runs is cited by its path at that one point.
 - **Own paths exist**: every `scripts/…` / `references/…` the body cites must be a file beside it.
 - **The kit is `$BATON/`**, never `.claude/`: a plugin install has no kit there (`kit-verify` fails it; `docs/packaging.md` § Kit root).
+- **The folder a command runs in supplies no code**: an inline Python program starts with `-I` (`python3 -I -c …`,
+  `python3 -I - <<'PY'`) and takes a kit module from an explicit `sys.path.insert`; `test_engine_hygiene.py` refuses
+  any other start.
 - **Machine-only steps become a handoff artefact** the user runs (a queued job, a `commit.sh`), never a pasted
   one-liner or a silent substitute.
 - **Capability tier ships a `README.md`** (≤ 30 lines): what it needs, what it does without it, one example.

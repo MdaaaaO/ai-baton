@@ -40,6 +40,7 @@ flowchart TB
     H3["git hooks: pre-push (main guard) · commit-msg (commit style)"]
     H4["PreToolUse deny + PostToolUse + SessionStart → ctx_adapter.py → ctx verbs (both paths; silent until the store is adopted)"]
     MC["ctx MCP server (plugin.json / the workspace .mcp.json) → ctx_adapter.py mcp → ctx mcp"]
+    H5["settings.json SessionStart → kit_profile.py session-env (clone)"]
   end
   H1 --> SY["sync.sh — fast-forward the kit, install the git hooks"]
   SY -.->|".sync-status, read by sync-check.sh at session-register"| EN
@@ -50,6 +51,7 @@ flowchart TB
   H3 --> K
   H4 -.->|"validate --changed --adopt · touch · brief · catalog refresh"| EN
   MC -->|"every model write to a .context/ doc"| D1
+  H5 -.->|"CLAUDE_PROJECT_DIR · BATON for every Bash"| EN
 ```
 
 ## Reading the picture
@@ -72,7 +74,8 @@ flowchart TB
 - **Context DB**: `.context/` beside the kit (or `CLAUDE_PROJECT_DIR/.context` on a plugin install, `CONTEXT_ROOT`
   to override). Its spec is `.context/README.md` (seeded from `context-db/context-README.template.md`); the env
   store's is `docs/env-facts.md`.
-- **Hooks and sync**: on a clone, `settings.json` runs `sync.sh` at `SessionEnd` (a fetch that holds a new release
+- **Hooks and sync**: on a clone, `settings.json` runs `session-env` at `SessionStart` (`BATON` and `CLAUDE_PROJECT_DIR`
+  for every Bash command, as on a plugin install) and `sync.sh` at `SessionEnd` (a fetch that holds a new release
   tag with a preview until `make claude_sync` fast-forwards `.claude/` to it, never a commit), and `hooks/pre-push` and `hooks/commit-msg` are git hooks installed by `setup.sh` /
   `sync.sh` (`core.hooksPath`). On a plugin install `hooks/hooks.json` runs at `SessionStart`: `session-env`
   re-exports plugin `userConfig` identity as `WORKSPACE_*`, plus `CLAUDE_PROJECT_DIR` and `BATON`, and

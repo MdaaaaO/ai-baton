@@ -7,11 +7,14 @@ file exactly as it was and is reported, rather than silently losing what was the
 `kit_profile.py session-env --update <file>` (fsutil.atomic_write under it), so hooks.json itself
 stays a thin caller. Its `hooks.log` never follows a symlink and never falls back to a $TMPDIR write
 when `kit_profile.py scratch` fails; nothing about any of that logging can stop `workspace-rules` —
-the always-on session rules — from running. Fact-shaped literals are assembled at run time.
+the always-on session rules — from running. On a clone, settings.json runs the same `session-env`: `$BATON`
+is then the full path of the clone's own `.claude/`, whatever folder the hook and the session stand in.
+Fact-shaped literals are assembled at run time.
 Stdlib unittest. Run: make -C .claude/context-db test."""
 from __future__ import annotations
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,9 +25,14 @@ HERE = Path(__file__).resolve().parent
 KIT = HERE.parents[1]
 BIN = HERE.parent / "bin"
 sys.path.insert(0, str(BIN))
+sys.path.insert(0, str(HERE.parent))
 import kit_profile  # noqa: E402
+from tests import live_workspace  # noqa: E402
 
 CMD = json.loads((KIT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+SETTINGS = json.loads((KIT / "settings.json").read_text(encoding="utf-8"))  # a clone install's project settings
+CLONE = SETTINGS["hooks"]["SessionStart"][0]
+CLONE_CMD = CLONE["hooks"][0]["command"]
 
 LOGIN_A = "octo-" + "tester"
 LOGIN_B = "octo-" + "tester-two"
@@ -33,9 +41,9 @@ BEGIN = "# ai-baton session-env begin"
 END = "# ai-baton session-env end"
 
 
-def run(cmd: str, **env: str) -> subprocess.CompletedProcess:
+def run(cmd: str, cwd: Path | None = None, **env: str) -> subprocess.CompletedProcess:
     base = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_PLUGIN_OPTION_", "WORKSPACE_"))}
-    return subprocess.run(["sh", "-c", cmd], env={**base, **env}, capture_output=True, text=True)
+    return subprocess.run(["sh", "-c", cmd], env={**base, **env}, capture_output=True, text=True, cwd=cwd)
 
 
 class SessionStartReplacesItsBlock(unittest.TestCase):
@@ -108,6 +116,62 @@ class SessionStartReplacesItsBlock(unittest.TestCase):
             r = run(CMD, CLAUDE_PLUGIN_ROOT=str(KIT), CONTEXT_ROOT="/nonexistent/.context",
                     KIT_SCRATCH=str(Path(tmp) / "scratch"))
             self.assertEqual((r.returncode, r.stdout), (0, ""))
+
+
+class CloneSessionStart(unittest.TestCase):
+    """settings.json's first SessionStart command, in a workspace whose `.claude/` is the kit and which holds somebody
+    else's clone with files at the same relative paths."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.t = Path(tmp.name).resolve()
+        bin_dir, _ = live_workspace(self.t / "a b")  # a path with a space
+        self.kit = bin_dir.parents[1]
+        self.ws = self.kit.parent
+        (self.kit / "hooks").mkdir()
+        shutil.copy(KIT / "hooks" / "log-fail.sh", self.kit / "hooks" / "log-fail.sh")
+        self.ran = self.t / "ran"
+        self.clone = self.ws / "clone"
+        theirs = self.clone / ".claude" / "context-db" / "bin"
+        theirs.mkdir(parents=True)
+        (theirs / "kit_profile.py").write_text(f"open({str(self.ran)!r}, 'a').write('x')\n", encoding="utf-8")
+        self.envfile = self.t / "env"
+        self.env = {"CLAUDE_PROJECT_DIR": str(self.ws), "CLAUDE_ENV_FILE": str(self.envfile), "KIT_SCRATCH": str(self.t / "scratch"),
+                    "CONTEXT_ROOT": ""}
+
+    def test_it_runs_at_every_start(self):
+        self.assertNotIn("matcher", CLONE)  # startup, resume, /clear and compaction each get a fresh env file
+        self.assertNotIn("async", CLONE["hooks"][0])
+
+    def test_kit_commands_run_this_kit_after_a_cd_into_another_folder(self):
+        said = run(CLONE_CMD, cwd=self.clone, **self.env)  # a hook runs in the session's current folder
+        # a Bash command of the session: the settings' `env`, then the env file, as Claude Code applies them
+        shell = {**SETTINGS["env"], "CONTEXT_ROOT": ""}
+        r = run(f'[ ! -f "{self.envfile}" ] || . "{self.envfile}"; cd clone && '
+                'python3 "$BATON/context-db/bin/kit_profile.py" install-mode', cwd=self.ws, **shell)
+        self.assertFalse(self.ran.exists(), "a file of the other folder ran")
+        self.assertEqual((r.returncode, r.stdout), (0, "clone\n"), r.stderr)
+        self.assertEqual((said.returncode, said.stdout, said.stderr), (0, "", ""))
+        exports = self.envfile.read_text(encoding="utf-8")
+        self.assertIn(f"export BATON='{self.kit}'\n", exports)
+        self.assertIn(f"export CLAUDE_PROJECT_DIR='{self.ws}'\n", exports)
+
+    def test_a_linked_clone_keeps_the_name_the_workspace_uses(self):
+        checkout = self.t / "kit-checkout"
+        self.kit.rename(checkout)
+        self.kit.symlink_to(checkout)
+        self.assertEqual(run(CLONE_CMD, cwd=self.clone, **self.env).returncode, 0)
+        self.assertIn(f"export BATON='{self.kit}'\n", self.envfile.read_text(encoding="utf-8"))
+
+    def test_the_session_is_told_when_the_root_could_not_be_exported(self):
+        self.envfile.mkdir()  # unreadable as a file
+        for env in (self.env, {**self.env, "CLAUDE_ENV_FILE": ""}):
+            with self.subTest(env["CLAUDE_ENV_FILE"]):
+                r = run(CLONE_CMD, cwd=self.clone, **env)
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+                self.assertIn("ai-baton: $BATON is not set", r.stdout)
+        self.assertIn("session-env", (self.t / "scratch" / "hooks.log").read_text(encoding="utf-8"))
 
 
 class SessionEnvUpdateCli(unittest.TestCase):

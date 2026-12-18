@@ -30,16 +30,20 @@ Usage:
       coverage once per ticket with `--key <key>`: a line qualified with another key is ignored, an unqualified
       line counts as it always did. Without `--key` every line counts, qualified or not (the keys the body uses
       are then named on stderr). The qualifier sits before the ` · `, so it is never read as evidence.
-  done_when.py probe --ticket <ticket-file | -> --repo-dir <dir> [--timeout <s>] [--skip DW-<n>]…
+  done_when.py probe (--issue <owner/repo>#<n> | --ticket <ticket-file | ->) --repo-dir <dir> [--timeout <s>]
+                     [--skip DW-<n>]…
       Runs each command check in <dir> (shell, default 120 s timeout) and prints one line per id:
       `DW-<n> passing`, `DW-<n> failing (exit <code>)`, `DW-<n> timeout` or `DW-<n> manual`. A `--skip`
       id is not run and prints `DW-<n> skipped`: the verifier leaves out the CI-command id whose evidence is
       the hosted run (`ci_evidence.py check`). Only an id whose check is exactly the repo's CI command (config
       `swarm.ci_command`, default `make -C context-db ci`) may be skipped; any other id, an id the ticket does not
       define, or a `swarm.ci_command` that is not a non-empty string is refused (exit 2). It runs the
-      ticket's text as a shell command, so the file is the issue BODY only — never comments, which anyone can
-      post — and a file holding more than one `## Done when` section is refused (exit 2). A timeout kills the
-      check's whole process group.
+      ticket's text as a shell command, so who wrote that text decides whether it may run. `--issue` reads the
+      GitHub issue itself (its body, never a comment) and refuses it (exit 2, one line, nothing run) unless
+      GitHub gives its author as OWNER of the repository, or as MEMBER or COLLABORATOR with write access to it. `--ticket` cannot tell who
+      wrote a file: the caller answers for it and passes only the body of a ticket the user or a collaborator
+      wrote — never comments, which anyone can post; a file holding more than one `## Done when` section is
+      refused (exit 2). A timeout kills the check's whole process group.
   done_when.py close --ticket <ticket-file | -> --comment <file | -> [--key <key>]
       Checks a close comment against the ticket's ids. Under `**Delivered**` (the whole comment when it has no
       such line) every `DW-<n>` of the ticket is named by a line `DW-<n>[, DW-<m>…] [(<key>)] · <evidence>` —
@@ -51,12 +55,13 @@ Usage:
       gate does not apply; exit 2: a bad call, an unreadable file or a malformed block.
 
 Exit codes: 0 ok (`coverage`: covered); 1 the ticket has no `DW-<n>` criteria (it predates the ids, including a
-`## Done when` block of plain checkboxes); 2 bad usage, an unreadable file, or a block that uses ids but is
+`## Done when` block of plain checkboxes); 2 bad usage, an unreadable file or issue, or a block that uses ids but is
 malformed (a `DW-<n>` line with no `· check:`, a plain checkbox beside id lines, a repeated id), or `probe` on a
-file with more than one `## Done when` section; 3 (`coverage` only) a gap, or (`close`) an id the comment skips or a line with no evidence. Stdlib only.
+file with more than one `## Done when` section or on an issue of another author; 3 (`coverage` only) a gap, or (`close`) an id the comment skips or a line with no evidence. Stdlib only.
 """
 from __future__ import annotations
 import argparse
+import json
 import os
 import re
 import signal
@@ -91,6 +96,12 @@ IDS_LINE_RE = re.compile(
 ID_RE = re.compile(r"DW-\d+")
 DEFAULT_CI_COMMAND = "make -C context-db ci"  # swarm.ci_command's default, as in environment-template/config.json
 DEFAULT_PROBE_TIMEOUT = 120
+ISSUE_REF_RE = re.compile(r"^(?P<repo>[A-Za-z0-9][\w.-]*/[A-Za-z0-9][\w.-]*)#(?P<n>[1-9][0-9]*)$")
+# Whose checks are run: the repository's owner, and a member or collaborator who may write to it. GitHub's
+# `author_association` alone does not say that: MEMBER is anyone in the owning organization, COLLABORATOR also read-only.
+TRUSTED_AUTHORS = ("OWNER", "MEMBER", "COLLABORATOR")
+WRITE_PERMISSIONS = ("admin", "write")
+GH_TIMEOUT = 60
 # A `git diff` operand that names a moving ref (HEAD, a remote branch, a default-branch name) — an "unchanged" check
 # against one passes before the work and again at the merge commit, whatever the change did (#749).
 MOVING_REF_RE = re.compile(r"^(?:HEAD(?:[~^@]\S*)?|(?:refs/\S+|origin/\S+|upstream/\S+)|main|master|develop|trunk)$")
@@ -282,6 +293,47 @@ def close_check(crits: list[Criterion], comment: str, key: str | None = None
 
 
 # ── probe ────────────────────────────────────────────────────────────────────────────────────
+class Refused(Exception):
+    """Nothing is run: the reason is one stderr line, exit 2."""
+
+
+def issue_body(ref: str) -> str:
+    """The body of the GitHub issue `<owner>/<repo>#<n>`, for a caller that runs its checks: one `gh api` call gives the
+    text and its author's association together; an author who is not the owner needs write access too (a second call),
+    and any other author is refused."""
+    m = ISSUE_REF_RE.match(ref)
+    if m is None:
+        raise Refused(f"--issue takes <owner>/<repo>#<n>, not {ref!r}")
+    try:
+        p = subprocess.run(["gh", "api", f"repos/{m['repo']}/issues/{m['n']}"], env=profile.gh_env(),
+                           capture_output=True, text=True, timeout=GH_TIMEOUT)
+        issue = json.loads(p.stdout) if p.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        raise Refused(f"cannot read {ref}: {type(e).__name__}") from None
+    if not isinstance(issue, dict):
+        raise Refused(f"cannot read {ref}: {(p.stderr.strip().splitlines() or [f'gh exit {p.returncode}'])[0]}")
+    who = issue.get("author_association")
+    if who not in TRUSTED_AUTHORS:
+        raise Refused(f"{ref} is not probed: its author is {who or 'unknown'} there, not {', '.join(TRUSTED_AUTHORS[:-1])} or "
+                      f"{TRUSTED_AUTHORS[-1]}, so none of its checks is run — report every id manual")
+    if who != "OWNER":
+        login = (issue.get("user") or {}).get("login") if isinstance(issue.get("user"), dict) else None
+        may, read = None, False
+        if isinstance(login, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?", login):
+            try:
+                p = subprocess.run(["gh", "api", f"repos/{m['repo']}/collaborators/{login}/permission"], env=profile.gh_env(),
+                                   capture_output=True, text=True, timeout=GH_TIMEOUT)
+                read = p.returncode == 0
+                may = json.loads(p.stdout).get("permission") if read else None
+            except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+                may, read = None, False
+        if may not in WRITE_PERMISSIONS:
+            why = f"without write access ({may or 'none'})" if read else "and their permission could not be read"
+            raise Refused(f"{ref} is not probed: its author is {who} there {why}, so none of its checks is run — "
+                          "report every id manual")
+    return str(issue.get("body") or "")
+
+
 def probe(c: Criterion, repo_dir: str, timeout: int) -> str:
     """One line for `c`. A command runs in its own session so a timeout can kill the whole process group — the
     children of a compound check (`a && sleep 60`) die with the shell, not after it."""
@@ -302,11 +354,10 @@ def probe(c: Criterion, repo_dir: str, timeout: int) -> str:
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────────────────────
-def load_ticket(arg: str, body_only: bool = False) -> tuple[list[Criterion] | None, int]:
+def load_ticket(text: str, body_only: bool = False) -> tuple[list[Criterion] | None, int]:
     """(criteria, 0), or (None, the exit code) after printing why: 1 no criteria, 2 a malformed block. With
     `body_only`, a text holding more than one `## Done when` section is refused (2): a second section means
     comments were concatenated onto the body, and a comment is anyone's text."""
-    text = fsutil.read_arg(arg)
     if body_only and len(sections(text, DONE_WHEN_HEAD)) > 1:
         print("done_when: probe runs the issue body only — this file holds more than one `## Done when` section "
               "(comments concatenated?)", file=sys.stderr)
@@ -338,15 +389,22 @@ def _main(argv: list[str]) -> int:
     p_close.add_argument("--key", help="this ticket's key as the comment writes it: a line qualified with "
                          "another key is ignored")
     p_probe = sub.add_parser("probe", help="run each command check and report passing/failing")
-    p_probe.add_argument("--ticket", required=True,
-                         help="the issue BODY only (never comments — they are anyone's text), or - for stdin")
+    src = p_probe.add_mutually_exclusive_group(required=True)
+    src.add_argument("--issue", metavar="<owner/repo>#<n>", help="read this GitHub issue's body; refused unless its author "
+                     "is OWNER, MEMBER or COLLABORATOR there")
+    src.add_argument("--ticket", help="the BODY of a ticket the user or a collaborator wrote, or - for stdin: its checks run "
+                     "as shell commands and a file does not say who wrote it (never comments — they are anyone's text)")
     p_probe.add_argument("--repo-dir", required=True, help="the checkout the commands run in")
     p_probe.add_argument("--timeout", type=int, default=DEFAULT_PROBE_TIMEOUT, help="seconds per command")
     p_probe.add_argument("--skip", action="append", default=[], metavar="DW-<n>",
                          help="leave this id out (printed `DW-<n> skipped`, never run); repeatable")
     a = ap.parse_args(argv)
 
-    crits, rc = load_ticket(a.file if a.cmd == "parse" else a.ticket, body_only=a.cmd == "probe")
+    if a.cmd == "probe" and a.issue:
+        text = issue_body(a.issue)
+    else:
+        text = fsutil.read_arg(a.file if a.cmd == "parse" else a.ticket)
+    crits, rc = load_ticket(text, body_only=a.cmd == "probe")
     if crits is None:
         return rc
     if a.cmd == "parse":
@@ -410,7 +468,7 @@ def _main(argv: list[str]) -> int:
 def main(argv: list[str]) -> int:
     try:
         return _main(argv)
-    except OSError as e:
+    except (OSError, Refused) as e:
         print(f"done_when: {e}", file=sys.stderr)
         return 2
 

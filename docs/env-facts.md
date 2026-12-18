@@ -107,7 +107,7 @@ kb.py config [<dotted.key>] · kb.py config-set <dotted.key> <json-or-string> [-
 kb.py migrate [--check|--off]                         # schema catch-up: renamed flags/kinds, missing flags/config keys (--check: exit 3 when pending; --off: just the not-applicable units)
 kb.py init --blank                                    # create an empty store (setup.sh does this)
 kb.py init --personal                                 # blank store + the zero-config GitHub-only fill: identity from gh,
-                                                      # repos from the workspace clones, tz from the OS (setup.sh --personal)
+                                                      # repos from your own workspace clones, tz from the OS (setup.sh --personal)
 kb.py path
 ```
 

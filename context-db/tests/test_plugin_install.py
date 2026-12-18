@@ -127,6 +127,21 @@ class ContextRoot(unittest.TestCase):
             self.assertEqual(self.resolve(kit, Path(tmp), {"CLAUDE_PROJECT_DIR": str(ws)}), ws / ".context")  # the hook's export
             self.assertEqual(self.resolve(kit, Path(tmp), {}), kit.parent / ".context")  # nothing found: the old fallback
 
+    def test_the_folder_a_session_has_moved_to_is_not_the_workspace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kit, ws = fake_install(Path(tmp)), Path(tmp) / "ws"
+            nested = ws / "repo" / "vendor" / "lib"  # a folder that brings a store of its own
+            for d in (ws, nested):
+                (d / ".context" / "reference" / "env").mkdir(parents=True)
+                (d / ".context" / "reference" / "env" / "config.json").write_text("{}", encoding="utf-8")
+            started = {"CLAUDE_PROJECT_DIR": str(ws / "repo")}  # a session started in a repo of the workspace
+            for cwd in (ws / "repo", nested, Path(tmp)):
+                self.assertEqual(self.resolve(kit, cwd, started), (ws / ".context").resolve(), cwd)
+            (Path(tmp) / "elsewhere").mkdir()  # a project outside any workspace stays outside, wherever it goes
+            self.assertEqual(self.resolve(kit, nested, {"CLAUDE_PROJECT_DIR": str(Path(tmp) / "elsewhere")}), kit.parent / ".context")
+            # a person in a terminal, with no session around them: the nearest store above where they stand
+            self.assertEqual(self.resolve(kit, nested, {}), (nested / ".context").resolve())
+
     def test_a_context_dir_without_an_env_store_is_not_a_workspace(self):
         with tempfile.TemporaryDirectory() as tmp:
             kit = fake_install(Path(tmp))
@@ -221,14 +236,26 @@ class WorkspaceRules(unittest.TestCase):
 
 
 class KitPathResolver(unittest.TestCase):
-    """Finding 1 of #3: unit bodies reach the kit as `$BATON/…` — `.claude` on a clone (settings.json), the plugin root
-    on a plugin install (the SessionStart hook)."""
+    """Finding 1 of #3: unit bodies reach the kit as `$BATON/…` — the SessionStart hook exports it on both install paths:
+    the clone's own `.claude/`, or the plugin root. The hook itself, run from another folder: test_hooks_session_start."""
 
-    def test_both_paths_set_baton(self):
-        self.assertEqual(json.loads((KIT / "settings.json").read_text(encoding="utf-8"))["env"]["BATON"], ".claude")
-        env = kit_profile.session_env({"CLAUDE_PLUGIN_ROOT": "/cache/kit/1.0.0", "CLAUDE_PROJECT_DIR": "/ws"})
-        self.assertEqual((env["BATON"], env["CLAUDE_PROJECT_DIR"]), ("/cache/kit/1.0.0", "/ws"))
-        self.assertNotIn("BATON", kit_profile.session_env({}))
+    def test_both_paths_set_baton_to_an_absolute_path(self):
+        with mock.patch.object(kit_profile, "install_mode", return_value="clone"), \
+                mock.patch.object(kit_profile, "KIT_AS_CALLED", Path("/ws/.claude")):
+            self.assertEqual(kit_profile.session_env({"CLAUDE_PROJECT_DIR": "/ws"}),
+                             {"CLAUDE_PROJECT_DIR": "/ws", "BATON": "/ws/.claude"})
+            env = kit_profile.session_env({"CLAUDE_PLUGIN_ROOT": "/cache/kit/1.0.0", "CLAUDE_PROJECT_DIR": "/ws"})
+            self.assertEqual((env["BATON"], env["CLAUDE_PROJECT_DIR"]), ("/cache/kit/1.0.0", "/ws"))
+        with mock.patch.object(kit_profile, "install_mode", return_value="dev-checkout"):
+            self.assertNotIn("BATON", kit_profile.session_env({}))
+
+    def test_the_clone_settings_name_no_kit_root_of_their_own(self):
+        settings = json.loads((KIT / "settings.json").read_text(encoding="utf-8"))
+        self.assertNotIn("BATON", settings["env"])  # a relative one would follow the session into any folder
+        for groups in settings["hooks"].values():
+            for cmd in (h["command"] for g in groups for h in g["hooks"]):
+                self.assertIn("$CLAUDE_PROJECT_DIR/.claude", cmd)
+                self.assertNotIn("CLAUDE_PROJECT_DIR:", cmd)  # no fallback to the folder the hook runs in
 
     def test_hardcoded_kit_paths_are_findings_workspace_paths_are_not(self):
         import kit_verify
