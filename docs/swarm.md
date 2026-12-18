@@ -85,7 +85,8 @@ open gates. The line carries the epic as its ticket and `VG-<n>` as its ids, and
 signed.
 
 The verifier runs the commands in the body of a ticket, an epic or a PR as its author wrote them, so GitHub must give
-that author as `OWNER`, `MEMBER` or `COLLABORATOR` of the repository; any other is a `FAIL` with `-`, and nothing is run.
+that author as `OWNER` of the repository, or as `MEMBER` or `COLLABORATOR` with write access to it; any other is a
+`FAIL` with `-`, and nothing is run.
 A ticket somebody else opened is restated in an issue of the owner's before it enters an epic.
 
 ### One ticket's life

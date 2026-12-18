@@ -1118,7 +1118,7 @@ Usage:
       define, or a `swarm.ci_command` that is not a non-empty string is refused (exit 2). It runs the
       ticket's text as a shell command, so who wrote that text decides whether it may run. `--issue` reads the
       GitHub issue itself (its body, never a comment) and refuses it (exit 2, one line, nothing run) unless
-      GitHub gives its author as OWNER, MEMBER or COLLABORATOR of the repository. `--ticket` cannot tell who
+      GitHub gives its author as OWNER of the repository, or as MEMBER or COLLABORATOR with write access to it. `--ticket` cannot tell who
       wrote a file: the caller answers for it and passes only the body of a ticket the user or a collaborator
       wrote — never comments, which anyone can post; a file holding more than one `## Done when` section is
       refused (exit 2). A timeout kills the check's whole process group.

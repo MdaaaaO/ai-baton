@@ -40,7 +40,7 @@ Usage:
       define, or a `swarm.ci_command` that is not a non-empty string is refused (exit 2). It runs the
       ticket's text as a shell command, so who wrote that text decides whether it may run. `--issue` reads the
       GitHub issue itself (its body, never a comment) and refuses it (exit 2, one line, nothing run) unless
-      GitHub gives its author as OWNER, MEMBER or COLLABORATOR of the repository. `--ticket` cannot tell who
+      GitHub gives its author as OWNER of the repository, or as MEMBER or COLLABORATOR with write access to it. `--ticket` cannot tell who
       wrote a file: the caller answers for it and passes only the body of a ticket the user or a collaborator
       wrote — never comments, which anyone can post; a file holding more than one `## Done when` section is
       refused (exit 2). A timeout kills the check's whole process group.
@@ -97,8 +97,10 @@ ID_RE = re.compile(r"DW-\d+")
 DEFAULT_CI_COMMAND = "make -C context-db ci"  # swarm.ci_command's default, as in environment-template/config.json
 DEFAULT_PROBE_TIMEOUT = 120
 ISSUE_REF_RE = re.compile(r"^(?P<repo>[A-Za-z0-9][\w.-]*/[A-Za-z0-9][\w.-]*)#(?P<n>[1-9][0-9]*)$")
-# GitHub's `author_association` of somebody the repository trusts with its code: only their checks are run.
+# Whose checks are run: the repository's owner, and a member or collaborator who may write to it. GitHub's
+# `author_association` alone does not say that: MEMBER is anyone in the owning organization, COLLABORATOR also read-only.
 TRUSTED_AUTHORS = ("OWNER", "MEMBER", "COLLABORATOR")
+WRITE_PERMISSIONS = ("admin", "write")
 GH_TIMEOUT = 60
 # A `git diff` operand that names a moving ref (HEAD, a remote branch, a default-branch name) — an "unchanged" check
 # against one passes before the work and again at the merge commit, whatever the change did (#749).
@@ -297,7 +299,8 @@ class Refused(Exception):
 
 def issue_body(ref: str) -> str:
     """The body of the GitHub issue `<owner>/<repo>#<n>`, for a caller that runs its checks: one `gh api` call gives the
-    text and its author's association together, and any author but a `TRUSTED_AUTHORS` one is refused."""
+    text and its author's association together; an author who is not the owner needs write access too (a second call),
+    and any other author is refused."""
     m = ISSUE_REF_RE.match(ref)
     if m is None:
         raise Refused(f"--issue takes <owner>/<repo>#<n>, not {ref!r}")
@@ -312,8 +315,20 @@ def issue_body(ref: str) -> str:
     who = issue.get("author_association")
     if who not in TRUSTED_AUTHORS:
         raise Refused(f"{ref} is not probed: its author is {who or 'unknown'} there, not {', '.join(TRUSTED_AUTHORS[:-1])} or "
-                      f"{TRUSTED_AUTHORS[-1]}, so none of its checks is run — report every id manual, or restate the criteria "
-                      "in an issue of your own")
+                      f"{TRUSTED_AUTHORS[-1]}, so none of its checks is run — report every id manual")
+    if who != "OWNER":
+        login = (issue.get("user") or {}).get("login") if isinstance(issue.get("user"), dict) else None
+        may = None
+        if isinstance(login, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?", login):
+            try:
+                p = subprocess.run(["gh", "api", f"repos/{m['repo']}/collaborators/{login}/permission"], env=profile.gh_env(),
+                                   capture_output=True, text=True, timeout=GH_TIMEOUT)
+                may = json.loads(p.stdout).get("permission") if p.returncode == 0 else None
+            except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+                may = None
+        if may not in WRITE_PERMISSIONS:
+            raise Refused(f"{ref} is not probed: its author is {who} there without write access ({may or 'unknown'}), so "
+                          "none of its checks is run — report every id manual")
     return str(issue.get("body") or "")
 
 

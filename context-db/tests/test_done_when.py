@@ -430,6 +430,7 @@ class ProbeOfAnIssue(unittest.TestCase):
 echo "$*" >> "$GH_LOG"
 case "$*" in
   "api repos/o/r/issues/5") cat "$GH_ISSUE"; exit "${GH_RC:-0}" ;;
+  "api repos/o/r/collaborators/dev/permission") printf '{"permission": "%s"}' "${GH_PERMISSION:-write}" ;;
   "issue view 5 "*) printf '%s' "$GH_BODY" ;;
   *) exit 1 ;;
 esac
@@ -456,14 +457,24 @@ esac
     def probe(self, ref: str = "o/r#5", **env: str) -> subprocess.CompletedProcess:
         return run("probe", "--issue", ref, "--repo-dir", str(self.t / "tree"), env={**self.env, **env})
 
-    def test_an_owners_members_or_collaborators_checks_run(self):
-        for who in ("OWNER", "MEMBER", "COLLABORATOR"):
-            self.issue(who)
-            p = self.probe()
+    def test_the_owners_checks_run_and_a_members_or_collaborators_with_write_access(self):
+        for who, permission in (("OWNER", "none"), ("MEMBER", "write"), ("COLLABORATOR", "admin")):
+            self.issue(who, user={"login": "dev"})
+            p = self.probe(GH_PERMISSION=permission)
             self.assertEqual((p.returncode, p.stdout.splitlines()), (0, ["DW-1 passing", "DW-2 manual"]), p.stderr)
             self.assertTrue(self.ran.exists(), who)
         calls = [ln for ln in (self.t / "gh.log").read_text().splitlines() if not ln.startswith("auth ")]
-        self.assertEqual(set(calls), {"api repos/o/r/issues/5"})  # the body and its author in one read, never a comment
+        self.assertEqual(set(calls), {"api repos/o/r/issues/5", "api repos/o/r/collaborators/dev/permission"})  # never a comment
+
+    def test_a_member_or_collaborator_without_write_access_is_refused(self):
+        for who, permission, user in (("MEMBER", "read", {"login": "dev"}), ("COLLABORATOR", "none", {"login": "dev"}),
+                                      ("COLLABORATOR", "triage", {"login": "dev"}), ("MEMBER", "write", {"login": "other"}),
+                                      ("MEMBER", "write", {"login": "../x"}), ("MEMBER", "write", None)):
+            self.issue(who, user=user)
+            p = self.probe(GH_PERMISSION=permission)
+            self.assertFalse(self.ran.exists(), (who, permission, user))
+            self.assertEqual((p.returncode, p.stdout, len(p.stderr.splitlines())), (2, "", 1), p.stderr)
+            self.assertIn("without write access", p.stderr)
 
     def test_any_other_author_is_refused_in_one_line_and_nothing_runs(self):
         for who in ("NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "MANNEQUIN", "owner", "", None):
