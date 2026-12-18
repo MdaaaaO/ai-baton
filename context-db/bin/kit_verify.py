@@ -30,8 +30,8 @@ Agent Skills spec's "Claude Code profile" (docs/contributing.md § Skill frontma
     `NEEDS <system>.<kind> <name>` (docs/env-facts.md § Environment facts).
 And the env store (`.context/reference/env/config.json`, see kb.py — one per machine, not in the
 kit) for every top-level key `environment-template/config.json` has, `systems.*` covering every
-flag a skill may `require` as booleans, a compiling one-group `tracker.key_regex`, and no rows left
-under a renamed kind (`kb.py migrate` moves them).
+flag a skill may `require` as booleans, a compiling one-group `tracker.key_regex`, a `skills.link_repos` that is a
+list of folder names where it is set, and no rows left under a renamed kind (`kb.py migrate` moves them).
   - the body: warns past `BODY_WARN_LINES` (130, docs/authoring.md's target) and errors past `BODY_MAX_LINES`
     (300) — a unit named in `BODY_LINES_ALLOW` with a reason skips the warning, never the cap — every `scripts/…` /
     `references/…` / `$BATON/skills/<name>/…` path it cites exists, and no generic environment-fact shape
@@ -163,6 +163,9 @@ def check_env_store(errors: list[str]) -> str:
     for repo_, s_ in repos_.items():
         if s_ not in styles:
             errors.append(f"{rel}: commits.repos[{repo_}] = '{s_}' is not one of {', '.join(styles)}")
+    problem = kit_profile.link_repos_value(cfg.get("skills"))[1]
+    if problem:
+        errors.append(f"{rel}: {problem} — ignored until it is fixed")
     for (s_, old), (_, new) in kb.RENAMED_KINDS.items():
         if kb.parse_doc(s_)[1].get(old):
             errors.append(f"{s_}.md: rows under `## {old}` belong under `## {new}` — run "
@@ -1369,7 +1372,7 @@ def main(argv: list[str] | None = None) -> int:
         errors += [f"environment-template/config.json vs kb.blank_config(): {d}" for d in kb.config_key_drift()]
         if a.no_env:
             envname = ""
-            skipped.append("env store (config.json keys, systems.*, renamed kinds, tracker.key_regex) — needs this machine's .context/")
+            skipped.append("env store (config.json keys, systems.*, skills.link_repos, renamed kinds, tracker.key_regex) — needs this machine's .context/")
         else:
             envname = check_env_store(errors)
         if not partial and desc_total > DESC_TOTAL_BYTES:

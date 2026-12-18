@@ -8,9 +8,9 @@ page says where to look, and how to remove the kit once you no longer want it.
 
 ### SessionStart (`hooks/hooks.json`)
 
-Runs three things every session: `kit_profile.py session-env` (exports the plugin identity into
-`$CLAUDE_ENV_FILE`), `kit_profile.py workspace-rules` (prints `WORKSPACE.md` into the session on a plugin
-install) and `kit_profile.py link-repo-skills` (see the end of this section). The hook always `exit 0`s — Claude Code itself never sees it as failed — so the only signal is what it
+The first command runs two things every session: `kit_profile.py session-env` (exports the plugin identity into
+`$CLAUDE_ENV_FILE`) and `kit_profile.py workspace-rules` (prints `WORKSPACE.md` into the session on a plugin
+install). The second is `kit_profile.py link-repo-skills` (§ Skills of your repositories, below). Each always `exit 0`s — Claude Code itself never sees it as failed — so the only signal is what it
 prints and where its stderr went:
 
 - **A failing call** leaves one line in `<scratch>/hooks.log`, as every command of `hooks/hooks.json` and of `settings.json` does (§ The
@@ -28,15 +28,32 @@ prints and where its stderr went:
   (kit_profile.py workspace-rules failed) - the always-on rules are missing from this session; run /kit-health`.
   Do that — § 4 of a kit-health run checks the exact wiring this hook depends on (below).
 
-Nothing prints at all only when the first two commands succeed — a session with no `ai-baton:` line at start had a clean
-SessionStart hook.
+Nothing of this prints when both succeed — a session with no such `ai-baton:` line at start has its identity and its rules.
 
-`link-repo-skills` makes each `<repo>/.claude/skills/<skill>/` in the workspace visible to a session started at the
-workspace root, which Claude Code would otherwise load only after the session touches a file in that repo: it links
-it as `<workspace>/.claude/skills/<skill>` (depth 1 only), prunes only the links it made whose `SKILL.md` is gone and
-never touches a real skill dir. A name that is already taken is skipped with one `repo skills: <skill> in <repo> not
-linked` line in `hooks.log`, and `/kit-health` § 4 warns about it. It does nothing on a clone install, where
-`.claude/` is the kit checkout itself.
+### Skills of your repositories (`link-repo-skills`, plugin install)
+
+Claude Code loads a repository's own `.claude/skills/` only after a session touches a file in that repository. This
+command makes them visible from the start to a session at the workspace root, **for the repositories you name in
+`skills.link_repos` and for no other** ([how to name one](plugin-setup.md#skills-of-your-own-repositories)): each
+`<workspace>/<repo>/.claude/skills/<skill>/` with a `SKILL.md` gets a folder `<workspace>/.claude/skills/<skill>/` that
+holds one link per entry.
+
+**What changed.** From v0.13.0 to v0.18.0 the command linked the skills of every repository in the workspace. A skill
+there has the trust of the workspace root, and cloning a repository is not a decision to trust it. So a cloned
+repository's skills now load at the root only after you name the repository.
+
+- **`ai-baton: <n> skill(s) of <repos> no longer load in this workspace: …`** on your screen at a session start: the
+  command took away what was linked from repositories that are not named, a link you made by hand included. The line has
+  the command that names them. It is said once, and `hooks.log` keeps it. The session that says it had read the links
+  already: restart Claude Code. `Unknown command: /<skill>` after an update has the same cause.
+- **A skill of a named repository is missing.** One `repo skills: …` line in `hooks.log` says why, and `/kit-health` § 4
+  lists what is linked and what is not. Usually the name is taken in `<workspace>/.claude/skills/`. The command changes
+  only what it made there, a folder in which every entry is a link into one repository's skill folder. A file that you or
+  a tool adds to such a folder makes it yours, and the command leaves it alone. It also links nothing where
+  `<workspace>/.claude/skills` leads through a symlink, and it ignores a malformed `skills.link_repos` entry.
+- **An error in `/kit-health` § 4**: a skill from a repository that is not named is still there. Delete it.
+
+On a clone install the command does nothing: `.claude/` is the kit checkout itself.
 
 ### The hooks log (both installs)
 
@@ -159,7 +176,8 @@ Two artifacts are common to both modes:
 2. `claude plugin marketplace remove ai-baton-kit`, if you added no other plugin from that marketplace.
 3. Remove `<workspace root>/.claude/settings.local.json` (a plugin install keeps identity beside the workspace,
    never in the plugin cache) — delete `<workspace root>/.claude/` entirely if the kit was the only thing that
-   used it.
+   used it. Else delete the skills of your repositories there, which no session start takes away any more:
+   `find <workspace root>/.claude/skills -maxdepth 2 -type l` lists their links.
 4. In the root `CLAUDE.md`, delete the line `@.context/reference/environment.md` (a plugin install's `CLAUDE.md`
    never imports `@.claude/WORKSPACE.md` — that came from the SessionStart hook at runtime, so there is no line
    on disk for it to leave behind).

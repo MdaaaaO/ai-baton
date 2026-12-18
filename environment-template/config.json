@@ -199,6 +199,10 @@
     "_comment": "chat_send: deny | allow — whether a session may send a chat message itself (a Slack MCP send tool) or only draft it; the PreToolUse hook (ctx_adapter.py, outbound_lint.py check_post) denies a send unless this is `allow`. Optional; absent = deny.",
     "chat_send": "deny"
   },
+  "skills": {
+    "_comment": "link_repos: the repositories whose own skills (`<repo>/.claude/skills/<skill>/`) a session started at the workspace root sees, as folder names one level below the root. On a plugin install the session start links them into the workspace's `.claude/skills` (`kit_profile.py link-repo-skills`). Empty or absent = none: cloning a repository links nothing. You write it, or a session does on your word, never a script: name only a repository you trust. docs/plugin-setup.md § Skills of your own repositories. Optional.",
+    "link_repos": []
+  },
   "systems": {
     "jira": false,
     "slack": false,

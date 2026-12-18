@@ -350,48 +350,95 @@ class AutoCompactCheck(unittest.TestCase):
 
 
 class RepoSkillsWiring(unittest.TestCase):
-    """`repo_skills_wiring()`: § 4 warns on a repo skill the SessionStart hook could not link into the workspace's
-    `.claude/skills/` (a taken name); one not linked yet is a plain line, a clone install says nothing."""
+    """`repo_skills_wiring()`: § 4 lists the repo skills linked into the workspace's `.claude/skills/`, with an ERR only for
+    one that should not be there (linked from a repo `skills.link_repos` does not name). Everything else is a plain line,
+    the repos that are not named with the command that names them; a clone install says nothing."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.ws = Path(self.tmp.name).resolve()
+        self.ws = Path(self.tmp.name).resolve() / "ws"
+        self.store = self.ws / ".context"
+        (self.store / "reference" / "env").mkdir(parents=True)
+        patched = mock.patch.dict(os.environ, {"CONTEXT_ROOT": str(self.store)})
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.name_repos("alpha", "beta")
         for repo, name in (("alpha", "crafting"), ("alpha", "shared"), ("beta", "stash")):
-            d = self.ws / repo / ".claude" / "skills" / name
-            d.mkdir(parents=True)
-            (d / "SKILL.md").write_text(f"---\nname: {name}\n---\n", encoding="utf-8")
-        (self.ws / ".claude" / "skills" / "shared").mkdir(parents=True)  # the workspace's own: a name clash
+            self.skill(repo, name)
+        self.dst = self.ws / ".claude" / "skills"
+        (self.dst / "shared").mkdir(parents=True)  # the workspace's own: a name clash
+        (self.dst / "shared" / "SKILL.md").write_text("own\n", encoding="utf-8")
         self.kh = load_kit_health()
 
-    def check(self):
+    def skill(self, repo: str, name: str) -> Path:
+        d = self.ws / repo / ".claude" / "skills" / name
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(f"---\nname: {name}\n---\n", encoding="utf-8")
+        return d
+
+    def name_repos(self, *repos: str) -> None:
+        (self.store / "reference" / "env" / "config.json").write_text(
+            json.dumps({"environment": "ci", "skills": {"link_repos": list(repos)}}), encoding="utf-8")
+
+    def check(self, errs: int = 0, oks: int = 0, ws: Path | None = None) -> str:
+        """The rows as one text, after checking how many findings they are; there is never a warning."""
         r = self.kh.Report()
-        self.kh.repo_skills_wiring(r, self.ws)
-        return r, "\n".join(r.lines)
+        self.kh.repo_skills_wiring(r, ws or self.ws)
+        text = "\n".join(r.lines)
+        self.assertEqual((r.counts[self.kh.ERR], r.counts[self.kh.WARN], r.counts[self.kh.OK]), (errs, 0, oks), text)
+        self.assertTrue(all(len(line.splitlines()) == 1 for line in r.lines), r.lines)
+        return text
 
-    def test_a_name_clash_is_one_warning_naming_the_skill_and_repo(self):
+    def test_the_linked_skills_are_listed_by_repo_and_the_others_with_the_reason(self):
+        text = self.check()
+        self.assertIn("not linked (a session start does it; when it cannot, `hooks.log` in the scratch dir says why): "
+                      "`crafting` in `alpha`, `stash` in `beta`", text)
+        self.assertRegex(text, r"holds something else under that name .*: rename or delete it there: `shared` in `alpha`")
         kit_profile.link_repo_skills(self.ws)
-        r, text = self.check()
-        self.assertEqual(r.counts[self.kh.WARN], 1, text)
-        self.assertIn("`shared` in `alpha`", text)
+        (self.ws.parent / "alias").symlink_to(self.ws)
+        for ws in (self.ws, self.ws.parent / "alias"):  # a caller may hold the workspace as another spelling
+            text = self.check(oks=1, ws=ws)
+            self.assertIn("2 linked into `.claude/skills` — `alpha`: `crafting`; `beta`: `stash`", text)
+            self.assertNotIn("a session start does it", text)
 
-    def test_not_yet_linked_is_a_plain_line_not_a_warning(self):
-        r, text = self.check()
-        self.assertEqual(r.counts[self.kh.WARN], 1, text)  # only the clash
-        self.assertIn("not linked yet", text)
-        self.assertIn("`stash`", text)
-
-    def test_all_linked_is_ok(self):
-        (self.ws / ".claude" / "skills" / "shared").rmdir()
+    def test_a_repo_that_is_not_named_is_information_with_the_command(self):
+        self.name_repos("beta")
+        self.skill("gamma", "two\nlines")
+        self.skill(".worktrees", "tree")  # a dot-directory beside the repos is none
         kit_profile.link_repo_skills(self.ws)
-        r, text = self.check()
-        self.assertEqual((r.counts[self.kh.WARN], r.counts[self.kh.OK]), (0, 1), text)
-        self.assertIn("3 of 3 linked", text)
+        text = self.check(oks=1)
+        self.assertIn("- repo skills: `alpha` (2), `gamma` (1) — skills of repos that `skills.link_repos` does not name", text)
+        self.assertIn(f"`{kit_profile.name_repos_command(self.ws, ['beta', 'alpha', 'gamma'])}`", text)
+
+    def test_a_named_repo_without_a_skill_is_information_and_nothing_at_all_no_row(self):
+        self.name_repos("alpha", "beta", "not-cloned-here")
+        self.assertIn("with no skill to link in this workspace: `not-cloned-here`", self.check())
+        for repo in ("alpha", "beta"):
+            shutil.rmtree(self.ws / repo)
+        self.name_repos()
+        self.assertEqual(self.check(), "")
+
+    def test_a_skill_from_a_repo_that_is_not_named_is_an_error(self):
+        kit_profile.link_repo_skills(self.ws)
+        self.name_repos("alpha")  # and no session start has taken it away
+        self.assertIn("`stash` in `.claude/skills` should not be there: it is linked from `beta`, a repo that "
+                      "`skills.link_repos` does not name — delete it", self.check(errs=1, oks=1))
+        (self.dst / "stash" / "added.json").write_text("{}\n", encoding="utf-8")
+        kit_profile.link_repo_skills(self.ws)  # which now leaves the folder alone
+        self.assertIn("`stash` in `.claude/skills` should not be there", self.check(errs=1, oks=1))
+
+    def test_a_link_that_leads_elsewhere_is_listed_with_its_target(self):
+        deep = self.ws / "beta" / "parts" / ".claude" / "skills" / "extra"
+        (self.dst / "extra").symlink_to(deep)
+        (self.dst / "dead").symlink_to("/no/such/place")
+        self.assertIn(f"other links in `.claude/skills`, which no session start touches: `dead` → "
+                      f"`\"/no/such/place/SKILL.md\"`, `extra` → `{json.dumps(str(deep / 'SKILL.md'))}`",
+                      self.check())
 
     def test_a_clone_install_says_nothing(self):
         (self.ws / ".claude" / "WORKSPACE.md").write_text("rules\n", encoding="utf-8")
-        r, text = self.check()
-        self.assertEqual((r.counts[self.kh.WARN], r.lines), (0, []), text)
+        self.assertEqual(self.check(), "")
 
 
 class MemoryWiring(unittest.TestCase):

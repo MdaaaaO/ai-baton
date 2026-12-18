@@ -82,7 +82,9 @@ flowchart TB
   `workspace-rules` injects `WORKSPACE.md`. On both paths the ctx-store adapter (`context-db/bin/ctx_adapter.py`) runs
   at `PreToolUse`, `PostToolUse` and `SessionStart`, a silent no-op until ctx-store is installed and a store is named
   (`docs/troubleshooting.md` § ctx-store hooks); its swarm STOP deny and the outbound lint (§ Outbound lint below)
-  run at `PreToolUse` without ctx. After every context write the `PostToolUse` pass also commits and
+  run at `PreToolUse` without ctx. A plugin install's second `SessionStart` command, `link-repo-skills`, links the skills
+  of the repositories `skills.link_repos` names into the workspace's `.claude/skills` (none by default;
+  `docs/plugin-setup.md` § Skills of your own repositories). After every context write the `PostToolUse` pass also commits and
   pushes a `.context/` that is its own git repository, and `SessionStart` pulls it (`context-db/bin/ctx_sync.py`,
   `docs/context-sync.md`).
 - **Writes to the context DB go through ctx**: on an adopted store (`ctx_adapter.py adopt`, run once by `setup.sh`)

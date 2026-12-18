@@ -15,7 +15,8 @@ Layout (all under `.context/reference/env/`, created by `kb.py init`):
                        swarm.lease_minutes (120) / swarm.standby_hours (24) / swarm.digest_hours (4) / swarm.resources ([]) / swarm.units ({}) /
                        swarm.ci_workflow (ci) / swarm.ci_command (make -C context-db ci) / swarm.fix_rounds (2) /
                        swarm.budget.{epic_usd,worker_usd,worker_minutes (none), worker_forks (4), split_turns (10),
-                       hard_stop (false)}, kit.install_mode
+                       hard_stop (false)}, skills.link_repos ([]: the repos whose own skills a session at the
+                       workspace root sees, plugin install only), kit.install_mode
                        (written by setup.sh: clone | plugin | dev-checkout)
   _templates/<type>.md optional overrides of the engine's doc templates (`new.sh` looks here first)
   <system>.md          one doc per system (slack, tracker, github, aws, notion, …); one `## <kind>`
@@ -1080,9 +1081,9 @@ def migrate_kinds(apply: bool = True) -> list[str]:
 # Top-level config.json keys a store may leave out: absent means the kit default (commit_style.py falls back to
 # `conventional`; cost-report runs in private mode; datalake.kind is read only where systems.datalake is true; `kit`
 # holds kit.install_mode, which setup.sh records — absent until it has run, and kit-health § 1 says so, #34; absent
-# `outbound` means outbound.chat_send is `deny`).
+# `outbound` means outbound.chat_send is `deny`; absent `skills` means skills.link_repos names no repo).
 # kit_verify reads this set; `config_key_drift()` keeps blank_config() and environment-template/config.json in step.
-OPTIONAL_CONFIG_KEYS = frozenset({"commits", "cost", "datalake", "kit", "outbound"})
+OPTIONAL_CONFIG_KEYS = frozenset({"commits", "cost", "datalake", "kit", "outbound", "skills"})
 TEMPLATE_CONFIG = KIT / "environment-template" / "config.json"
 
 
@@ -1145,6 +1146,8 @@ def config_value_problem(key: str, val) -> str:
         for k, v in val.items():
             if _shape(node[k]) != _shape(v):
                 return f"'{parts[0]}.{k}' is {_shape(node[k])} in environment-template/config.json, not {_shape(v)} ({json.dumps(v)})"
+    if key in ("skills", kit_profile.LINK_REPOS):  # the session start ignores a malformed entry: refuse it here
+        return kit_profile.link_repos_value(val if key == "skills" else {"link_repos": val})[1]
     return ""
 
 

@@ -78,7 +78,10 @@ hand; kit-health § 1 compares it with how the kit actually runs, #34), `leaks.m
 paths or environment-variable names whose presence means this machine runs in a sandbox, so kit-health warns when
 `github.sandbox_token_prefix` is empty there; absent = no sandbox check, #94), `context.sync` (`auto`|`off`|`commit`|`push` —
 whether the kit commits, pulls and pushes a `.context/` that is its own git repository after every write;
-`context-sync.md`, #515), plus `environment` (this
+`context-sync.md`, #515), `skills.link_repos` (default `[]`: the repositories whose own skills a plugin install's session
+start links into the workspace's `.claude/skills`, as folder names one level below the root; an entry with a slash or a
+leading dot is ignored, and `kit-verify` reports it; a person writes it, or a session on their word, never a script; read by
+`kit_profile.py link-repo-skills`; optional, absent links none; `plugin-setup.md` § Skills of your own repositories), plus `environment` (this
 environment's name, a lowercase slug) and `domains` (extra `.context/` folders). Template with every
 key: `.claude/environment-template/config.json`; `kit-verify` checks the store against it.
 Everything that is an id or a name is a table row, not a config key.
