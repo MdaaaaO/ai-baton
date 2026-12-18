@@ -318,17 +318,19 @@ def issue_body(ref: str) -> str:
                       f"{TRUSTED_AUTHORS[-1]}, so none of its checks is run — report every id manual")
     if who != "OWNER":
         login = (issue.get("user") or {}).get("login") if isinstance(issue.get("user"), dict) else None
-        may = None
+        may, read = None, False
         if isinstance(login, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?", login):
             try:
                 p = subprocess.run(["gh", "api", f"repos/{m['repo']}/collaborators/{login}/permission"], env=profile.gh_env(),
                                    capture_output=True, text=True, timeout=GH_TIMEOUT)
-                may = json.loads(p.stdout).get("permission") if p.returncode == 0 else None
+                read = p.returncode == 0
+                may = json.loads(p.stdout).get("permission") if read else None
             except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
-                may = None
+                may, read = None, False
         if may not in WRITE_PERMISSIONS:
-            raise Refused(f"{ref} is not probed: its author is {who} there without write access ({may or 'unknown'}), so "
-                          "none of its checks is run — report every id manual")
+            why = f"without write access ({may or 'none'})" if read else "and their permission could not be read"
+            raise Refused(f"{ref} is not probed: its author is {who} there {why}, so none of its checks is run — "
+                          "report every id manual")
     return str(issue.get("body") or "")
 
 

@@ -51,7 +51,7 @@ class FromAnotherFolder(Base):
         wt.mkdir()
         msg.write_text("fix: change things\n", encoding="utf-8")
         for args in (("init", "-q", "-b", "main"), ("commit", "-q", "--allow-empty", "-m", "chore: seed")):
-            subprocess.run(["git", "-C", str(wt), *args], env=self.env, check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(wt), *args], env=hermetic_env(self.t), check=True, capture_output=True)
         (wt / "a b.txt").write_text("x\n", encoding="utf-8")
         r = self.here("sh", str(KIT / "skills" / "sign-queue" / "enqueue.sh"), "topic", str(wt), "main", str(msg), "--by", "t",
                       "--ticket", "none", "--epic", "none", "--pr", "1", "--summary", "s", "--files", "a b.txt")

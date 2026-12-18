@@ -474,7 +474,7 @@ esac
             p = self.probe(GH_PERMISSION=permission)
             self.assertFalse(self.ran.exists(), (who, permission, user))
             self.assertEqual((p.returncode, p.stdout, len(p.stderr.splitlines())), (2, "", 1), p.stderr)
-            self.assertIn("without write access", p.stderr)
+            self.assertIn("without write access" if user == {"login": "dev"} else "could not be read", p.stderr)
 
     def test_any_other_author_is_refused_in_one_line_and_nothing_runs(self):
         for who in ("NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "MANNEQUIN", "owner", "", None):

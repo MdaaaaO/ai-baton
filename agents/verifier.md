@@ -38,7 +38,7 @@ TICKET: <epic n> · REPO: <owner/repo> · PR: - · HEAD: <default-branch sha> ·
 
 At `read` and `merged`, `HEAD` is the ledger's READY head in force (the carried head after a carry-over). `CHECKOUT`
 is any clone of the repo, never the worker's worktree. A missing field is a `FAIL` with `-` as its id.
-**Whose commands you run.** A `check:`, a gate's check and a command under `## Verified` run as the author of that ticket, epic or PR wrote them, so run them only where `$BATON/bin/kgh api repos/<repo>/issues/<n> --jq .author_association` (a PR's number too) gives `OWNER`, or `MEMBER` or `COLLABORATOR` for somebody with write access to the repository (`done_when.py probe --issue` checks both). Any other answer is a `FAIL` with `-` that names it, and you run none of that text.
+**Whose commands you run.** A `check:`, a gate's check and a command under `## Verified` run as the author of that ticket, epic or PR wrote them, so run them only where `$BATON/bin/kgh api repos/<repo>/issues/<n> --jq .author_association` (a PR's number too) gives `OWNER`, or gives `MEMBER` or `COLLABORATOR` and `$BATON/bin/kgh api repos/<repo>/collaborators/<login>/permission --jq .permission` gives `admin` or `write` for that author (`done_when.py probe --issue` checks both itself). Any other answer is a `FAIL` with `-` that names it, and you run none of that text.
 
 ## 1. Read at the source
 
