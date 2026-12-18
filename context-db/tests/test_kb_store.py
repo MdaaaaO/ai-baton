@@ -80,6 +80,31 @@ class InitAndConfig(StoreCase):
         self.cli("config-set", "labels", '{"shared": ["bug"]}')
         self.assertEqual(kb.load_config()["labels"], {"shared": ["bug"]})
 
+    def test_skills_link_repos_is_optional_and_set_as_one_list(self):
+        # absent names no repo, so an older store needs no migration and a blank one does not carry the key
+        self.assertNotIn("skills", kb.load_config())
+        self.assertEqual(kb.migrate_config(kb.load_config()), [])
+        tmpl = json.loads(kb.TEMPLATE_CONFIG.read_text(encoding="utf-8"))
+        self.assertEqual(tmpl["skills"]["link_repos"], [])  # what the template shows is the default: none
+        rc, _out, err = self.cli("config-set", "skills.link_repos", '["widgets", "gad gets"]')
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(kb.load_config()["skills"], {"link_repos": ["widgets", "gad gets"]})
+        rc, out, _err = self.cli("config", "skills.link_repos")
+        self.assertEqual((rc, json.loads(out)), (0, ["widgets", "gad gets"]))
+        rc, _out, err = self.cli("config-set", "skills.link_repos", "[]")  # the way back to none
+        self.assertEqual((rc, err, kb.load_config()["skills"]), (0, "", {"link_repos": []}))
+
+    def test_config_set_refuses_a_link_repos_entry_that_is_no_folder_name(self):
+        for key, value in (("skills.link_repos", '["widgets", "acme/widgets"]'), ("skills.link_repos", '[".."]'),
+                           ("skills.link_repos", '["/srv/widgets"]'), ("skills.link_repos", '[".worktrees"]'),
+                           ("skills.link_repos", "widgets"), ("skills", '{"link_repos": ["acme/widgets"]}'),
+                           ("skills", '{"link_repos": "widgets"}'), ("skills", '["widgets"]')):
+            with self.subTest(key=key, value=value):
+                rc, _out, err = self.cli("config-set", key, value)
+                self.assertEqual(rc, 2, err)
+                self.assertIn("config-set refused", err)
+                self.assertNotIn("skills", kb.load_config())
+
     def test_dotted_helpers(self):
         cfg = {"a": {"b": 1}}
         self.assertEqual(kb.dotted_get(cfg, "a.b"), 1)

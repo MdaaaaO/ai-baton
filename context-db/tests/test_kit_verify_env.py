@@ -82,6 +82,18 @@ class EnvStore(unittest.TestCase):
         self.edit(commits=[])
         self.assertTrue(any("commits must be an object" in e for e in self.check()))
 
+    def test_skills_link_repos_is_a_list_of_folder_names_where_it_is_set(self):
+        for fine in (None, {}, {"link_repos": None}, {"link_repos": []}, {"link_repos": ["widgets", "gad gets"]}):
+            self.edit(skills=fine)
+            self.assertEqual(self.check(), [], fine)
+        for bad in ("widgets", ["widgets"], {"link_repos": "widgets"}, {"link_repos": {"widgets": True}},
+                    {"link_repos": ["widgets", "acme/widgets"]}, {"link_repos": [".."]}, {"link_repos": [7]}):
+            self.edit(skills=bad)
+            errors = self.check()
+            self.assertEqual(len(errors), 1, errors)  # one problem, one line
+            self.assertIn("env/config.json: skills", errors[0])
+            self.assertIn("ignored until it is fixed", errors[0])
+
     def test_tracker_key_regex(self):
         self.edit(tracker={"kind": "jira", "key_regex": "", "close_reasons": {}})
         self.assertTrue(any("tracker.key_regex missing" in e for e in self.check()))
