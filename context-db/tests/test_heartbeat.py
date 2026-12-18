@@ -392,7 +392,7 @@ class ScheduledSweep(unittest.TestCase):
         self.set_sweep('echo "runs in $PWD, resolves the store from $CLAUDE_PROJECT_DIR"')
         out = self.tick(cwd=clone).communicate(timeout=30)[0]
         self.assertEqual(ran.read_text(encoding="utf-8") if ran.exists() else "", "", "imported from the folder")
-        self.assertIn(f"sweep: runs in /, resolves the store from {clone}", out.splitlines())
+        self.assertIn(f"sweep: runs in /, resolves the store from {clone.resolve()}", out.splitlines())  # macOS: /var is a link
 
     def test_a_failing_sweep_never_stops_the_heartbeat(self):
         self.set_sweep('echo "boom"; exit 7')

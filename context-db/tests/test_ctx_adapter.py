@@ -488,7 +488,7 @@ class StartsIsolated(Base):
 
     def test_every_call_the_adapter_makes_starts_the_package_the_same_way(self):
         ctx, store = self.starter, ["--store", str(self.root)]
-        want = [sys.executable, "-I", "-c", self.mod.START, str(self.dest), *store]
+        want = [sys.executable, "-I", "-c", self.mod.START, str(self.dest.resolve()), *store]  # macOS: /var is a link
         done = subprocess.CompletedProcess([], 0, "", "")
         with mock.patch.object(self.mod.subprocess, "run", return_value=done) as run:
             self.mod._ctx(ctx, store, "get", "a")
