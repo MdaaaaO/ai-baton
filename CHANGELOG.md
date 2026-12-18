@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file. Generated b
 [conventional-release](https://github.com/MdaaaaO/conventional-release) from
 [Conventional Commits](https://www.conventionalcommits.org).
 
+## 0.19.0 (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* **engine:** on a plugin install, name each repository whose skills you use at the workspace root once (`kb.py config-set skills.link_repos '["<repo>"]'`, the session prints the full command); links into any other repository are removed at the next session start
+
+
+### Bug Fixes
+
+* **ci:** retry a macOS job GitHub never gave a machine (#987) ([#988](https://github.com/MdaaaaO/ai-baton/issues/988)) ([16d11eb](https://github.com/MdaaaaO/ai-baton/commit/16d11eb22d2251b99f02b3e2ecff23a20d102bd8))
+* **stats:** price each current model at its own list price (#989) ([#990](https://github.com/MdaaaaO/ai-baton/issues/990)) ([cce5de6](https://github.com/MdaaaaO/ai-baton/commit/cce5de6ea8a528e08baf9bcaaa47fd100834c6ae))
+* **engine:** link repo skills only for the repos the user names (#993) ([#994](https://github.com/MdaaaaO/ai-baton/issues/994)) ([96366e4](https://github.com/MdaaaaO/ai-baton/commit/96366e49d51e48c7f5164894d553b36492ba41ad))
+* **engine:** start everything the kit runs from its own files (#993) ([#995](https://github.com/MdaaaaO/ai-baton/issues/995)) ([f7ce502](https://github.com/MdaaaaO/ai-baton/commit/f7ce502848ff43921be79173cfdea988e2fec8cf))
+
 ## 0.18.0 (2026-12-16)
 
 

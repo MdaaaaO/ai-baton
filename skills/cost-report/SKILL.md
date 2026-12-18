@@ -2,8 +2,8 @@
 name: cost-report
 description: "The user's Claude Code spend against work shipped: rolling 7 days vs the prior 7, or named phases. Org mode: billed cost; private mode: estimates from local transcripts. Never names anyone. Invoke when asked for a \"cost report\" or \"how efficient was last week\"."
 metadata:
-  version: "22"
-  updated: "2026-12-16"
+  version: "23"
+  updated: "2026-12-18"
   reviewed: "2026-11-19"
   facts: "cost.spend_table,cost.columns,datalake.tool sql,tracker.kind,tracker.repos,tracker.query resolved_by_me,github.org"
 user-invocable: true
